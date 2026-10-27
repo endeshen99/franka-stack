@@ -186,6 +186,50 @@ def test_robot_error_state_printed_once():
     out = buf.getvalue()
     assert out.count("ROBOT ERROR: fake_error") == 1 and out.count("robot errors cleared") == 1
 
+
+def test_servo_error_blocks_grip_until_released():
+    import io, contextlib
+    robot, ctrl, tp = make()
+    ctrl.buttons["RG"] = True
+    tp._input_step(time.time())
+    assert tp.s.clutch and tp.s.latch_count == 1
+    robot.servo = lambda pose, dynamics=None: (_ for _ in ()).throw(RuntimeError("cartesian_motion_generator_acceleration_discontinuity"))
+    with contextlib.redirect_stdout(io.StringIO()):
+        tp._servo_tick()
+    assert not tp.s.clutch and tp.s.grip_blocked
+    for _ in range(5):                                   # grip still held: must NOT re-latch
+        tp._input_step(time.time())
+    assert not tp.s.clutch and tp.s.latch_count == 1
+    ctrl.buttons["RG"] = False
+    with contextlib.redirect_stdout(io.StringIO()):
+        tp._input_step(time.time())                      # released -> unblocked
+    assert not tp.s.grip_blocked
+    ctrl.buttons["RG"] = True
+    tp._input_step(time.time())
+    assert tp.s.clutch and tp.s.latch_count == 2
+
+
+def test_trigger_first_edge_immediate_then_debounce_and_low_threshold():
+    robot, ctrl, tp = make(T.TeleopConfig(gripper_debounce_s=0.3))
+    calls = []
+    robot.gripper_grasp = lambda w, force=0: calls.append(("grasp", w))
+    robot.gripper_move = lambda w, speed=0.05: calls.append(("move", w))
+    t = 1000.0
+    ctrl.buttons["rightTrig"] = (0.25,)                  # below the 0.3 press threshold
+    tp._input_step(t)
+    assert calls == []
+    ctrl.buttons["rightTrig"] = (0.35,)                  # first edge: fires immediately
+    tp._input_step(t + 0.01)
+    assert calls == [("grasp", 0.0)]
+    ctrl.buttons["rightTrig"] = (0.25,)                  # inside hysteresis band (0.2..0.3): stays closed
+    tp._input_step(t + 0.02)
+    assert len(calls) == 1
+    ctrl.buttons["rightTrig"] = (0.1,)                   # release 0.1 s after the close: repeat -> deferred
+    tp._input_step(t + 0.11)
+    assert len(calls) == 1
+    tp._input_step(t + 0.32)                             # debounce window over: deferred open fires
+    assert calls[-1] == ("move", 0.08) and len(calls) == 2
+
 if __name__ == "__main__":
     fails = 0
     for name, fn in sorted(globals().items()):

@@ -53,6 +53,55 @@ HOME_POSE = np.array(
 DEFAULT_COLLISION_TORQUE_NM = 20.0   # Franka factory default (franky's own default is 20 Nm / 30 N)
 DEFAULT_COLLISION_FORCE_N = 20.0
 GRIPPER_POLL_S = 0.5                 # max rate at which gripper_width talks to the Franka Hand
+GRIPPER_SPEED = 0.1                  # m/s, libfranka example value; the Hand clamps to its own maximum
+
+# FR3 Cartesian limits (libfranka rate_limiting.h / franky guide "Robot": the values franky's
+# limits default to). libfranka flags a Cartesian pose command as discontinuous when the
+# commanded acceleration changes by more than jerk_max * dt between two 1 ms samples.
+FR3_DT = 1e-3
+FR3_TRANSLATION_ACC = 9.0        # m/s^2
+FR3_TRANSLATION_JERK = 4500.0    # m/s^3
+FR3_ROTATION_ACC = 17.0          # rad/s^2
+FR3_ROTATION_JERK = 8500.0       # rad/s^3
+# Preempting a CartesianMotion restarts Ruckig from franky's *estimated* state; the mismatch with the
+# previously commanded state grows with speed. The acceleration-discontinuity budget per sample is
+# jerk*dt = 4.5 m/s^2 / 8.5 rad/s^2, i.e. a velocity mismatch of only 4.5 mm/s / 8.5 mrad/s at the
+# switch. That mismatch is set by the robot's tracking lag, which cannot be bounded from the limits
+# alone; empirically a global factor of 0.05 is clean and 0.15 trips the check, so pose-mode servo
+# streaming is capped at this effective factor.
+POSE_SERVO_MAX_EFFECTIVE_DYN = 0.05
+POSE_SERVO_MAX_STEP_M = 0.02      # pose mode: target may not be further than this from the MEASURED pose
+POSE_SERVO_MAX_STEP_RAD = math.radians(5.0)
+
+SERVO_MODES = ("impedance", "pose")
+
+
+def pose_discontinuity_budget() -> Dict[str, float]:
+    """libfranka's per-sample tolerance on commanded Cartesian acceleration jumps (FR3)."""
+    return {
+        "acc_jump_m_s2": FR3_TRANSLATION_JERK * FR3_DT,
+        "acc_jump_rad_s2": FR3_ROTATION_JERK * FR3_DT,
+        "vel_mismatch_m_s": FR3_TRANSLATION_JERK * FR3_DT * FR3_DT,
+        "vel_mismatch_rad_s": FR3_ROTATION_JERK * FR3_DT * FR3_DT,
+    }
+
+
+def clamp_pose_toward(target: np.ndarray, measured: np.ndarray, max_m: float, max_rad: float) -> np.ndarray:
+    """Return ``target`` pulled to within ``max_m`` / ``max_rad`` of ``measured`` (continuity clamp)."""
+    out = np.array(target, dtype=float, copy=True)
+    dp = target[:3, 3] - measured[:3, 3]
+    n = float(np.linalg.norm(dp))
+    if n > max_m:
+        out[:3, 3] = measured[:3, 3] + dp * (max_m / n)
+    R_rel = target[:3, :3] @ measured[:3, :3].T
+    cos = max(-1.0, min(1.0, (np.trace(R_rel) - 1.0) / 2.0))
+    ang = math.acos(cos)
+    if ang > max_rad and ang > 1e-9:
+        axis = np.array([R_rel[2, 1] - R_rel[1, 2], R_rel[0, 2] - R_rel[2, 0], R_rel[1, 0] - R_rel[0, 1]])
+        na = float(np.linalg.norm(axis))
+        if na > 1e-12:
+            out[:3, :3] = rotvec_to_matrix(axis / na * max_rad) @ measured[:3, :3]
+    return out
 
 PoseLike = Union[np.ndarray, Sequence[float], tuple]
 
@@ -166,6 +215,18 @@ class FrankaArm:
         self._gripper_width_t: float = 0.0
         self.gripper_poll_s: float = GRIPPER_POLL_S
         self._servo_dynamics: float = 1.0
+        self._robot_dynamics: float = 1.0
+        # servo streaming (see servo()): "impedance" = franky CartesianImpedanceTrackingMotion with
+        # set_reference() every tick (documented online-reference API, no re-planning);
+        # "pose" = legacy preempt-a-CartesianMotion-per-tick with continuity clamps.
+        self.servo_mode: str = "impedance"
+        self.servo_params: Dict[str, Any] = dict(
+            translational_stiffness=800.0, rotational_stiffness=50.0,
+            translational_error_clip=0.03, rotational_error_clip=math.radians(10.0),
+            max_delta_tau=1.0, posture_stiffness=5.0,
+        )
+        self._tracking = None            # the live CartesianImpedanceTrackingMotion, if any
+        self._pose_dyn_warned = False
 
     # ----- lifecycle ------------------------------------------------------------------
     def connect(
@@ -181,6 +242,7 @@ class FrankaArm:
 
         self._franky = franky
         self._ip = ip
+        self._robot_dynamics = float(relative_dynamics_factor)
         self._robot = franky.Robot(
             ip,
             relative_dynamics_factor=relative_dynamics_factor,
@@ -232,10 +294,24 @@ class FrankaArm:
         }
 
     def error_string(self) -> str:
-        """Current libfranka errors as text ('' if none)."""
+        """libfranka errors as text ('' if none).
+
+        franky 2.0 exposes them on the state object: ``robot.state.current_errors`` and
+        ``robot.state.last_motion_errors`` (franky.Errors, repr is a list of error names);
+        ``Robot`` itself only has ``has_errors``.
+        """
         robot = self._require()
         try:
-            return str(robot.current_errors) if robot.has_errors else ""
+            if not robot.has_errors:
+                return ""
+            st = robot.state
+            cur, last = str(st.current_errors), str(st.last_motion_errors)
+            parts = []
+            if cur not in ("", "[]"):
+                parts.append(f"current={cur}")
+            if last not in ("", "[]"):
+                parts.append(f"last_motion={last}")
+            return " ".join(parts) or "has_errors=True (no detail)"
         except Exception as exc:  # never let diagnostics raise
             return f"<unreadable: {exc}>"
 
@@ -269,6 +345,7 @@ class FrankaArm:
         """Absolute joint-space move via JointMotion (Ruckig time-optimal, jerk-limited)."""
         fk = self._franky
         q = np.asarray(q, dtype=float).reshape(7)
+        self._end_tracking()  # control-signal type (torque -> joint position) must not change mid-motion
         motion = fk.JointMotion(q, fk.ReferenceType.Absolute, relative_dynamics_factor=float(dynamics))
         self._require().move(motion, asynchronous=not blocking)
 
@@ -276,6 +353,7 @@ class FrankaArm:
         """Absolute Cartesian move (base frame) via CartesianMotion."""
         fk = self._franky
         T = as_pose_matrix(pose)
+        self._end_tracking()
         motion = fk.CartesianMotion(fk.Affine(T), fk.ReferenceType.Absolute, relative_dynamics_factor=float(dynamics))
         self._require().move(motion, asynchronous=not blocking)
 
@@ -290,36 +368,115 @@ class FrankaArm:
         return bool(self._require().poll_motion())
 
     # ----- streaming ------------------------------------------------------------------
+    def configure_servo(self, mode: str = "impedance", **params: Any) -> None:
+        """Choose the streaming backend used by :meth:`servo` and its parameters.
+
+        mode="impedance" (default): franky ``CartesianImpedanceTrackingMotion``. Params:
+            translational_stiffness [N/m], rotational_stiffness [Nm/rad], translational_error_clip [m],
+            rotational_error_clip [rad], max_delta_tau [Nm/cycle], posture_stiffness (0 disables the
+            nullspace posture task).
+        mode="pose": preempt a ``CartesianMotion`` per tick (legacy). No params.
+        Must be called before the first servo() (or after stop()).
+        """
+        if mode not in SERVO_MODES:
+            raise ValueError(f"servo mode must be one of {SERVO_MODES}, got {mode!r}")
+        if self._tracking is not None:
+            raise RuntimeError("configure_servo() while a tracking controller is running: call stop() first")
+        self.servo_mode = mode
+        unknown = set(params) - set(self.servo_params)
+        if unknown:
+            raise ValueError(f"unknown servo params {sorted(unknown)}")
+        self.servo_params.update(params)
+
     def servo(self, pose: PoseLike, dynamics: Optional[float] = None) -> None:
-        """Non-blocking Cartesian target for 30-60 Hz streaming.
+        """Non-blocking Cartesian target for 30-60 Hz streaming (see :meth:`configure_servo`).
 
-        Each call issues ``robot.move(CartesianMotion(..., return_when_finished=False),
-        asynchronous=True)``.  franky preempts the running motion and Ruckig re-plans
-        from the current kinematic state, so the trajectory stays continuous (bounded
-        velocity/acceleration/jerk) while the target jumps.  ``return_when_finished=False``
-        keeps the control loop holding the last target between updates instead of
-        terminating when the target is reached.
+        impedance mode (default, franky's documented online-reference API): the first call starts
+        one ``CartesianImpedanceTrackingMotion`` seeded with the current pose; every later call
+        only does ``motion.set_reference(CartesianReference(target))``, which the 1 kHz control
+        loop picks up next cycle. No motion is re-planned, so there is no motion-generator
+        discontinuity check to trip; the spring/damper (critically damped) with the error clip
+        bounds the force a far target can produce. The arm is compliant while servoing.
 
-        The control-signal type must not change while in motion: do not interleave
-        ``servo`` with ``move_joints`` without calling :meth:`stop` (or :meth:`wait`).
+        pose mode (legacy): each call preempts the running ``CartesianMotion`` and Ruckig restarts
+        from franky's estimated state. To stay inside libfranka's discontinuity budget the target
+        is clamped to within POSE_SERVO_MAX_STEP_M / _RAD of the *measured* pose and the effective
+        dynamics factor is capped at POSE_SERVO_MAX_EFFECTIVE_DYN.
+
+        Control-signal type must not change while in motion: :meth:`move_joints`/:meth:`move_ee`
+        end a running tracking controller first; :meth:`stop` always does.
         """
         fk = self._franky
+        robot = self._require()
         T = as_pose_matrix(pose)
+        if self.servo_mode == "impedance":
+            if self._tracking is not None and not robot.is_in_control:
+                # the controller died (reflex, error): surface the stored exception, forget the motion
+                self._tracking = None
+                robot.join_motion()  # raises the ControlException stored by the control thread
+                raise RuntimeError("impedance tracking controller stopped (robot not in control)")
+            if self._tracking is None:
+                self._start_tracking()
+            self._tracking.set_reference(fk.CartesianReference(target=fk.Affine(T)))
+            return
+        # ---- pose mode
+        measured = np.asarray(robot.state.O_T_EE.matrix, dtype=float)
+        T = clamp_pose_toward(T, measured, POSE_SERVO_MAX_STEP_M, POSE_SERVO_MAX_STEP_RAD)
         dyn = self._servo_dynamics if dynamics is None else float(dynamics)
-        motion = fk.CartesianMotion(
-            fk.Affine(T),
-            fk.ReferenceType.Absolute,
-            relative_dynamics_factor=dyn,
-            return_when_finished=False,
+        cap = POSE_SERVO_MAX_EFFECTIVE_DYN / max(self._robot_dynamics, 1e-6)
+        if dyn > cap:
+            if not self._pose_dyn_warned:
+                b = pose_discontinuity_budget()
+                print(f"[FrankaArm] pose-mode servo: per-motion dyn {dyn:.3f} x global {self._robot_dynamics:.3f} "
+                      f"exceeds the effective cap {POSE_SERVO_MAX_EFFECTIVE_DYN}; clamping to {cap:.3f}. "
+                      f"(libfranka budget per 1 ms sample: {b['acc_jump_m_s2']:.1f} m/s^2, "
+                      f"{b['acc_jump_rad_s2']:.1f} rad/s^2 acceleration jump)")
+                self._pose_dyn_warned = True
+            dyn = cap
+        motion = fk.CartesianMotion(fk.Affine(T), fk.ReferenceType.Absolute,
+                                    relative_dynamics_factor=dyn, return_when_finished=False)
+        robot.move(motion, asynchronous=True)
+
+    def _start_tracking(self) -> None:
+        fk, robot, p = self._franky, self._require(), self.servo_params
+        kwargs = dict(
+            translational_stiffness=float(p["translational_stiffness"]),
+            rotational_stiffness=float(p["rotational_stiffness"]),
+            translational_error_clip=np.full(3, float(p["translational_error_clip"])),
+            rotational_error_clip=np.full(3, float(p["rotational_error_clip"])),
+            max_delta_tau=float(p["max_delta_tau"]),
         )
-        self._require().move(motion, asynchronous=True)
+        if p.get("posture_stiffness", 0.0) > 0:
+            q_now = np.asarray(robot.state.q, dtype=float).reshape(7)
+            kwargs["posture_task"] = fk.PostureTask(q_now, stiffness=float(p["posture_stiffness"]))
+        motion = fk.CartesianImpedanceTrackingMotion(**kwargs)
+        # seed with the current pose so the controller starts with zero spring force (as franky's
+        # CartesianImpedanceTracker helper does)
+        motion.set_reference(fk.CartesianReference(target=robot.current_pose.end_effector_pose))
+        robot.move(motion, asynchronous=True)
+        self._tracking = motion
+
+    def _end_tracking(self) -> None:
+        """Ramp a running impedance controller down with TorqueStopMotion (franky's documented way)."""
+        if self._tracking is None:
+            return
+        fk, robot = self._franky, self._require()
+        self._tracking = None
+        try:
+            if robot.is_in_control:
+                robot.move(fk.TorqueStopMotion(), asynchronous=True)
+            robot.join_motion()
+        except Exception as exc:
+            if "preempted" in str(exc).lower():
+                return  # control ended abruptly before the stop was queued; nothing to ramp
+            raise
 
     def set_servo_dynamics(self, factor: float) -> None:
-        """Per-motion dynamics factor applied to servo() targets (multiplies the global one)."""
+        """Per-motion dynamics factor for pose-mode servo() targets (multiplies the global one)."""
         self._servo_dynamics = float(factor)
 
     # ----- gripper (async; franky runs the command on its own background thread) ------
-    def gripper_move(self, width: float, speed: float = 0.05):
+    def gripper_move(self, width: float, speed: float = GRIPPER_SPEED):
         """Move fingers to ``width`` [m] at ``speed`` [m/s]. Returns a BoolFuture."""
         if self._gripper is None:
             raise RuntimeError("no gripper connected")
@@ -327,9 +484,13 @@ class FrankaArm:
             self._gripper_future = self._gripper.move_async(float(width), float(speed))
             return self._gripper_future
 
-    def gripper_grasp(self, width: float, force: float = 20.0, speed: float = 0.05,
-                      epsilon_inner: float = 0.005, epsilon_outer: float = 0.05):
-        """Grasp at ``width`` [m] with ``force`` [N]. Returns a BoolFuture (True if grasped)."""
+    def gripper_grasp(self, width: float, force: float = 20.0, speed: float = GRIPPER_SPEED,
+                      epsilon_inner: float = 0.005, epsilon_outer: float = 0.08):
+        """Grasp at ``width`` [m] with ``force`` [N]. Returns a BoolFuture (True if grasped).
+
+        epsilon_outer=0.08 accepts any object width when grasping at width 0 (libfranka reports a
+        failed grasp, and releases, if the object is outside [width-eps_inner, width+eps_outer]).
+        """
         if self._gripper is None:
             raise RuntimeError("no gripper connected")
         with self._gripper_lock:
@@ -338,7 +499,7 @@ class FrankaArm:
             )
             return self._gripper_future
 
-    def gripper_open(self, speed: float = 0.05):
+    def gripper_open(self, speed: float = GRIPPER_SPEED):
         if self._gripper is None:
             raise RuntimeError("no gripper connected")
         with self._gripper_lock:
@@ -355,10 +516,17 @@ class FrankaArm:
 
     # ----- safety ---------------------------------------------------------------------
     def stop(self) -> None:
-        """Stop all running motions (and any gripper command)."""
+        """Stop all running motions (and any gripper command).
+
+        A running impedance tracking controller is ramped down with ``TorqueStopMotion`` (franky:
+        ``Robot.stop()`` would end a torque controller with a ControlException instead).
+        """
         robot = self._require()
         try:
-            robot.stop()
+            if self._tracking is not None:
+                self._end_tracking()
+            else:
+                robot.stop()
         finally:
             if self._gripper is not None:
                 try:
@@ -373,9 +541,10 @@ class FrankaArm:
     def close(self) -> None:
         try:
             if self._robot is not None and self._robot.is_in_control:
-                self._robot.stop()
+                self.stop()
         except Exception:
             pass
+        self._tracking = None
         self._robot = None
         self._gripper = None
 
@@ -401,6 +570,8 @@ class FakeRobot:
         self._errors = False
         self._moving = False
         self._servo_dynamics = 1.0
+        self.servo_mode = "impedance"
+        self.servo_params: Dict[str, Any] = {}
         self.log: list[str] = []
 
     def _say(self, msg: str) -> None:
@@ -497,6 +668,13 @@ class FakeRobot:
 
     def set_servo_dynamics(self, factor: float) -> None:
         self._servo_dynamics = float(factor)
+
+    def configure_servo(self, mode: str = "impedance", **params: Any) -> None:
+        if mode not in SERVO_MODES:
+            raise ValueError(f"servo mode must be one of {SERVO_MODES}, got {mode!r}")
+        self.servo_mode = mode
+        self.servo_params = dict(getattr(self, "servo_params", {}), **params)
+        self._say(f"configure_servo(mode={mode}, {params})")
 
     # gripper: emulate franky's async behaviour with a background thread
     def _gripper_bg(self, width: float, speed: float, label: str) -> "FakeFuture":

@@ -95,6 +95,39 @@ def test_frankaarm_gripper_width_is_rate_limited():
     assert FakeHand.reads == 2 and w3 != w2
     assert (DEFAULT_COLLISION_TORQUE_NM, DEFAULT_COLLISION_FORCE_N) == (20.0, 20.0)
 
+
+def test_clamp_pose_toward_limits_distance_and_angle():
+    import math
+    from robot import clamp_pose_toward, rotvec_to_matrix, HOME_POSE, pose_discontinuity_budget
+    measured = np.array(HOME_POSE, dtype=float)
+    target = measured.copy()
+    target[:3, 3] += [0.10, 0.0, 0.0]
+    target[:3, :3] = rotvec_to_matrix([0, 0, math.radians(40)]) @ measured[:3, :3]
+    out = clamp_pose_toward(target, measured, 0.02, math.radians(5))
+    assert np.isclose(np.linalg.norm(out[:3, 3] - measured[:3, 3]), 0.02)
+    R_rel = out[:3, :3] @ measured[:3, :3].T
+    ang = math.acos(max(-1, min(1, (np.trace(R_rel) - 1) / 2)))
+    assert np.isclose(math.degrees(ang), 5.0, atol=1e-6)
+    near = measured.copy(); near[:3, 3] += [0.005, 0, 0]
+    assert np.allclose(clamp_pose_toward(near, measured, 0.02, 0.1), near), "inside the clamp: unchanged"
+    b = pose_discontinuity_budget()
+    assert np.isclose(b["acc_jump_m_s2"], 4.5) and np.isclose(b["acc_jump_rad_s2"], 8.5)
+
+
+def test_fake_robot_configure_servo():
+    from robot import FakeRobot
+    r = FakeRobot(verbose=False).connect()
+    r.configure_servo("pose")
+    assert r.servo_mode == "pose"
+    r.configure_servo("impedance", translational_stiffness=600.0)
+    assert r.servo_params["translational_stiffness"] == 600.0
+    try:
+        r.configure_servo("bogus")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("bad mode accepted")
+
 if __name__ == "__main__":
     fails = 0
     for name, fn in sorted(globals().items()):

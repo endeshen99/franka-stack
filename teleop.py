@@ -57,8 +57,8 @@ from typing import Callable, Dict, List, Optional, Tuple
 
 import numpy as np
 
-from robot import (DEFAULT_COLLISION_FORCE_N, DEFAULT_COLLISION_TORQUE_NM, ROBOT_IP, FakeRobot, FrankaArm,
-                   ee_delta_to_pose, matrix_to_quat, rotvec_to_matrix)
+from robot import (DEFAULT_COLLISION_FORCE_N, DEFAULT_COLLISION_TORQUE_NM, POSE_SERVO_MAX_EFFECTIVE_DYN, ROBOT_IP,
+                   SERVO_MODES, FakeRobot, FrankaArm, ee_delta_to_pose, matrix_to_quat, rotvec_to_matrix)
 
 RIGHT = "r"
 DEFAULT_AXIS_MAP = "x:-z,y:-x,z:y"
@@ -381,9 +381,9 @@ class TeleopConfig:
     servo_hz: float = 30.0
     gripper_force: float = 20.0
     gripper_open_width: float = 0.08
-    gripper_debounce_s: float = 0.3
-    trigger_on: float = 0.6            # hysteresis on the analog trigger (if provided)
-    trigger_off: float = 0.4
+    gripper_debounce_s: float = 0.3    # applies to REPEAT toggles only; the first edge fires immediately
+    trigger_on: float = 0.3            # hysteresis on the analog trigger (if provided)
+    trigger_off: float = 0.2
     controller_timeout_s: float = 0.5  # stale pose => clutch released
 
 
@@ -398,8 +398,10 @@ class TeleopState:
     R_yaw: np.ndarray = field(default_factory=lambda: np.eye(3))
     gripper_closed: bool = False
     gripper_last_cmd_t: float = 0.0
+    gripper_cmd_count: int = 0
     trigger_pressed: bool = False
     stop_requested: bool = False
+    grip_blocked: bool = False                    # after a servo error: ignore RG until it is released
     last_pose_change_t: float = 0.0
     last_pose: Optional[np.ndarray] = None
     last_buttons: Dict = field(default_factory=dict)
@@ -501,7 +503,13 @@ class Teleop:
         else:
             self._rj_was_down = False
 
-        grip = bool(buttons.get("RG", False)) and not stale
+        rg = bool(buttons.get("RG", False))
+        if s.grip_blocked:
+            if not rg:
+                s.grip_blocked = False          # released: the next press may latch again
+                print("[teleop] grip released; next press re-latches")
+            rg = False                          # a held grip after a servo error never re-latches
+        grip = rg and not stale
         if grip and not s.clutch:
             self._latch(ctrl_pos, ctrl_rot)
             s.clutch = True
@@ -510,7 +518,8 @@ class Teleop:
         if s.clutch:
             s.raw_target = self._compute_raw_target(ctrl_pos, ctrl_rot)
 
-        # gripper via trigger with hysteresis + debounce
+        # gripper via trigger: hysteresis on the analog value; the first edge fires immediately,
+        # only a repeat toggle within gripper_debounce_s of the previous command is deferred
         trig_val = buttons.get("rightTrig")
         if trig_val:
             v = float(trig_val[0])
@@ -518,8 +527,11 @@ class Teleop:
         else:
             pressed = bool(buttons.get("RTr", False))
         s.trigger_pressed = pressed
-        if pressed != s.gripper_closed and now - s.gripper_last_cmd_t > self.cfg.gripper_debounce_s:
+        want_change = pressed != s.gripper_closed
+        debounced = s.gripper_cmd_count > 0 and now - s.gripper_last_cmd_t < self.cfg.gripper_debounce_s
+        if want_change and not debounced:
             s.gripper_closed = pressed
+            s.gripper_cmd_count += 1
             s.gripper_last_cmd_t = now
             try:
                 if pressed:
@@ -600,7 +612,9 @@ class Teleop:
             self.servo_error_count += 1
             with self._lock:
                 was_clutched, self.s.clutch = self.s.clutch, False
-            print(f"[teleop] servo error: {exc}" + (" -> clutch released" if was_clutched else ""))
+                self.s.grip_blocked = True       # a still-held grip must not re-latch into the error
+            print(f"[teleop] servo error: {exc}" + (" -> clutch released; release and re-press the grip to continue"
+                                                     if was_clutched else ""))
         try:
             st = self.robot.get_state()
         except Exception as exc:
@@ -671,7 +685,8 @@ class Teleop:
         else:
             tgt, trv = None, None
         gw = st.get("gripper_width", float("nan"))
-        return (f"t={t_loop:5.1f}s clutch={'ON ' if s.clutch else 'off'} target={tgt} actual={act} "
+        return (f"t={t_loop:5.1f}s clutch={'ON ' if s.clutch else 'off'}{'(blocked)' if s.grip_blocked else ''} "
+                f"target={tgt} actual={act} "
                 f"rot_err_deg={trv} gripper={'CLOSE' if s.gripper_closed else 'open '} w={gw:.3f} "
                 f"in={hz_in:.0f}Hz servo={hz_servo:.0f}Hz rezero={s.rezero_count}")
 
@@ -1031,8 +1046,21 @@ def main(argv=None) -> int:
     ap.add_argument("--check", action="store_true", help="guided calibration/verification (uses FakeRobot)")
     ap.add_argument("--quest-ip", default=None, help="headset IP for adb-over-wifi (default: USB)")
     ap.add_argument("--ip", default=ROBOT_IP)
-    ap.add_argument("--robot-dyn", type=float, default=0.1, help="global relative dynamics factor")
-    ap.add_argument("--servo-dyn", type=float, default=1.0, help="per-servo-motion dynamics factor")
+    ap.add_argument("--robot-dyn", type=float, default=0.1,
+                    help="global relative dynamics factor (JointMotions; pose-mode servo is capped at an effective "
+                         f"{POSE_SERVO_MAX_EFFECTIVE_DYN}; impedance-mode servo does not use it)")
+    ap.add_argument("--servo-dyn", type=float, default=1.0, help="pose mode only: per-servo-motion dynamics factor")
+    ap.add_argument("--servo-mode", choices=SERVO_MODES, default="impedance",
+                    help="impedance: franky CartesianImpedanceTrackingMotion + set_reference per tick (default); "
+                         "pose: preempt a CartesianMotion per tick (legacy, clamped)")
+    ap.add_argument("--stiffness-t", type=float, default=800.0, help="impedance mode: translational stiffness [N/m]")
+    ap.add_argument("--stiffness-r", type=float, default=50.0, help="impedance mode: rotational stiffness [Nm/rad]")
+    ap.add_argument("--error-clip-m", type=float, default=0.03, help="impedance mode: clip pose error fed to the spring [m]")
+    ap.add_argument("--error-clip-deg", type=float, default=10.0, help="impedance mode: rotational error clip [deg]")
+    ap.add_argument("--posture-stiffness", type=float, default=5.0,
+                    help="impedance mode: nullspace posture task stiffness toward the start posture (0 = off)")
+    ap.add_argument("--trigger-on", type=float, default=0.3, help="analog trigger value that closes the gripper")
+    ap.add_argument("--trigger-off", type=float, default=0.2, help="analog trigger value that re-opens it")
     ap.add_argument("--collision-nm", type=float, default=DEFAULT_COLLISION_TORQUE_NM,
                     help="joint collision torque threshold [Nm] (Franka factory 20, franky default 20)")
     ap.add_argument("--collision-n", type=float, default=DEFAULT_COLLISION_FORCE_N,
@@ -1090,7 +1118,13 @@ def main(argv=None) -> int:
     robot.connect(args.ip, relative_dynamics_factor=args.robot_dyn,
                   collision_torque_nm=args.collision_nm, collision_force_n=args.collision_n)
     robot.set_servo_dynamics(args.servo_dyn)
-    print(f"[teleop] collision thresholds: {args.collision_nm:g} Nm / {args.collision_n:g} N")
+    robot.configure_servo(args.servo_mode, translational_stiffness=args.stiffness_t, rotational_stiffness=args.stiffness_r,
+                          translational_error_clip=args.error_clip_m, rotational_error_clip=math.radians(args.error_clip_deg),
+                          posture_stiffness=args.posture_stiffness)
+    print(f"[teleop] collision thresholds: {args.collision_nm:g} Nm / {args.collision_n:g} N; servo mode: {args.servo_mode}"
+          + (f" (K={args.stiffness_t:g} N/m, {args.stiffness_r:g} Nm/rad, clip {args.error_clip_m:g} m / {args.error_clip_deg:g} deg)"
+             if args.servo_mode == "impedance" else
+             f" (effective dyn capped at {POSE_SERVO_MAX_EFFECTIVE_DYN}, target clamped to the measured pose)"))
 
     # -- controller
     if args.fake_controller:
@@ -1101,7 +1135,8 @@ def main(argv=None) -> int:
 
     cfg = TeleopConfig(pos_scale=args.pos_scale, rot_scale=args.rot_scale, alpha=args.alpha,
                        max_step_m=args.max_step_m, max_step_deg=args.max_step_deg, axis_map=axis_map,
-                       yaw_rad=yaw_rad, input_hz=args.input_hz, servo_hz=args.servo_hz)
+                       yaw_rad=yaw_rad, input_hz=args.input_hz, servo_hz=args.servo_hz,
+                       trigger_on=args.trigger_on, trigger_off=args.trigger_off)
     print(f"[teleop] axis_map={axis_map} (from {src}) yaw={math.degrees(yaw_rad):+.1f} deg; R_hb (headset->base) =\n"
           f"{axis_map_to_matrix(axis_map)}")
     logger = TeleopLogger(args.log or default_log_path())

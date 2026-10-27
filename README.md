@@ -35,9 +35,14 @@ arm.home()                  # JointMotion to [0, -pi/4, 0, -3pi/4, 0, pi/2, pi/4
 arm.move_joints(q, blocking=True)
 arm.move_ee(pose_4x4, blocking=True)
 
-# 30-60 Hz streaming: each call preempts the running CartesianMotion; Ruckig re-plans.
+# 30-60 Hz streaming. Default "impedance" mode: the first servo() starts one franky
+# CartesianImpedanceTrackingMotion, later calls only set_reference() (no re-planning, no
+# motion-generator discontinuity checks; compliant, force bounded by stiffness x error clip).
+# "pose" mode preempts a CartesianMotion per tick, clamped to the measured pose, effective dyn <= 0.05.
+arm.configure_servo("impedance", translational_stiffness=800, rotational_stiffness=50)
 target = ee_delta_to_pose(st["ee_pose"], dpos=[0, 0, 0.01], drot=[0, 0, 0])
 arm.servo(target)
+arm.stop()                  # impedance: TorqueStopMotion ramp-down; required before a later JointMotion
 
 fut = arm.gripper_grasp(width=0.03, force=20)   # franky *_async -> BoolFuture, non-blocking
 arm.gripper_move(0.08, speed=0.1)
@@ -57,8 +62,11 @@ arm.stop(); arm.recover()
 ```
 
 Options: `--pos-scale 0.5 --rot-scale 1.0 --alpha 0.3 --max-step-m 0.02 --max-step-deg 5
---axis-map "x:-z,y:-x,z:y" --servo-hz 30 --input-hz 60 --collision-nm 20 --collision-n 20`
-(collision thresholds also on `wrist_wiggle.py`; Franka factory 20/20, franky's own default 20/30). The axis map reads "base x = -headset z,
+--axis-map "x:-z,y:-x,z:y" --servo-hz 30 --input-hz 60 --collision-nm 20 --collision-n 20
+--servo-mode impedance|pose --stiffness-t 800 --stiffness-r 50 --error-clip-m 0.03 --error-clip-deg 10
+--posture-stiffness 5 --trigger-on 0.3 --trigger-off 0.2`
+(collision thresholds also on `wrist_wiggle.py`; Franka factory 20/20, franky's own default 20/30).
+After a servo error the clutch drops and the grip is ignored until released and re-pressed. The axis map reads "base x = -headset z,
 base y = -headset x, base z = +headset y" (headset: x right, y up, z backward); the default is an
 operator standing behind the robot facing +x. Joystick click re-zeros only the yaw, so gravity
 stays aligned.
@@ -139,7 +147,18 @@ Notes:
 
 * The global dynamics factor is 0.1 (10 % of velocity/acceleration/jerk limits);
   per-motion factors multiply it, they cannot raise it.
-* franky forbids changing control-signal type while in motion: call `stop()` or
-  `wait()` before switching between `servo()` (Cartesian) and `move_joints()`.
+* franky forbids changing control-signal type while in motion: `move_joints()`/`move_ee()` end a
+  running impedance tracker themselves; in pose mode call `stop()` or `wait()` before switching.
+* Why impedance mode: preempting a `CartesianMotion` every tick restarts Ruckig from franky's
+  estimated state. libfranka tolerates a commanded-acceleration jump of jerk x dt = 4.5 m/s^2 (8.5
+  rad/s^2) per 1 ms sample, i.e. a velocity mismatch of only 4.5 mm/s at the switch; the mismatch
+  grows with speed (clean at `--robot-dyn 0.05`, `cartesian_motion_generator_acceleration_discontinuity`
+  at 0.15). The tracking motion is franky 2.0's documented API for online references and has no
+  such check. `--robot-dyn` still governs `home()`/`wrist_wiggle` JointMotions.
+* Gripper latency: the command itself is non-blocking and fires on the first trigger edge (0.3
+  press / 0.2 release on the analog trigger; the 0.3 s debounce only defers repeat toggles). The
+  remaining floor is the Franka Hand: its own command reaction (~0.1 s) plus travel at its rated
+  finger speed (0.1 m/s is the libfranka example value; the Hand clamps to its maximum), so a full
+  80 mm stroke takes on the order of 1 s. Reduce `gripper_open_width` to shorten the stroke.
 * Exceptions from asynchronous motions surface on the next `move()`/`wait()`.
   After a reflex, call `recover()`.
