@@ -1,0 +1,7 @@
+{
+  "axis_map": "x:z,y:x,z:y",
+  "yaw_rad": -1.6591119127147003,
+  "yaw_deg": -95.06,
+  "saved_at": "2026-10-27T16:08:54",
+  "note": "yaw from joystick re-zero during teleop"
+}

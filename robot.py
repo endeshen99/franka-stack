@@ -1,0 +1,632 @@
+"""Robot adapter for the Franka FR3 built on franky 2.0.0 (bundles libfranka 0.21.2).
+
+Two implementations share one interface:
+
+* ``FrankaArm`` wraps ``franky.Robot`` + ``franky.Gripper``.  Nothing touches the
+  network until ``connect()`` is called, and ``franky`` is only imported there.
+* ``FakeRobot`` integrates commanded targets in software and prints them, so every
+  caller can be exercised without the arm (``--dry-run``).
+
+Conventions
+-----------
+* Poses are 4x4 homogeneous matrices in the robot base frame (``O_T_EE``).
+* Quaternions are ``[x, y, z, w]`` (franky / Eigen convention).
+* Joint vectors are length-7 numpy arrays in radians.
+* Rotation deltas (``drot``) are rotation vectors (axis * angle, rad) in the base frame.
+
+franky API used (verified against the installed 2.0.0 stubs):
+  Robot(ip, relative_dynamics_factor, default_torque_threshold, default_force_threshold)
+  Robot.set_collision_behavior(torque_thresholds, force_thresholds)
+  Robot.state -> RobotState (O_T_EE: Affine, q, dq, time: Duration)
+  Robot.move(motion, asynchronous=False)   # a new move() preempts the running motion
+  Robot.join_motion(timeout) / poll_motion() / stop() / recover_from_errors()
+  JointMotion(target, reference_type, relative_dynamics_factor, return_when_finished)
+  CartesianMotion(target: Affine, reference_type, relative_dynamics_factor, return_when_finished)
+  Gripper(ip).move_async(width, speed) / grasp_async(width, speed, force) -> BoolFuture
+  Gripper.width
+"""
+from __future__ import annotations
+
+import math
+import threading
+import time
+from typing import Any, Dict, Optional, Sequence, Union
+
+import numpy as np
+
+ROBOT_IP = "172.16.0.2"
+
+#: Standard Franka "ready" configuration.
+HOME_Q = np.array([0.0, -math.pi / 4, 0.0, -3 * math.pi / 4, 0.0, math.pi / 2, math.pi / 4])
+
+#: Approximate EE pose at HOME_Q for an FR3 with the standard hand (base frame).
+#: Only used by FakeRobot to seed its state; the real arm reports its own pose.
+HOME_POSE = np.array(
+    [
+        [1.0, 0.0, 0.0, 0.307],
+        [0.0, -1.0, 0.0, 0.0],
+        [0.0, 0.0, -1.0, 0.487],
+        [0.0, 0.0, 0.0, 1.0],
+    ]
+)
+
+DEFAULT_COLLISION_TORQUE_NM = 20.0   # Franka factory default (franky's own default is 20 Nm / 30 N)
+DEFAULT_COLLISION_FORCE_N = 20.0
+GRIPPER_POLL_S = 0.5                 # max rate at which gripper_width talks to the Franka Hand
+
+PoseLike = Union[np.ndarray, Sequence[float], tuple]
+
+
+# --------------------------------------------------------------------------------------
+# Math helpers (no scipy dependency)
+# --------------------------------------------------------------------------------------
+def rotvec_to_matrix(rotvec: Sequence[float]) -> np.ndarray:
+    """Rodrigues: rotation vector (axis * angle) -> 3x3 rotation matrix."""
+    r = np.asarray(rotvec, dtype=float).reshape(3)
+    angle = float(np.linalg.norm(r))
+    if angle < 1e-12:
+        return np.eye(3)
+    k = r / angle
+    K = np.array([[0, -k[2], k[1]], [k[2], 0, -k[0]], [-k[1], k[0], 0]])
+    return np.eye(3) + math.sin(angle) * K + (1 - math.cos(angle)) * (K @ K)
+
+
+def matrix_to_quat(R: np.ndarray) -> np.ndarray:
+    """3x3 rotation matrix -> quaternion [x, y, z, w] (unit, w >= 0)."""
+    R = np.asarray(R, dtype=float)
+    t = np.trace(R)
+    if t > 0:
+        s = math.sqrt(t + 1.0) * 2
+        w, x, y, z = 0.25 * s, (R[2, 1] - R[1, 2]) / s, (R[0, 2] - R[2, 0]) / s, (R[1, 0] - R[0, 1]) / s
+    elif R[0, 0] > R[1, 1] and R[0, 0] > R[2, 2]:
+        s = math.sqrt(1.0 + R[0, 0] - R[1, 1] - R[2, 2]) * 2
+        w, x, y, z = (R[2, 1] - R[1, 2]) / s, 0.25 * s, (R[0, 1] + R[1, 0]) / s, (R[0, 2] + R[2, 0]) / s
+    elif R[1, 1] > R[2, 2]:
+        s = math.sqrt(1.0 + R[1, 1] - R[0, 0] - R[2, 2]) * 2
+        w, x, y, z = (R[0, 2] - R[2, 0]) / s, (R[0, 1] + R[1, 0]) / s, 0.25 * s, (R[1, 2] + R[2, 1]) / s
+    else:
+        s = math.sqrt(1.0 + R[2, 2] - R[0, 0] - R[1, 1]) * 2
+        w, x, y, z = (R[1, 0] - R[0, 1]) / s, (R[0, 2] + R[2, 0]) / s, (R[1, 2] + R[2, 1]) / s, 0.25 * s
+    q = np.array([x, y, z, w])
+    if q[3] < 0:
+        q = -q
+    return q / np.linalg.norm(q)
+
+
+def quat_to_matrix(q: Sequence[float]) -> np.ndarray:
+    """Quaternion [x, y, z, w] -> 3x3 rotation matrix."""
+    x, y, z, w = np.asarray(q, dtype=float) / np.linalg.norm(q)
+    return np.array(
+        [
+            [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+            [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+            [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
+        ]
+    )
+
+
+def pose_to_pos_quat(T: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    T = np.asarray(T, dtype=float)
+    return T[:3, 3].copy(), matrix_to_quat(T[:3, :3])
+
+
+def pos_quat_to_pose(pos: Sequence[float], quat: Sequence[float]) -> np.ndarray:
+    T = np.eye(4)
+    T[:3, :3] = quat_to_matrix(quat)
+    T[:3, 3] = np.asarray(pos, dtype=float).reshape(3)
+    return T
+
+
+def as_pose_matrix(pose: Any) -> np.ndarray:
+    """Accept a 4x4 matrix, a (pos, quat_xyzw) tuple, or a 7-vector [pos, quat_xyzw]."""
+    if isinstance(pose, (tuple, list)) and len(pose) == 2:
+        return pos_quat_to_pose(pose[0], pose[1])
+    arr = np.asarray(pose, dtype=float)
+    if arr.shape == (4, 4):
+        return arr.copy()
+    if arr.shape == (7,):
+        return pos_quat_to_pose(arr[:3], arr[3:])
+    if arr.shape == (3,):  # position only: keep caller responsible for orientation
+        raise ValueError("pose needs orientation: pass 4x4, (pos, quat) or 7-vector")
+    raise ValueError(f"unrecognised pose shape {arr.shape}")
+
+
+def ee_delta_to_pose(current_pose: np.ndarray, dpos: Sequence[float], drot: Sequence[float]) -> np.ndarray:
+    """Apply a base-frame delta to an EE pose.
+
+    ``dpos`` [m] is added to the translation in the base frame.  ``drot`` is a rotation
+    vector [rad] in the base frame, applied as ``R_new = R(drot) @ R_cur`` (i.e. the EE
+    is rotated about base-frame axes, not its own axes).  This matches the usual
+    "delta end-effector in world frame" action space used by teleop/policy stacks.
+    """
+    T = as_pose_matrix(current_pose)
+    out = np.eye(4)
+    out[:3, :3] = rotvec_to_matrix(drot) @ T[:3, :3]
+    out[:3, 3] = T[:3, 3] + np.asarray(dpos, dtype=float).reshape(3)
+    return out
+
+
+# --------------------------------------------------------------------------------------
+# Real robot
+# --------------------------------------------------------------------------------------
+class FrankaArm:
+    """Thin, safety-first wrapper around franky.Robot + franky.Gripper.
+
+    Construct it freely; nothing connects until :meth:`connect`.
+    """
+
+    def __init__(self) -> None:
+        self._robot = None
+        self._gripper = None
+        self._franky = None
+        self._ip: Optional[str] = None
+        self._gripper_future = None
+        self._gripper_lock = threading.Lock()
+        self._gripper_width_cache: float = float("nan")
+        self._gripper_width_t: float = 0.0
+        self.gripper_poll_s: float = GRIPPER_POLL_S
+        self._servo_dynamics: float = 1.0
+
+    # ----- lifecycle ------------------------------------------------------------------
+    def connect(
+        self,
+        ip: str = ROBOT_IP,
+        relative_dynamics_factor: float = 0.1,
+        collision_torque_nm: float = DEFAULT_COLLISION_TORQUE_NM,
+        collision_force_n: float = DEFAULT_COLLISION_FORCE_N,
+        with_gripper: bool = True,
+    ) -> "FrankaArm":
+        """Open the FCI connection, set global dynamics and conservative collision limits."""
+        import franky  # imported lazily so dry-run paths never load libfranka networking
+
+        self._franky = franky
+        self._ip = ip
+        self._robot = franky.Robot(
+            ip,
+            relative_dynamics_factor=relative_dynamics_factor,
+            default_torque_threshold=collision_torque_nm,
+            default_force_threshold=collision_force_n,
+        )
+        # Explicit, in case firmware/libfranka ignores the constructor defaults.
+        self._robot.set_collision_behavior(collision_torque_nm, collision_force_n)
+        if with_gripper:
+            try:
+                self._gripper = franky.Gripper(ip)
+                self._gripper_width_cache = float(self._gripper.width)
+                self._gripper_width_t = time.time()
+            except Exception as exc:  # gripper is optional (e.g. no hand mounted)
+                print(f"[FrankaArm] gripper unavailable: {exc}")
+                self._gripper = None
+        return self
+
+    @property
+    def connected(self) -> bool:
+        return self._robot is not None
+
+    def _require(self):
+        if self._robot is None:
+            raise RuntimeError("FrankaArm.connect() has not been called")
+        return self._robot
+
+    def set_dynamics(self, factor: float) -> None:
+        """Set the global relative dynamics factor (velocity, acceleration, jerk)."""
+        self._require().relative_dynamics_factor = float(factor)
+
+    # ----- state ----------------------------------------------------------------------
+    def get_state(self) -> Dict[str, Any]:
+        robot = self._require()
+        s = robot.state
+        T = np.asarray(s.O_T_EE.matrix, dtype=float)
+        pos, quat = pose_to_pos_quat(T)
+        return {
+            "ee_pose": T,
+            "ee_pos": pos,
+            "ee_quat": quat,  # xyzw
+            "q": np.asarray(s.q, dtype=float).reshape(7),
+            "dq": np.asarray(s.dq, dtype=float).reshape(7),
+            "gripper_width": self.gripper_width,
+            "robot_time": s.time.to_sec(),
+            "timestamp": time.time(),
+            "has_errors": bool(robot.has_errors),
+            "errors": self.error_string(),
+        }
+
+    def error_string(self) -> str:
+        """Current libfranka errors as text ('' if none)."""
+        robot = self._require()
+        try:
+            return str(robot.current_errors) if robot.has_errors else ""
+        except Exception as exc:  # never let diagnostics raise
+            return f"<unreadable: {exc}>"
+
+    @property
+    def gripper_width(self) -> float:
+        """Finger opening [m], refreshed from the hand at most every ``gripper_poll_s`` seconds.
+
+        The network read blocks for tens of ms and holds the GIL, so callers at 30 Hz
+        (servo loop, CSV logger) get the cached value.  While a gripper command is in
+        flight the cached value is returned as well.
+        """
+        if self._gripper is None:
+            return float("nan")
+        with self._gripper_lock:
+            fut = self._gripper_future
+            if fut is not None and not fut.wait(0.0):
+                return self._gripper_width_cache
+            self._gripper_future = None
+            now = time.time()
+            if now - self._gripper_width_t < self.gripper_poll_s:
+                return self._gripper_width_cache
+            self._gripper_width_t = now
+        try:
+            self._gripper_width_cache = float(self._gripper.width)
+        except Exception as exc:
+            print(f"[FrankaArm] gripper width read failed: {exc}")
+        return self._gripper_width_cache
+
+    # ----- blocking motions -----------------------------------------------------------
+    def move_joints(self, q: Sequence[float], blocking: bool = True, dynamics: float = 1.0) -> None:
+        """Absolute joint-space move via JointMotion (Ruckig time-optimal, jerk-limited)."""
+        fk = self._franky
+        q = np.asarray(q, dtype=float).reshape(7)
+        motion = fk.JointMotion(q, fk.ReferenceType.Absolute, relative_dynamics_factor=float(dynamics))
+        self._require().move(motion, asynchronous=not blocking)
+
+    def move_ee(self, pose: PoseLike, blocking: bool = True, dynamics: float = 1.0) -> None:
+        """Absolute Cartesian move (base frame) via CartesianMotion."""
+        fk = self._franky
+        T = as_pose_matrix(pose)
+        motion = fk.CartesianMotion(fk.Affine(T), fk.ReferenceType.Absolute, relative_dynamics_factor=float(dynamics))
+        self._require().move(motion, asynchronous=not blocking)
+
+    def home(self, blocking: bool = True) -> None:
+        self.move_joints(HOME_Q, blocking=blocking)
+
+    def wait(self, timeout: Optional[float] = None) -> bool:
+        """Join the running motion. Re-raises errors from async motions (per franky docs)."""
+        return self._require().join_motion(timeout)
+
+    def is_moving(self) -> bool:
+        return bool(self._require().poll_motion())
+
+    # ----- streaming ------------------------------------------------------------------
+    def servo(self, pose: PoseLike, dynamics: Optional[float] = None) -> None:
+        """Non-blocking Cartesian target for 30-60 Hz streaming.
+
+        Each call issues ``robot.move(CartesianMotion(..., return_when_finished=False),
+        asynchronous=True)``.  franky preempts the running motion and Ruckig re-plans
+        from the current kinematic state, so the trajectory stays continuous (bounded
+        velocity/acceleration/jerk) while the target jumps.  ``return_when_finished=False``
+        keeps the control loop holding the last target between updates instead of
+        terminating when the target is reached.
+
+        The control-signal type must not change while in motion: do not interleave
+        ``servo`` with ``move_joints`` without calling :meth:`stop` (or :meth:`wait`).
+        """
+        fk = self._franky
+        T = as_pose_matrix(pose)
+        dyn = self._servo_dynamics if dynamics is None else float(dynamics)
+        motion = fk.CartesianMotion(
+            fk.Affine(T),
+            fk.ReferenceType.Absolute,
+            relative_dynamics_factor=dyn,
+            return_when_finished=False,
+        )
+        self._require().move(motion, asynchronous=True)
+
+    def set_servo_dynamics(self, factor: float) -> None:
+        """Per-motion dynamics factor applied to servo() targets (multiplies the global one)."""
+        self._servo_dynamics = float(factor)
+
+    # ----- gripper (async; franky runs the command on its own background thread) ------
+    def gripper_move(self, width: float, speed: float = 0.05):
+        """Move fingers to ``width`` [m] at ``speed`` [m/s]. Returns a BoolFuture."""
+        if self._gripper is None:
+            raise RuntimeError("no gripper connected")
+        with self._gripper_lock:
+            self._gripper_future = self._gripper.move_async(float(width), float(speed))
+            return self._gripper_future
+
+    def gripper_grasp(self, width: float, force: float = 20.0, speed: float = 0.05,
+                      epsilon_inner: float = 0.005, epsilon_outer: float = 0.05):
+        """Grasp at ``width`` [m] with ``force`` [N]. Returns a BoolFuture (True if grasped)."""
+        if self._gripper is None:
+            raise RuntimeError("no gripper connected")
+        with self._gripper_lock:
+            self._gripper_future = self._gripper.grasp_async(
+                float(width), float(speed), float(force), epsilon_inner, epsilon_outer
+            )
+            return self._gripper_future
+
+    def gripper_open(self, speed: float = 0.05):
+        if self._gripper is None:
+            raise RuntimeError("no gripper connected")
+        with self._gripper_lock:
+            self._gripper_future = self._gripper.open_async(float(speed))
+            return self._gripper_future
+
+    def gripper_wait(self, timeout: Optional[float] = None) -> Optional[bool]:
+        fut = self._gripper_future
+        if fut is None:
+            return None
+        if not fut.wait(timeout):
+            return None
+        return bool(fut.get())
+
+    # ----- safety ---------------------------------------------------------------------
+    def stop(self) -> None:
+        """Stop all running motions (and any gripper command)."""
+        robot = self._require()
+        try:
+            robot.stop()
+        finally:
+            if self._gripper is not None:
+                try:
+                    self._gripper.stop()
+                except Exception as exc:
+                    print(f"[FrankaArm] gripper stop failed: {exc}")
+
+    def recover(self) -> bool:
+        """Automatic error recovery (e.g. after a collision-threshold reflex)."""
+        return bool(self._require().recover_from_errors())
+
+    def close(self) -> None:
+        try:
+            if self._robot is not None and self._robot.is_in_control:
+                self._robot.stop()
+        except Exception:
+            pass
+        self._robot = None
+        self._gripper = None
+
+
+# --------------------------------------------------------------------------------------
+# Fake robot
+# --------------------------------------------------------------------------------------
+class FakeRobot:
+    """Drop-in stand-in for FrankaArm. Integrates targets with a first-order lag and prints."""
+
+    def __init__(self, verbose: bool = True, servo_alpha: float = 0.5) -> None:
+        self.verbose = verbose
+        self.servo_alpha = servo_alpha  # fraction of remaining error closed per servo() call
+        self._ip = None
+        self._q = HOME_Q.copy()
+        self._dq = np.zeros(7)
+        self._pose = HOME_POSE.copy()
+        self._target_pose = HOME_POSE.copy()
+        self._gripper_width = 0.08
+        self._gripper_thread: Optional[threading.Thread] = None
+        self._gripper_lock = threading.Lock()
+        self._t0 = time.time()
+        self._errors = False
+        self._moving = False
+        self._servo_dynamics = 1.0
+        self.log: list[str] = []
+
+    def _say(self, msg: str) -> None:
+        self.log.append(msg)
+        if self.verbose:
+            print(f"[FakeRobot] {msg}")
+
+    # lifecycle
+    def connect(self, ip: str = ROBOT_IP, relative_dynamics_factor: float = 0.1,
+                collision_torque_nm: float = DEFAULT_COLLISION_TORQUE_NM,
+                collision_force_n: float = DEFAULT_COLLISION_FORCE_N, with_gripper: bool = True) -> "FakeRobot":
+        self._ip = ip
+        self._say(f"connect(ip={ip}) [NO NETWORK] dyn={relative_dynamics_factor} "
+                  f"collision={collision_torque_nm} Nm / {collision_force_n} N")
+        return self
+
+    @property
+    def connected(self) -> bool:
+        return self._ip is not None
+
+    def set_dynamics(self, factor: float) -> None:
+        self._say(f"set_dynamics({factor})")
+
+    # state
+    def get_state(self) -> Dict[str, Any]:
+        pos, quat = pose_to_pos_quat(self._pose)
+        return {
+            "ee_pose": self._pose.copy(),
+            "ee_pos": pos,
+            "ee_quat": quat,
+            "q": self._q.copy(),
+            "dq": self._dq.copy(),
+            "gripper_width": self.gripper_width,
+            "robot_time": time.time() - self._t0,
+            "timestamp": time.time(),
+            "has_errors": self._errors,
+            "errors": "fake_error" if self._errors else "",
+        }
+
+    @property
+    def gripper_width(self) -> float:
+        with self._gripper_lock:
+            return self._gripper_width
+
+    # motions
+    def move_joints(self, q: Sequence[float], blocking: bool = True, dynamics: float = 1.0) -> None:
+        q = np.asarray(q, dtype=float).reshape(7)
+        self._say(f"move_joints(blocking={blocking}) -> {np.round(q, 4).tolist()}")
+        self._dq = q - self._q
+        self._q = q
+        self._moving = not blocking
+
+    def move_ee(self, pose: PoseLike, blocking: bool = True, dynamics: float = 1.0) -> None:
+        T = as_pose_matrix(pose)
+        pos, quat = pose_to_pos_quat(T)
+        self._say(f"move_ee(blocking={blocking}) -> pos={np.round(pos, 4).tolist()} quat={np.round(quat, 4).tolist()}")
+        self._pose = T
+        self._target_pose = T.copy()
+        self._moving = not blocking
+
+    def home(self, blocking: bool = True) -> None:
+        self._say("home()")
+        self.move_joints(HOME_Q, blocking=blocking)
+        self._pose = HOME_POSE.copy()
+        self._target_pose = HOME_POSE.copy()
+
+    def wait(self, timeout: Optional[float] = None) -> bool:
+        self._moving = False
+        return True
+
+    def is_moving(self) -> bool:
+        return self._moving
+
+    def servo(self, pose: PoseLike, dynamics: Optional[float] = None) -> None:
+        """Move a fraction of the way to the target each call (stands in for Ruckig)."""
+        T = as_pose_matrix(pose)
+        self._target_pose = T.copy()
+        a = self.servo_alpha
+        new = self._pose.copy()
+        new[:3, 3] = (1 - a) * self._pose[:3, 3] + a * T[:3, 3]
+        # orientation: blend via rotvec of the relative rotation
+        R_rel = T[:3, :3] @ self._pose[:3, :3].T
+        angle = math.acos(max(-1.0, min(1.0, (np.trace(R_rel) - 1) / 2)))
+        axis = np.array([R_rel[2, 1] - R_rel[1, 2], R_rel[0, 2] - R_rel[2, 0], R_rel[1, 0] - R_rel[0, 1]])
+        n = np.linalg.norm(axis)
+        if angle > 1e-9 and n > 1e-12:  # n == 0 with a tiny angle is trace round-off: no rotation
+            axis = axis / n
+            new[:3, :3] = rotvec_to_matrix(axis * angle * a) @ self._pose[:3, :3]
+        self._pose = new
+        self._moving = True
+        pos, quat = pose_to_pos_quat(new)
+        self._say(f"servo target pos={np.round(T[:3, 3], 4).tolist()} | now pos={np.round(pos, 4).tolist()} "
+                  f"quat={np.round(quat, 3).tolist()}")
+
+    def set_servo_dynamics(self, factor: float) -> None:
+        self._servo_dynamics = float(factor)
+
+    # gripper: emulate franky's async behaviour with a background thread
+    def _gripper_bg(self, width: float, speed: float, label: str) -> "FakeFuture":
+        fut = FakeFuture()
+
+        def run():
+            with self._gripper_lock:
+                start = self._gripper_width
+            dist = abs(width - start)
+            dur = min(dist / max(speed, 1e-6), 2.0)
+            steps = max(int(dur / 0.05), 1)
+            for i in range(1, steps + 1):
+                time.sleep(dur / steps)
+                with self._gripper_lock:
+                    self._gripper_width = start + (width - start) * i / steps
+            self._say(f"{label} done -> width={width:.4f}")
+            fut.set(True)
+
+        t = threading.Thread(target=run, daemon=True, name="fake-gripper")
+        self._gripper_thread = t
+        t.start()
+        return fut
+
+    def gripper_move(self, width: float, speed: float = 0.05) -> "FakeFuture":
+        self._say(f"gripper_move(width={width}, speed={speed}) [background]")
+        return self._gripper_bg(float(width), float(speed), "gripper_move")
+
+    def gripper_grasp(self, width: float, force: float = 20.0, speed: float = 0.05,
+                      epsilon_inner: float = 0.005, epsilon_outer: float = 0.05) -> "FakeFuture":
+        self._say(f"gripper_grasp(width={width}, force={force} N, speed={speed}) [background]")
+        return self._gripper_bg(float(width), float(speed), "gripper_grasp")
+
+    def gripper_open(self, speed: float = 0.05) -> "FakeFuture":
+        return self.gripper_move(0.08, speed)
+
+    def gripper_wait(self, timeout: Optional[float] = None) -> Optional[bool]:
+        t = self._gripper_thread
+        if t is None:
+            return None
+        t.join(timeout)
+        return None if t.is_alive() else True
+
+    # safety
+    def stop(self) -> None:
+        self._say("stop()")
+        self._moving = False
+        self._dq[:] = 0
+
+    def recover(self) -> bool:
+        self._say("recover() -> recover_from_errors()")
+        self._errors = False
+        return True
+
+    def close(self) -> None:
+        self._say("close()")
+        self._ip = None
+
+
+class FakeFuture:
+    """Minimal stand-in for franky.BoolFuture."""
+
+    def __init__(self) -> None:
+        self._ev = threading.Event()
+        self._val = False
+
+    def set(self, val: bool) -> None:
+        self._val = val
+        self._ev.set()
+
+    def wait(self, timeout: Optional[float] = None) -> bool:
+        return self._ev.wait(timeout)
+
+    def get(self) -> bool:
+        self._ev.wait()
+        return self._val
+
+
+def make_robot(dry_run: bool) -> Union[FrankaArm, FakeRobot]:
+    """Factory: FakeRobot when dry_run, else an unconnected FrankaArm."""
+    return FakeRobot() if dry_run else FrankaArm()
+
+
+# --------------------------------------------------------------------------------------
+# Self-test / demo
+# --------------------------------------------------------------------------------------
+def _demo(robot, hz: float = 30.0) -> None:
+    robot.connect(ROBOT_IP, relative_dynamics_factor=0.1)
+    st = robot.get_state()
+    print("q      :", np.round(st["q"], 4).tolist())
+    print("ee_pos :", np.round(st["ee_pos"], 4).tolist(), "ee_quat(xyzw):", np.round(st["ee_quat"], 4).tolist())
+    print("gripper:", st["gripper_width"])
+
+    robot.home()
+    pose = robot.get_state()["ee_pose"]
+
+    # Stream a 5 cm move in +z over 1 s at `hz`, applying base-frame deltas.
+    n = int(hz)
+    target = ee_delta_to_pose(pose, dpos=[0, 0, 0.05], drot=[0, 0, 0])
+    dt = 1.0 / hz
+    for i in range(n):
+        cur = robot.get_state()["ee_pose"]
+        step = ee_delta_to_pose(cur, dpos=(target[:3, 3] - cur[:3, 3]) * 0.3, drot=[0, 0, 0.002])
+        robot.servo(step)
+        time.sleep(dt)
+    robot.stop()
+
+    fut = robot.gripper_grasp(width=0.03, force=15.0)
+    print("gripper width right after call (non-blocking):", round(robot.gripper_width, 4))
+    fut.wait(5.0)
+    print("gripper width after grasp:", round(robot.gripper_width, 4))
+    robot.gripper_move(0.08, speed=0.1).wait(5.0)
+    print("gripper width after open:", round(robot.gripper_width, 4))
+    robot.recover()
+    robot.close()
+
+
+if __name__ == "__main__":
+    import argparse
+
+    ap = argparse.ArgumentParser(description="FrankaArm adapter demo")
+    ap.add_argument("--dry-run", action="store_true", help="use FakeRobot; never touches the network")
+    ap.add_argument("--robot-run", action="store_true", help="connect to the real arm at %s" % ROBOT_IP)
+    ap.add_argument("--ip", default=ROBOT_IP)
+    args = ap.parse_args()
+
+    if args.robot_run and not args.dry_run:
+        print(f"*** REAL ROBOT at {args.ip}: brakes released, FCI active, hand on the E-stop. ***")
+        ROBOT_IP = args.ip
+        _demo(FrankaArm())
+    else:
+        if not args.dry_run:
+            print("No flag given; defaulting to --dry-run. Pass --robot-run to use the arm.")
+        _demo(FakeRobot())

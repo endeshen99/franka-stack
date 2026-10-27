@@ -1,0 +1,109 @@
+"""Offline checks: pose math against franky.Affine, and FakeRobot behaviour. No network."""
+from __future__ import annotations
+
+import math
+import os
+import sys
+import time
+
+import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import robot as R  # noqa: E402
+
+
+def test_quat_roundtrip_matches_franky():
+    import franky
+
+    rng = np.random.default_rng(0)
+    for _ in range(50):
+        rv = rng.normal(size=3)
+        Rm = R.rotvec_to_matrix(rv)
+        q = R.matrix_to_quat(Rm)
+        assert np.allclose(R.quat_to_matrix(q), Rm, atol=1e-9)
+        a = franky.Affine(np.block([[Rm, rng.normal(size=(3, 1))], [np.zeros((1, 3)), 1]]))
+        fq = a.quaternion
+        if fq[3] < 0:
+            fq = -fq
+        assert np.allclose(fq, q, atol=1e-9), (fq, q)
+        assert np.allclose(a.matrix[:3, :3], Rm)
+
+
+def test_ee_delta_to_pose_base_frame():
+    T = R.HOME_POSE.copy()
+    T2 = R.ee_delta_to_pose(T, dpos=[0.01, -0.02, 0.03], drot=[0, 0, math.pi / 2])
+    assert np.allclose(T2[:3, 3], T[:3, 3] + [0.01, -0.02, 0.03])
+    # rotation about base z by 90 deg: base-frame x axis of EE (was +x) becomes +y
+    assert np.allclose(T2[:3, 0], [0, 1, 0], atol=1e-9)
+    # zero delta is identity
+    assert np.allclose(R.ee_delta_to_pose(T, [0, 0, 0], [0, 0, 0]), T)
+
+
+def test_fake_robot_flow():
+    fr = R.FakeRobot(verbose=False).connect()
+    st = fr.get_state()
+    assert st["q"].shape == (7,) and st["ee_pose"].shape == (4, 4) and st["ee_quat"].shape == (4,)
+    fr.move_joints(R.HOME_Q + 0.1)
+    assert np.allclose(fr.get_state()["q"], R.HOME_Q + 0.1)
+    fr.home()
+    assert np.allclose(fr.get_state()["q"], R.HOME_Q)
+
+    target = R.ee_delta_to_pose(fr.get_state()["ee_pose"], [0, 0, 0.1], [0, 0, 0])
+    for _ in range(40):
+        fr.servo(target)
+    assert np.allclose(fr.get_state()["ee_pos"], target[:3, 3], atol=1e-4), "servo converges"
+
+    fut = fr.gripper_grasp(0.02, force=10, speed=0.5)
+    assert fr.gripper_width > 0.02, "returned before the move finished (background thread)"
+    assert fut.wait(5.0) and fut.get() is True
+    assert abs(fr.gripper_width - 0.02) < 1e-9
+    fr.stop()
+    assert fr.recover() is True
+
+
+def test_frankaarm_does_not_connect_on_construction():
+    arm = R.FrankaArm()
+    assert not arm.connected
+    try:
+        arm.get_state()
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("get_state before connect should raise")
+
+
+
+def test_frankaarm_gripper_width_is_rate_limited():
+    import time
+    from robot import FrankaArm, DEFAULT_COLLISION_TORQUE_NM, DEFAULT_COLLISION_FORCE_N
+
+    class FakeHand:
+        reads = 0
+        @property
+        def width(self):
+            FakeHand.reads += 1
+            return 0.05 + 0.001 * FakeHand.reads
+
+    arm = FrankaArm()                 # no connect(): nothing touches the network
+    arm._gripper = FakeHand()
+    arm.gripper_poll_s = 0.2
+    w1 = arm.gripper_width
+    w2 = arm.gripper_width
+    assert FakeHand.reads == 1 and w1 == w2, "second read within poll window must be served from cache"
+    time.sleep(0.25)
+    w3 = arm.gripper_width
+    assert FakeHand.reads == 2 and w3 != w2
+    assert (DEFAULT_COLLISION_TORQUE_NM, DEFAULT_COLLISION_FORCE_N) == (20.0, 20.0)
+
+if __name__ == "__main__":
+    fails = 0
+    for name, fn in sorted(globals().items()):
+        if name.startswith("test_") and callable(fn):
+            t0 = time.time()
+            try:
+                fn()
+                print(f"PASS {name} ({time.time() - t0:.2f}s)")
+            except Exception as exc:  # noqa: BLE001
+                fails += 1
+                print(f"FAIL {name}: {type(exc).__name__}: {exc}")
+    raise SystemExit(1 if fails else 0)

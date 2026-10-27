@@ -1,0 +1,199 @@
+"""Offline checks for teleop.py: frame mapping, re-zero, clamps, gripper debounce. No hardware."""
+from __future__ import annotations
+
+import math
+import os
+import sys
+import time
+
+import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import teleop as T  # noqa: E402
+from robot import FakeRobot  # noqa: E402
+
+
+class ScriptedController:
+    """Returns whatever pose/buttons the test sets."""
+
+    def __init__(self):
+        self.pose = np.eye(4)
+        self.buttons = {"A": False, "B": False, "RJ": False, "RG": False, "RTr": False, "rightTrig": (0.0,)}
+
+    def get(self):
+        return self.pose.copy(), dict(self.buttons)
+
+    def close(self):
+        pass
+
+
+def make(cfg=None):
+    robot = FakeRobot(verbose=False).connect()
+    ctrl = ScriptedController()
+    tp = T.Teleop(robot, ctrl, cfg or T.TeleopConfig(alpha=1.0), verbose=False)
+    return robot, ctrl, tp
+
+
+def test_axis_map_default_matches_operator_behind_robot():
+    R = T.axis_map_to_matrix("-3,-1,2")
+    assert np.allclose(R @ [0, 0, -1], [1, 0, 0])   # headset forward (-z) -> base +x
+    assert np.allclose(R @ [1, 0, 0], [0, -1, 0])   # headset right  (+x) -> base -y
+    assert np.allclose(R @ [0, 1, 0], [0, 0, 1])    # headset up     (+y) -> base +z
+    assert np.allclose(R @ R.T, np.eye(3)) and np.isclose(np.linalg.det(R), 1.0)
+
+
+def test_rotvec_roundtrip():
+    rng = np.random.default_rng(1)
+    for _ in range(100):
+        rv = rng.normal(size=3)
+        rv *= rng.uniform(0, math.pi - 0.01) / np.linalg.norm(rv)
+        R = T.rotvec_to_matrix(rv)
+        assert np.allclose(T.matrix_to_rotvec(R), rv, atol=1e-7)
+
+
+def test_clutch_translation_mapping_and_scale():
+    robot, ctrl, tp = make(T.TeleopConfig(alpha=1.0, pos_scale=0.5))
+    ee0 = robot.get_state()["ee_pose"].copy()
+    ctrl.buttons["RG"] = True
+    tp._input_step(time.time())                     # latch
+    ctrl.pose[:3, 3] = [0.0, 0.0, -0.10]            # move controller 10 cm forward (headset -z)
+    tp._input_step(time.time())
+    raw = tp.s.raw_target
+    assert np.allclose(raw[:3, 3] - ee0[:3, 3], [0.05, 0, 0], atol=1e-9), "forward 10 cm * 0.5 -> base +x 5 cm"
+    assert np.allclose(raw[:3, :3], ee0[:3, :3])
+
+
+def test_clutch_rotation_mapping():
+    robot, ctrl, tp = make(T.TeleopConfig(alpha=1.0, rot_scale=1.0))
+    ee0 = robot.get_state()["ee_pose"].copy()
+    ctrl.buttons["RG"] = True
+    tp._input_step(time.time())
+    ctrl.pose[:3, :3] = T.yaw_about_y(math.radians(30))   # yaw controller 30 deg about headset up
+    tp._input_step(time.time())
+    R_rel = tp.s.raw_target[:3, :3] @ ee0[:3, :3].T
+    rv = T.matrix_to_rotvec(R_rel)
+    assert np.allclose(rv, [0, 0, math.radians(30)], atol=1e-9), f"yaw maps to base z, got {np.degrees(rv)}"
+
+
+def test_no_motion_without_clutch():
+    robot, ctrl, tp = make()
+    ctrl.pose[:3, 3] = [0.3, 0.0, 0.0]
+    tp._input_step(time.time())
+    assert tp.s.raw_target is None and tp._servo_step() is None
+
+
+def test_per_step_clamps():
+    cfg = T.TeleopConfig(alpha=1.0, pos_scale=1.0, max_step_m=0.02, max_step_deg=5.0)
+    robot, ctrl, tp = make(cfg)
+    ctrl.buttons["RG"] = True
+    tp._input_step(time.time())
+    ctrl.pose[:3, 3] = [1.0, 0.0, 0.0]                      # 1 m jump
+    ctrl.pose[:3, :3] = T.yaw_about_y(math.radians(90))     # 90 deg jump
+    tp._input_step(time.time())
+    prev = tp.s.target.copy()
+    new = tp._servo_step()
+    assert np.isclose(np.linalg.norm(new[:3, 3] - prev[:3, 3]), 0.02, atol=1e-9)
+    ang = np.linalg.norm(T.matrix_to_rotvec(new[:3, :3] @ prev[:3, :3].T))
+    assert np.isclose(math.degrees(ang), 5.0, atol=1e-6)
+    # keeps stepping, never exceeds the clamp
+    for _ in range(20):
+        prev = tp.s.target.copy()
+        new = tp._servo_step()
+        assert np.linalg.norm(new[:3, 3] - prev[:3, 3]) <= 0.02 + 1e-9
+
+
+def test_rezero_makes_pointing_direction_forward():
+    robot, ctrl, tp = make(T.TeleopConfig(alpha=1.0, pos_scale=1.0))
+    # controller yawed 90 deg left (pointing along headset -x); click joystick
+    ctrl.pose[:3, :3] = T.yaw_about_y(math.radians(90))
+    ctrl.buttons["RJ"] = True
+    tp._input_step(time.time())
+    assert tp.s.rezero_count == 1
+    ctrl.buttons["RJ"] = False
+    ctrl.buttons["RG"] = True
+    tp._input_step(time.time())                              # latch
+    ee0 = tp.s.ref_ee
+    ctrl.pose[:3, 3] = [-0.1, 0.0, 0.0]                      # move along the controller's pointing dir
+    tp._input_step(time.time())
+    assert np.allclose(tp.s.raw_target[:3, 3] - ee0[:3, 3], [0.1, 0, 0], atol=1e-9)
+
+
+def test_gripper_debounce_and_hysteresis():
+    robot, ctrl, tp = make(T.TeleopConfig(gripper_debounce_s=0.2))
+    calls = []
+    robot.gripper_grasp = lambda w, force=0: calls.append(("grasp", w, force))
+    robot.gripper_move = lambda w, speed=0.05: calls.append(("move", w))
+    t = time.time()
+    ctrl.buttons["rightTrig"] = (1.0,)
+    for i in range(10):                                      # held for 10 frames
+        tp._input_step(t + i * 0.016)
+    assert calls == [("grasp", 0.0, 20.0)], "sent once, not every frame"
+    ctrl.buttons["rightTrig"] = (0.5,)                       # in the hysteresis band: stays closed
+    tp._input_step(t + 0.3)
+    assert len(calls) == 1
+    ctrl.buttons["rightTrig"] = (0.0,)
+    tp._input_step(t + 0.31)
+    assert calls[-1] == ("move", 0.08)
+    ctrl.buttons["rightTrig"] = (1.0,)
+    tp._input_step(t + 0.35)                                 # within debounce window: ignored
+    assert len(calls) == 2
+    tp._input_step(t + 0.6)
+    assert len(calls) == 3
+
+
+def test_stop_button():
+    robot, ctrl, tp = make()
+    ctrl.buttons["RG"] = True
+    tp._input_step(time.time())                     # clutched
+    assert tp.s.clutch
+    ctrl.buttons["B"] = True
+    tp._input_step(time.time())
+    assert tp.s.stop_requested and not tp.s.clutch
+    assert tp._servo_step() is None, "no servo target may be sent after A/B"
+
+
+
+def test_servo_exception_releases_clutch_and_is_reported(capsys=None):
+    import io, contextlib
+    robot, ctrl, tp = make()
+    ctrl.buttons["RG"] = True
+    tp._input_step(time.time())
+    assert tp.s.clutch
+    def boom(pose, dynamics=None):
+        raise RuntimeError("libfranka: cartesian_reflex")
+    robot.servo = boom
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        tp._servo_tick()
+    assert not tp.s.clutch and tp.servo_error_count == 1
+    assert "servo error: libfranka: cartesian_reflex -> clutch released" in buf.getvalue()
+    with contextlib.redirect_stdout(buf):
+        tp._servo_tick()                                  # no clutch: no servo call, no second error
+    assert tp.servo_error_count == 1
+
+
+def test_robot_error_state_printed_once():
+    import io, contextlib
+    robot, ctrl, tp = make()
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        tp._servo_tick()
+        robot._errors = True
+        tp._servo_tick()
+        tp._servo_tick()
+        robot._errors = False
+        tp._servo_tick()
+    out = buf.getvalue()
+    assert out.count("ROBOT ERROR: fake_error") == 1 and out.count("robot errors cleared") == 1
+
+if __name__ == "__main__":
+    fails = 0
+    for name, fn in sorted(globals().items()):
+        if name.startswith("test_") and callable(fn):
+            try:
+                fn()
+                print(f"PASS {name}")
+            except Exception as exc:  # noqa: BLE001
+                fails += 1
+                print(f"FAIL {name}: {type(exc).__name__}: {exc}")
+    raise SystemExit(1 if fails else 0)
