@@ -6,3 +6,4 @@ third_party/*
 !third_party/mujoco_menagerie
 .env
 .env.*
+agent/generated/

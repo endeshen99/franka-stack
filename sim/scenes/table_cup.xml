@@ -64,7 +64,7 @@
     </body>
 
     <!-- "scale": a flat 10 x 10 x 2 cm box target, fixed to the table -->
-    <body name="scale" pos="0.45 -0.25 0.01">
+    <body name="scale" pos="0.45 0.15 0.01">
       <geom name="scale_geom" type="box" size="0.05 0.05 0.01" material="scale_mat" friction="0.8 0.005 0.0001"/>
     </body>
   </worldbody>
