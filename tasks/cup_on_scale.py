@@ -4,7 +4,6 @@ from __future__ import annotations
 import math
 from typing import Tuple
 
-import mujoco
 import numpy as np
 
 from robot import HOME_Q, matrix_to_quat
@@ -60,6 +59,7 @@ class CupOnScale(Task):
         d.qpos[a:a + 3] = [x, y, CUP_H / 2]
         d.qpos[a + 3:a + 7] = [math.cos(yaw / 2), 0.0, 0.0, math.sin(yaw / 2)]   # wxyz, upright
         d.qvel[self._cup_dadr:self._cup_dadr + 6] = 0.0
+        import mujoco  # lazy: tasks/ must import on the NUC, which has no mujoco
         mujoco.mj_forward(m, d)
         r.step(0.1)                                             # let contacts settle
         self._t0 = r.sim_time

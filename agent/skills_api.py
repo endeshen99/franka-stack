@@ -43,16 +43,23 @@ class SkillSourceError(ValueError):
     """Raised by check_source for forbidden constructs."""
 
 
+class RobotError(Exception):
+    """Raised inside a skill when the robot reports errors (get_state()['errors']); real mode only."""
+
+
 # --------------------------------------------------------------------------------------
 # API
 # --------------------------------------------------------------------------------------
 class SkillAPI:
     """Bound API functions for one trial. Records every call in ``trace``."""
 
-    def __init__(self, robot, task, trace: Optional[List[Dict[str, Any]]] = None) -> None:
+    def __init__(self, robot, task, trace: Optional[List[Dict[str, Any]]] = None,
+                 workspace: Optional[Callable[[np.ndarray], None]] = None, check_errors: bool = False) -> None:
         self.robot, self.task = robot, task
         self.trace: List[Dict[str, Any]] = trace if trace is not None else []
         self._realtime = bool(getattr(robot, "_realtime", True))   # FrankaArm/FakeRobot: wall-clock
+        self.workspace = workspace          # real mode: raises ValueError for targets outside the allowed workspace
+        self.check_errors = check_errors    # real mode: raise RobotError when get_state()['errors'] is non-empty
 
     # ---- helpers -----------------------------------------------------------------
     def _record(self, name: str, args: Dict[str, Any], result: Any = None) -> None:
@@ -62,6 +69,14 @@ class SkillAPI:
     def _check_time(self) -> None:
         if self.task.elapsed() > self.task.time_limit_s:
             raise SkillTimeout(f"exceeded {self.task.time_limit_s:.0f} s of sim time")
+        if self.check_errors:
+            errors = self.robot.get_state().get("errors", "")
+            if errors:
+                raise RobotError(errors)
+
+    def _check_workspace(self, pos: np.ndarray) -> None:
+        if self.workspace is not None:
+            self.workspace(pos)
 
     def functions(self) -> Dict[str, Callable]:
         return {n: getattr(self, n) for n in API_NAMES}
@@ -90,6 +105,7 @@ class SkillAPI:
         if quat is None:
             quat = self.robot.get_state()["ee_quat"]
         T = pos_quat_to_pose(pos, np.asarray(quat, dtype=float).reshape(4))
+        self._check_workspace(pos)
         self.robot.move_ee(T, blocking=True, dynamics=float(dyn))
         self._record("move_ee", {"pos": pos, "quat": quat, "dyn": dyn}, self.robot.get_state()["ee_pos"])
         self._check_time()
@@ -100,6 +116,7 @@ class SkillAPI:
         self._check_time()
         cur = self.robot.get_state()["ee_pose"]
         T = ee_delta_to_pose(cur, np.asarray(dpos, dtype=float).reshape(3), [0.0, 0.0, math.radians(float(dyaw_deg))])
+        self._check_workspace(T[:3, 3])
         self.robot.move_ee(T, blocking=True, dynamics=float(dyn))
         self._record("move_ee_relative", {"dpos": dpos, "dyaw_deg": dyaw_deg}, self.robot.get_state()["ee_pos"])
         self._check_time()

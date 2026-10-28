@@ -191,6 +191,36 @@ is involved. The loop connects `SimRobot` with a global dynamics factor of 1.0, 
 argument is the full fraction of the robot's limits; on the real arm the global factor (0.1) applies
 on top.
 
+## Running an agent skill on the real robot
+
+`agent/runner.py --real` binds the same eight skill-API functions to `FrankaArm` instead of
+`SimRobot` (global dynamics factor `--global-dyn`, default 0.1 like teleop; the skill's `dyn`
+multiplies it). There is no perception yet: `--object-pose NAME x,y,z[,qx,qy,qz,qw]` gives
+`get_object_pose(NAME)` its answer, the same pose on every call, also after a grasp (no in-hand
+tracking is faked). Before each trial the runner prints the poses, homes the arm (Enter / q), waits
+for you to place the object, runs the skill with a workspace guard (targets below the table or
+more than 0.8 m from the base are rejected before they are sent), stops on Ctrl-C or any robot
+error, and asks you to score the trial. Logs: `logs/real_<timestamp>_<task>/results.csv`
+(trial, success, reason, duration_s, errors) and `trial_NN_state.csv` (EE pose + gripper width at
+10 Hz, teleop CSV style).
+
+On the NUC (brakes released, FCI active, hand on the E-stop):
+
+```bash
+python agent/runner.py --real --robot-run --skill agent/skills/cup_on_scale_sonnet_v1.py \
+    --object-pose cup 0.47,-0.10,0.045 --object-pose scale 0.45,0.15,0.02 --trials 10
+```
+
+`agent/generated/` is gitignored, so the loop's `best_skill.py` is committed verbatim as
+`agent/skills/cup_on_scale_sonnet_v1.py` and travels with the repo (otherwise `scp` the file to the
+NUC by hand). Dry run of the same code path without a robot: add `--fake --auto-score s` (FakeRobot,
+no prompts). `--real` without `--robot-run` sets everything up and refuses to connect.
+`python agent/runner.py --skill <file> --sim --trials 20` scores a skill in the sim.
+
+Known difference of the Sonnet skill on the real arm: after lifting it re-reads the cup pose to
+compute the in-hand offset; with a typed pose that offset is (0, 0, cup_z - 0.22) and the release
+height comes out ~17 cm too high. `agent/reference_skill.py` (20/20 in sim) has no such read.
+
 ## Running (dry run, no hardware)
 
 ```bash

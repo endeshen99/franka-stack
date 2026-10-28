@@ -19,6 +19,7 @@ if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
 from agent.skills_api import SkillAPI, SkillSourceError, SkillTimeout, load_skill  # noqa: E402
+from robot import DEFAULT_COLLISION_FORCE_N, DEFAULT_COLLISION_TORQUE_NM, ROBOT_IP  # noqa: E402
 from tasks.base import Task  # noqa: E402
 
 WALL_TIMEOUT_S = 120.0     # guard against skills that spin without calling the API
@@ -125,3 +126,56 @@ def save_results(path: str, results: Dict[str, Any]) -> None:
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     with open(path, "w") as f:
         json.dump(results, f, indent=1)
+
+
+# --------------------------------------------------------------------------------------
+# CLI: run a saved skill in the sim (default) or on the real robot (--real)
+# --------------------------------------------------------------------------------------
+def main(argv: Optional[List[str]] = None) -> int:
+    import argparse
+
+    ap = argparse.ArgumentParser(
+        description="Run a saved skill.py across trials: in the MuJoCo sim (default/--sim) or on the FR3 (--real).\n"
+                    "Real mode binds the same 8 API functions to FrankaArm, takes object poses from --object-pose,\n"
+                    "prompts before every motion and asks you to score each trial (logs/real_<ts>_<task>/).",
+        formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--skill", required=True, help="path to the skill.py to run")
+    ap.add_argument("--task", default="cup_on_scale")
+    ap.add_argument("--trials", type=int, default=10)
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--sim", action="store_true", help="MuJoCo SimRobot + task predicate (default)")
+    mode.add_argument("--real", action="store_true", help="FrankaArm; needs --robot-run to actually connect")
+    ap.add_argument("--seed", type=int, default=0, help="--sim: first reset seed")
+    ap.add_argument("--robot-run", action="store_true", help="--real: REQUIRED to connect to the arm")
+    ap.add_argument("--fake", action="store_true", help="--real code path on FakeRobot (tests, dry runs; no network)")
+    ap.add_argument("--ip", default=ROBOT_IP)
+    ap.add_argument("--global-dyn", type=float, default=0.1,
+                    help="--real: FrankaArm global relative dynamics factor (teleop default); the skill's dyn multiplies it")
+    ap.add_argument("--collision-nm", type=float, default=DEFAULT_COLLISION_TORQUE_NM)
+    ap.add_argument("--collision-n", type=float, default=DEFAULT_COLLISION_FORCE_N)
+    ap.add_argument("--object-pose", nargs=2, action="append", metavar=("NAME", "x,y,z[,qx,qy,qz,qw]"),
+                    help="--real: pose get_object_pose(NAME) returns (repeatable; quaternion defaults to upright)")
+    ap.add_argument("--auto-score", choices=["s", "f"], default=None,
+                    help="--real: answer every prompt automatically and score all trials s/f (non-interactive)")
+    ap.add_argument("--log-dir", default=os.path.join(REPO_ROOT, "logs"))
+    args = ap.parse_args(argv)
+
+    if args.real:
+        from agent.real import run_real
+        return run_real(args)
+
+    from sim.sim_robot import SimRobot
+    from tasks import make_task
+    with open(args.skill) as f:
+        src = f.read()
+    robot = SimRobot(verbose=False).connect(relative_dynamics_factor=1.0)
+    task = make_task(args.task, robot)
+    res = run_trials(task, src, args.trials, args.seed, verbose=True)
+    print(f"{res['successes']}/{res['n']} succeeded ({100 * res['success_rate']:.0f}%)  "
+          f"failure modes: {res['failure_modes'] or '-'}")
+    robot.close()
+    return 0 if res["successes"] == res["n"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,5 +1,24 @@
 # Camera inventory (this cell)
 
+**Update 2026-10-28.** The cameras are not on the NUC. They sit on a second station PC, **nt-box**
+(Ubuntu 26.04, RTX 5060 8 GB, user `ende`; `172.16.0.4` on the robot subnet, `10.2.1.234` on wifi):
+
+| Role | Model | Mount | Interface | Software |
+| --- | --- | --- | --- | --- |
+| tabletop / shoulder | Stereolabs ZED 2i | fixed, looking at the workspace | USB 3 | ZED SDK + `pyzed` installed |
+| wrist | Intel RealSense D405 | on the gripper | USB 3 | (RealSense SDK on nt-box) |
+
+Serials, exact mounting poses and intrinsics: still to be recorded on nt-box.
+**Hand-eye calibration: TO DO.** None exists anywhere; we will run it ourselves at the station
+with the ChArUco board (DROID's 9x14, 20 mm squares / 15 mm markers, DICT_5X5_100) and store the
+result in this repo. The DROID frame convention below is the reference for that.
+
+Architecture going forward: **NUC** drives the arm (real-time kernel, `FrankaArm`/franky,
+`--robot-run`); **nt-box** does cameras and perception; **Mac** is sim + development.
+The survey below (2026-10-27, NUC only) is kept as the record of what the NUC does and does not have.
+
+---
+
 Read-only survey taken 2026-10-27 on the NUC (`ende@nuc`, kernel 5.15.0-1111-realtime). No command
 touched the robot (172.16.0.2) and nothing outside `/home/ende` was modified. Container reads were
 `docker exec nuc-setup_nuc-1 cat/find/ls/grep` only.
@@ -13,8 +32,8 @@ touched the robot (172.16.0.2) and nothing outside `/home/ende` was modified. Co
 | varied camera 2 (`varied_camera_2_id`) | **unknown** | **unknown** (`""`) | **not connected** | **none** | would be cam -> base | same |
 | "one ZED on a USB 2 hub" (operator's statement) | ZED 2i per `cameras.py` design assumption | **unknown** | **not present on any bus** at survey time | **none** | n/a | not verifiable from this host today |
 
-Bottom line: **no camera was attached to this NUC when surveyed, and no calibration for this cell
-exists anywhere readable on this machine.** The only calibration file found is the stock DROID
+Bottom line (NUC survey): **no camera was attached to this NUC, and no calibration for this cell
+exists anywhere readable on this machine.** (Resolved 2026-10-28: the cameras live on nt-box, see top.) The only calibration file found is the stock DROID
 example shipped in the container image (four serials from the DROID authors' own rig, 2023
 timestamps). DROID's architecture reads cameras on the *laptop* (`laptop_ip = 192.168.0.108`), not on
 the NUC: the container runs only the polymetis server (`run_server.py`) and has no `pyzed`, no ZED SDK
