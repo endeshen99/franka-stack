@@ -1,0 +1,70 @@
+<!--
+  FR3 + Franka Hand on a table, with a cup and a flat "scale" target.
+
+  Frames: the robot base frame IS the world origin (same as O_T_EE on the real arm), so
+  sim and real coordinates agree.  The table top is therefore at z = 0 and the floor at
+  z = -0.75 m (the arm is bolted to a 75 cm high table).
+
+  The arm comes from MuJoCo Menagerie (git submodule, third_party/mujoco_menagerie).
+  Menagerie's franka_fr3 has no gripper, so sim/sim_robot.py attaches the Panda hand
+  (franka_emika_panda/hand.xml) at the flange site "attachment_site" when it loads this
+  file, and adds the "ee_site" (= O_T_EE: flange + 0.1034 m along z, -45 deg about z).
+  Loading this XML directly (e.g. in the stock viewer) shows the arm without the hand.
+
+  Cup: the spec said radius 4 cm, but the Franka Hand opens to 80 mm, so an 80 mm cup can
+  not be grasped from the side; radius is 3 cm (60 mm diameter, 1 cm clearance per side).
+-->
+<mujoco model="fr3 table cup">
+  <include file="../../third_party/mujoco_menagerie/franka_fr3/fr3.xml"/>
+  <!-- the included file's meshdir is resolved relative to THIS file, so point it at Menagerie -->
+  <compiler meshdir="../../third_party/mujoco_menagerie/franka_fr3/assets"/>
+
+  <!-- noslip removes the slow creep of a held object under soft frictional contacts -->
+  <option timestep="0.002" integrator="implicitfast" impratio="10" noslip_iterations="5"/>
+
+  <visual>
+    <headlight diffuse="0.6 0.6 0.6" ambient="0.3 0.3 0.3" specular="0 0 0"/>
+    <rgba haze="0.15 0.25 0.35 1"/>
+    <global azimuth="150" elevation="-25" offwidth="1280" offheight="720"/>
+  </visual>
+
+  <asset>
+    <texture type="skybox" builtin="gradient" rgb1="0.3 0.5 0.7" rgb2="0 0 0" width="512" height="3072"/>
+    <texture type="2d" name="groundplane" builtin="checker" mark="edge" rgb1="0.2 0.3 0.4" rgb2="0.1 0.2 0.3"
+      markrgb="0.8 0.8 0.8" width="300" height="300"/>
+    <material name="groundplane" texture="groundplane" texuniform="true" texrepeat="5 5" reflectance="0.2"/>
+    <material name="table_mat" rgba="0.55 0.42 0.28 1"/>
+    <material name="cup_mat" rgba="0.85 0.25 0.2 1"/>
+    <material name="scale_mat" rgba="0.2 0.2 0.22 1"/>
+  </asset>
+
+  <worldbody>
+    <light pos="0 0 1.5" dir="0 0 -1" directional="true"/>
+    <light pos="1.0 -0.8 1.2" dir="-0.5 0.4 -0.8" diffuse="0.5 0.5 0.5"/>
+    <geom name="floor" pos="0 0 -0.75" size="0 0 0.05" type="plane" material="groundplane"/>
+
+    <!-- scene camera: ~1.15 m in front of and ~0.65 m above the base, looking at the workspace -->
+    <camera name="scene_cam" pos="1.15 0.0 0.65" xyaxes="0 1 0 -0.588 0 0.809" fovy="45"/>
+
+    <!-- table: top surface at z = 0, the arm's mounting plate sits on it at the origin -->
+    <body name="table" pos="0.35 0 -0.025">
+      <geom name="table_top" type="box" size="0.65 0.45 0.025" material="table_mat" friction="0.8 0.005 0.0001"/>
+      <geom type="box" pos=" 0.6  0.4 -0.3625" size="0.025 0.025 0.3625" material="table_mat" contype="0" conaffinity="0"/>
+      <geom type="box" pos=" 0.6 -0.4 -0.3625" size="0.025 0.025 0.3625" material="table_mat" contype="0" conaffinity="0"/>
+      <geom type="box" pos="-0.6  0.4 -0.3625" size="0.025 0.025 0.3625" material="table_mat" contype="0" conaffinity="0"/>
+      <geom type="box" pos="-0.6 -0.4 -0.3625" size="0.025 0.025 0.3625" material="table_mat" contype="0" conaffinity="0"/>
+    </body>
+
+    <!-- cup: cylinder r = 3 cm, h = 9 cm, 0.25 kg, mu = 0.8 (see header for why not 4 cm) -->
+    <body name="cup" pos="0.45 0.0 0.045">
+      <freejoint name="cup_free"/>
+      <geom name="cup_geom" type="cylinder" size="0.03 0.045" mass="0.25" material="cup_mat" priority="1"
+        friction="0.8 0.005 0.0001" condim="4" solref="0.01 1" solimp="0.95 0.99 0.001"/>
+    </body>
+
+    <!-- "scale": a flat 10 x 10 x 2 cm box target, fixed to the table -->
+    <body name="scale" pos="0.45 -0.25 0.01">
+      <geom name="scale_geom" type="box" size="0.05 0.05 0.01" material="scale_mat" friction="0.8 0.005 0.0001"/>
+    </body>
+  </worldbody>
+</mujoco>

@@ -13,7 +13,9 @@ import robot as R  # noqa: E402
 
 
 def test_quat_roundtrip_matches_franky():
-    import franky
+    import pytest
+
+    franky = pytest.importorskip("franky")  # Linux + real-robot venv only; skipped on the Mac
 
     rng = np.random.default_rng(0)
     for _ in range(50):

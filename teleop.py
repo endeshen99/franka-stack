@@ -1042,6 +1042,7 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--dry-run", action="store_true", help="FakeRobot (no network to the arm)")
     ap.add_argument("--robot-run", action="store_true", help="REQUIRED to connect to the real arm")
+    ap.add_argument("--sim", action="store_true", help="MuJoCo SimRobot (sim/sim_robot.py): no network, no robot")
     ap.add_argument("--fake-controller", action="store_true", help="synthetic controller; never touches adb")
     ap.add_argument("--check", action="store_true", help="guided calibration/verification (uses FakeRobot)")
     ap.add_argument("--quest-ip", default=None, help="headset IP for adb-over-wifi (default: USB)")
@@ -1105,10 +1106,14 @@ def main(argv=None) -> int:
         return 0
 
     # -- robot
-    if args.check and args.robot_run:
-        print("--check always uses FakeRobot; ignoring --robot-run.")
-        args.robot_run = False
-    if args.robot_run and not args.dry_run:
+    if args.check and (args.robot_run or args.sim):
+        print("--check always uses FakeRobot; ignoring --robot-run/--sim.")
+        args.robot_run = args.sim = False
+    if args.sim:
+        from sim.sim_robot import SimRobot  # MuJoCo; imported here so the real/fake paths never load it
+        print("[teleop] MuJoCo simulation (SimRobot); the physics thread runs at wall-clock pace.")
+        robot = SimRobot(realtime=True, verbose=False)
+    elif args.robot_run and not args.dry_run:
         print(f"*** REAL ROBOT at {args.ip}: brakes released, FCI active, hand on the E-stop. ***")
         robot = FrankaArm()
     else:

@@ -5,8 +5,10 @@ Thin Python adapter for the Franka FR3 at `172.16.0.2`, built on
 Everything that talks to the arm sits behind `--robot-run`; `--dry-run` swaps in
 `FakeRobot` / synthetic cameras so the whole stack runs on a laptop.
 
-Python: `.venv/bin/python` (3.10). Installed: `franky-control 2.0.0`, `numpy`,
-`opencv-python`, `pyrealsense2`.
+Python: `.venv/bin/python` (3.10). `requirements.txt` holds the cross-platform set (`numpy`,
+`mujoco`, `pytest`); the robot PC additionally has `franky-control 2.0.0`, `opencv-python`,
+`pyrealsense2` (Linux-only wheels). A MuJoCo simulation backend (`sim/`, below) runs the whole
+stack on a laptop without franky.
 
 ## Files
 
@@ -18,7 +20,12 @@ Python: `.venv/bin/python` (3.10). Installed: `franky-control 2.0.0`, `numpy`,
 | `teleop.py` | Meta Quest right-controller teleop driving `FrankaArm`/`FakeRobot` through `servo()`. Clutch on the side grip, trigger = gripper, joystick click = re-zero forward, A/B = stop. |
 | `third_party/oculus_reader/` | jborbik's maintained fork of RAIL's `oculus_reader` (Quest 3 support, OpenXR app). Installed editable into `.venv`. APK fetched from Git LFS, not installed on any headset. |
 | `third_party/oculus_reader_rail_berkeley/` | The original RAIL repo DROID pins as a submodule (legacy VrApi APK, Quest 1/2). Reference only. |
-| `tests/test_dry_run.py` | Offline checks of the math helpers and `FakeRobot` behaviour. |
+| `sim/sim_robot.py` | `SimRobot`: MuJoCo backend with the `FrankaArm` interface (joint position actuators, DLS IK on the EE site, gripper futures). `build_model()` composes the scene. |
+| `sim/scenes/table_cup.xml` | FR3 on a table (base = world origin, table top z = 0), cup, flat "scale" target, scene camera. Includes Menagerie's `fr3.xml`. |
+| `examples/sim_demo.py` | Viewer / headless pick-up demo on `SimRobot`: home, above the cup, descend, grasp, lift, hold; `--headless` writes `logs/sim_demo.png`. |
+| `third_party/mujoco_menagerie/` | MuJoCo Menagerie (git submodule, Apache-2.0): `franka_fr3` arm + `franka_emika_panda/hand.xml` gripper. |
+| `tests/test_dry_run.py` | Offline checks of the math helpers and `FakeRobot` behaviour (the franky quaternion check is skipped where franky is absent). |
+| `tests/test_sim_robot.py` | `SimRobot`: scene loads, home/move_ee accuracy, grasp lifts the cup, state dict matches `FakeRobot`, servo convergence, realtime mode. |
 | `tests/test_teleop.py` | Offline checks of the teleop frame mapping, re-zero, clamps and gripper debounce. |
 | `tests/test_check_mode.py` | Axis-map syntax, axis-map suggestion logic, calib file round trip. |
 | `teleop_calib.json` | Written by teleop: last good axis map + yaw re-zero (created on first successful check or re-zero). |
@@ -118,6 +125,46 @@ VrApi (Mobile SDK 1.50) build that users on Quest 3 reported as broken (rail-ber
 3S runs the same Horizon OS, chipset and Touch Plus controllers as the Quest 3, so expect the
 same APK to apply, but it is untested. The original VrApi APK is at
 `third_party/oculus_reader_rail_berkeley/oculus_reader/APK/teleop-debug.apk` (fetched from LFS).
+
+## Simulation (MuJoCo, no hardware)
+
+`sim/sim_robot.py` implements the `FrankaArm` interface on top of MuJoCo, so anything that runs on
+`FakeRobot` runs on `SimRobot`. The arm is MuJoCo Menagerie's FR3 with the Panda hand attached at
+the flange (Menagerie's `franka_fr3` has no gripper); the EE site reproduces `O_T_EE` (flange +
+0.1034 m, hand rotated -45 deg), and at `HOME_Q` it lands on `HOME_POSE`. The robot base frame is
+the world origin, so sim and real coordinates agree.
+
+```bash
+/opt/homebrew/bin/python3.10 -m venv .venv            # or any Python 3.10-3.12
+.venv/bin/pip install -r requirements.txt
+git submodule update --init --depth 1 third_party/mujoco_menagerie
+
+.venv/bin/mjpython examples/sim_demo.py                 # macOS: viewer needs mjpython (UI thread)
+.venv/bin/python   examples/sim_demo.py                 # Linux
+.venv/bin/python   examples/sim_demo.py --headless      # any OS: no viewer, writes logs/sim_demo.png
+.venv/bin/python   teleop.py --sim --fake-controller --duration 5   # teleop against the sim
+.venv/bin/python   teleop.py --sim                      # real Quest via adb, simulated arm
+.venv/bin/python   -m pytest -q tests                   # all tests, headless
+```
+
+`mjpython` ships with the `mujoco` wheel (`.venv/bin/mjpython`); on macOS the passive viewer
+must own the main thread and `sim_demo.py` prints an error if started with plain `python`.
+
+What is and is not modelled:
+
+* Physics at 2 ms. `move_joints`/`move_ee` run synchronised trapezoidal profiles (joint space,
+  or a straight Cartesian line tracked by damped-least-squares IK on `mj_jac`) under the FR3
+  velocity/acceleration limits scaled by *global x per-motion* dynamics factor, as franky does.
+  Jerk limits, Ruckig's exact timing and collision reflexes are not modelled; `errors` is `""`
+  unless a blocking motion fails to settle (blocked by an object).
+* `servo()` in impedance mode pulls the joint targets toward the reference through the IK with a
+  50 ms time constant and the configured error clips; pose mode applies the same clamps as
+  `FrankaArm`. With `SimRobot(realtime=True)` (what `teleop.py --sim` uses) a background thread
+  steps the physics at wall-clock pace; by default (tests, demo) the sim only advances inside
+  blocking calls, `servo()` (one `servo_dt` per call), `SimFuture.wait()` and `step(dt)`.
+* Gripper commands ramp the finger width at `speed` and return a `SimFuture`; a grasp holds the
+  configured force and reports success with libfranka's epsilon rule.
+* The cup is 6 cm in diameter (the brief said 8 cm, but the Franka Hand only opens to 80 mm).
 
 ## Running (dry run, no hardware)
 
