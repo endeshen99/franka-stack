@@ -4,3 +4,5 @@ __pycache__/
 logs/
 third_party/*
 !third_party/mujoco_menagerie
+.env
+.env.*
