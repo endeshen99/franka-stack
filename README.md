@@ -166,6 +166,31 @@ What is and is not modelled:
   configured force and reports success with libfranka's epsilon rule.
 * The cup is 6 cm in diameter (the brief said 8 cm, but the Franka Hand only opens to 80 mm).
 
+## Practice loop (LLM writes the skill, sim scores it)
+
+`tasks/TASKS.md` is the task spec. `agent/loop.py` asks an LLM for a `skill.py` that uses only the
+skill API (`agent/skills_api.py`: `get_object_pose`, `get_ee_pose`, `move_ee`, `move_ee_relative`,
+`grasp`, `release`, `home`, `sleep`), runs it across randomized resets on `SimRobot`, scores it with
+the task's success predicate (`tasks/cup_on_scale.py`) and feeds the per-mode failure counts and
+example traces back until the target success rate is reached. Generated code runs in a sandbox
+(only `math`/`numpy` imports, no robot/mujoco/os/network access). Prompts are files in
+`agent/prompts/`.
+
+```bash
+# key in the environment or in .env (ANTHROPIC_API_KEY or GOOGLE_API_KEY); never committed
+.venv/bin/python agent/loop.py --task cup_on_scale --model claude-sonnet-5-5 --trials 20 --target 0.9 --max-iters 8
+.venv/bin/python agent/loop.py --model gemini-2.5-flash ...                 # Google GenAI SDK
+.venv/bin/mjpython agent/replay.py --skill agent/generated/<run>/best_skill.py --seed 3   # watch one trial (macOS viewer)
+.venv/bin/python   agent/replay.py --skill agent/reference_skill.py --seed 3 --headless   # PNG in logs/
+```
+
+Outputs land in `agent/generated/<timestamp>_<task>/iter_<k>/{prompt.md, response.md, skill.py,
+results.json}` plus `summary.json` and `best_skill.py` (gitignored). `agent/reference_skill.py` is a
+hand-written skill that the tests require to pass >= 18/20, so the loop can succeed before any LLM
+is involved. The loop connects `SimRobot` with a global dynamics factor of 1.0, so the API's `dyn`
+argument is the full fraction of the robot's limits; on the real arm the global factor (0.1) applies
+on top.
+
 ## Running (dry run, no hardware)
 
 ```bash

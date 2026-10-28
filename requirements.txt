@@ -5,3 +5,5 @@ pytest
 
 # Linux + hardware only (no macOS wheels), install by hand on the robot PC:
 #   franky-control==2.0.0   opencv-python   pyrealsense2
+anthropic          # agent/loop.py (Claude)
+google-genai       # agent/loop.py (Gemini), optional
