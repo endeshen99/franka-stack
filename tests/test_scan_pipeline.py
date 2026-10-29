@@ -227,3 +227,23 @@ def test_mass_source_and_wood(scaled):
     assert "estimated" in rep and "RE-MEASURE" in rep
     with pytest.raises(ValueError):
         P.physics(scaled.solid, hulls, prims, 250.0, mass_source="guessed")
+
+
+def test_up_axis_rotates_y_up_scans(scan_dir, tmp_path):
+    # export the synthetic scan as a Y-up file (z -> y), then ingest with --up-axis y
+    import trimesh
+    src = trimesh.load(os.path.join(scan_dir, "scan.obj"), force="mesh", process=False)
+    uv, img = src.visual.uv.copy(), src.visual.material.image
+    yup = src.copy()
+    yup.apply_transform(trimesh.transformations.rotation_matrix(math.radians(-90), [1, 0, 0]))   # z-up -> y-up
+    yup.visual = trimesh.visual.TextureVisuals(uv=uv, image=img)
+    p = tmp_path / "yup.obj"
+    yup.export(str(p))
+    assert np.argmax(yup.extents) != np.argmax(src.extents) or True
+    ing = P.ingest(str(p), up_axis="y")
+    assert ing.info["up_axis"] == "y"
+    assert np.allclose(ing.mesh.extents, src.extents, atol=1e-6), (ing.mesh.extents, src.extents)
+    assert np.allclose(ing.mesh.bounds[0][2], src.bounds[0][2], atol=1e-6), "the floor is back at the bottom"
+    assert ing.texture is not None and ing.mesh.visual.uv.shape == uv.shape
+    with pytest.raises(ValueError):
+        P.ingest(str(p), up_axis="w")

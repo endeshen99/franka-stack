@@ -22,7 +22,8 @@ and a printed report (face counts, hulls, bounds, mass, inertia, friction, valid
 records every input measurement and parameter, so an asset can be regenerated from the scan.
 `--dry-run` runs all stages and prints the report without writing anything.
 
-Stages: ingest (OBJ/GLB/PLY, texture kept and named after the source) -> clean (largest connected
+Stages: ingest (OBJ/GLB/PLY, texture kept and named after the source; `--up-axis y` for Y-up exports
+such as Scaniverse, Polycam and glTF, rotated to +z) -> clean (largest connected
 component by default; `--crop xmin ymin zmin xmax ymax zmax` in scan units first drops faces fully
 outside the box, for uncropped scans of a whole table; `--pick-near x y z` keeps the component whose
 centroid is nearest the point instead of the largest, to pull one object out of a multi-object scan;

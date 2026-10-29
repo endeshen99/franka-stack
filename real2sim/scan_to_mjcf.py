@@ -54,7 +54,8 @@ MATERIALS: Dict[str, Tuple[float, float, float]] = {
 }
 MASS_SOURCES = ("measured", "estimated")
 FLOOR_BAND_FRAC = 0.03        # lowest fraction of the height used to fit the floor plane
-FLOOR_MARGIN_M_FRAC = 0.03    # cut everything within this fraction of the height above the plane
+FLOOR_MARGIN_M_FRAC = 0.03    # cut everything within this fraction of the height above the plane ...
+FLOOR_MARGIN_MIN_M = 0.003    # ... but at least this much: real table scans are not planar below ~3 mm
 HANDLE_RADIUS_RATIO = 1.25    # points farther than this x median radius count as a protrusion
 HANDLE_MIN_FRAC = 0.01
 
@@ -97,13 +98,29 @@ def _source_texture_name(path: str, mesh: trimesh.Trimesh) -> str:
     return f"{stem}_texture{ext}"
 
 
-def ingest(path: str) -> Ingested:
-    """Load OBJ/GLB/PLY as one triangle mesh, keeping UVs and the texture image."""
+UP_AXES = {"z": None, "y": ([1, 0, 0], 90.0), "x": ([0, 1, 0], -90.0), "-z": ([1, 0, 0], 180.0),
+           "-y": ([1, 0, 0], -90.0), "-x": ([0, 1, 0], 90.0)}
+
+
+def ingest(path: str, up_axis: str = "z") -> Ingested:
+    """Load OBJ/GLB/PLY as one triangle mesh, keeping UVs and the texture image.
+
+    ``up_axis``: which scan axis points up; the mesh is rotated so it becomes +z (Scaniverse, Polycam and
+    glTF exports are Y-up: pass "y")."""
     if not os.path.exists(path):
         raise FileNotFoundError(path)
+    if up_axis not in UP_AXES:
+        raise ValueError(f"up_axis must be one of {sorted(UP_AXES)}")
     mesh = trimesh.load(path, force="mesh", process=False)
     if not isinstance(mesh, trimesh.Trimesh) or len(mesh.faces) == 0:
         raise ValueError(f"{path}: no triangle mesh found")
+    if UP_AXES[up_axis] is not None:
+        axis, deg = UP_AXES[up_axis]
+        uv = mesh.visual.uv.copy() if isinstance(mesh.visual, trimesh.visual.TextureVisuals) and mesh.visual.uv is not None else None
+        img = getattr(getattr(mesh.visual, "material", None), "image", None)
+        mesh.apply_transform(trimesh.transformations.rotation_matrix(math.radians(deg), axis))
+        if uv is not None:
+            mesh.visual = trimesh.visual.TextureVisuals(uv=uv, image=img)
     tex = None
     vis = mesh.visual
     if isinstance(vis, trimesh.visual.TextureVisuals) and vis.uv is not None:
@@ -112,7 +129,7 @@ def ingest(path: str) -> Ingested:
             tex = vis.material.baseColorTexture
     elif isinstance(vis, trimesh.visual.ColorVisuals) and vis.kind is not None:
         log("source has vertex colours, no texture: colours are baked into a 1x1 texture-less visual")
-    info = {"faces": int(len(mesh.faces)), "vertices": int(len(mesh.vertices)),
+    info = {"faces": int(len(mesh.faces)), "vertices": int(len(mesh.vertices)), "up_axis": up_axis,
             "extents": mesh.extents.tolist(), "has_uv": tex is not None, "watertight": bool(mesh.is_watertight)}
     return Ingested(mesh, os.path.abspath(path), tex, _source_texture_name(path, mesh), info)
 
@@ -218,7 +235,7 @@ def fit_floor_plane(vertices: np.ndarray, band_frac: float = FLOOR_BAND_FRAC) ->
 
 def clean(ing: Ingested, remove_floor: bool = False, visual_faces: int = 15000,
           work_dir: Optional[str] = None, crop: Optional[Sequence[float]] = None,
-          pick_near: Optional[Sequence[float]] = None) -> Cleaned:
+          pick_near: Optional[Sequence[float]] = None, floor_margin_m: Optional[float] = None) -> Cleaned:
     """crop: bounding box applied before anything else (uncropped scans of a whole table); pick_near: keep the
     connected component nearest this point instead of the largest (one object out of a multi-object scan)."""
     import pymeshlab
@@ -244,13 +261,21 @@ def clean(ing: Ingested, remove_floor: bool = False, visual_faces: int = 15000,
         v = ms.current_mesh().vertex_matrix()
         c, n = fit_floor_plane(v)
         h = float(v[:, 2].max() - v[:, 2].min())
-        margin = FLOOR_MARGIN_M_FRAC * h
+        margin = floor_margin_m if floor_margin_m is not None else max(FLOOR_MARGIN_M_FRAC * h, FLOOR_MARGIN_MIN_M)
         d0 = float(np.dot(c, n))
         cond = f"(x*({n[0]:.9f})+y*({n[1]:.9f})+z*({n[2]:.9f})) < {d0 + margin:.9f}"
         ms.compute_selection_by_condition_per_vertex(condselect=cond)
         ms.compute_selection_transfer_vertex_to_face(inclusive=False)   # faces touching any selected vertex
         ms.meshing_remove_selected_vertices_and_faces()
         _largest_component(ms, pick_near)
+        # flatten the ragged cut boundary onto the offset plane so the base cap is planar and the object rests flat
+        t = d0 + margin
+        dist = f"(x*({n[0]:.9f})+y*({n[1]:.9f})+z*({n[2]:.9f}))"
+        band = f"(({dist}) < {t + 0.4 * margin:.9f})"
+        ms.compute_coord_by_function(
+            x=f"{band} ? x + ({n[0]:.9f})*({t:.9f} - {dist}) : x",
+            y=f"{band} ? y + ({n[1]:.9f})*({t:.9f} - {dist}) : y",
+            z=f"{band} ? z + ({n[2]:.9f})*({t:.9f} - {dist}) : z")
         floor_plane = (c, n)
         info["floor_plane_point"] = c.tolist()
         info["floor_plane_normal"] = n.tolist()
@@ -307,9 +332,19 @@ def clean(ing: Ingested, remove_floor: bool = False, visual_faces: int = 15000,
             break
         ms.add_mesh(pymeshlab.Mesh(np.asarray(solid.vertices, dtype=np.float64), np.asarray(solid.faces, dtype=np.int32)))
     trimesh.repair.fix_normals(solid)
-    if solid.volume < 0:
+    if solid.is_watertight and solid.volume < 0:
         solid.invert()
     info["watertight"] = bool(solid.is_watertight)
+    if not solid.is_watertight:
+        # Open mesh (typically the uncaptured bottom). If the convex hull hugs the surface (most of the open
+        # mesh's area lies within 2 mm of its hull), the object is near-convex: use the hull as the solid.
+        hull = convex_hull(solid)
+        frac = _fraction_near_surface(solid, hull, 0.002)
+        info["hull_surface_fraction"] = frac
+        if frac > 0.85:
+            solid = hull
+            info["watertight"] = True
+            info["solid_source"] = "convex_hull_of_open_mesh"
     info["faces_solid"] = int(len(solid.faces))
     info["faces_visual"] = int(len(visual.faces))
     info["visual_has_uv"] = bool(isinstance(visual.visual, trimesh.visual.TextureVisuals) and visual.visual.uv is not None)
@@ -502,6 +537,20 @@ def _run_coacd_subprocess(solid: trimesh.Trimesh, kwargs: Dict[str, Any], timeou
     return [(z[f"v{i}"], z[f"f{i}"]) for i in range(n)]
 
 
+def _fraction_near_surface(mesh: trimesh.Trimesh, ref: trimesh.Trimesh, tol: float) -> float:
+    """Fraction of ``mesh`` vertices within ``tol`` of ``ref``'s surface (pymeshlab distance filter; no rtree)."""
+    import pymeshlab
+
+    ms = pymeshlab.MeshSet()
+    ms.add_mesh(pymeshlab.Mesh(np.asarray(ref.vertices, dtype=np.float64), np.asarray(ref.faces, dtype=np.int32)))
+    ref_id = ms.current_mesh_id()
+    ms.add_mesh(pymeshlab.Mesh(np.asarray(mesh.vertices, dtype=np.float64), np.asarray(mesh.faces, dtype=np.int32)))
+    mesh_id = ms.current_mesh_id()
+    ms.compute_scalar_by_distance_from_another_mesh_per_vertex(measuremesh=mesh_id, refmesh=ref_id, signeddist=False)
+    q = ms.mesh(mesh_id).vertex_scalar_array()
+    return float((np.abs(q) < tol).mean())
+
+
 def convex_hull(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
     """Convex hull via pymeshlab (trimesh's needs scipy, which we do not depend on)."""
     import pymeshlab
@@ -642,18 +691,28 @@ def _fmt(v) -> str:
 
 
 def emit(out_dir: str, name: str, cl: Cleaned, hulls: Sequence[trimesh.Trimesh], prims: Sequence[Primitive],
-         phys: Dict[str, Any], meta: Dict[str, Any], body_pos: Sequence[float] = (0.45, -0.25, 0.0)) -> str:
-    """Write sim/assets/<name>/{visual.obj,<texture>,collision_XX.obj,<name>.xml,meta.json}; return the XML path."""
+         phys: Dict[str, Any], meta: Dict[str, Any], body_pos: Sequence[float] = (0.45, -0.25, 0.0),
+         texture_max: int = 2048) -> str:
+    """Write sim/assets/<name>/{visual.obj,<texture>.png,collision_XX.obj,<name>.xml,meta.json}; return the XML path.
+
+    MuJoCo loads PNG textures only, so the texture is written as PNG under the source's stem, downscaled so
+    its longest edge is <= ``texture_max`` (phone scans ship 8k JPGs; 2k is plenty for a 15k-face visual)."""
     adir = os.path.join(out_dir, name)
     os.makedirs(adir, exist_ok=True)
     # visual mesh + texture (filenames relative to the fragment)
     vis_path = os.path.join(adir, "visual.obj")
     has_tex = cl.texture is not None and isinstance(cl.visual.visual, trimesh.visual.TextureVisuals) and cl.visual.visual.uv is not None
     if has_tex:
-        tex_name = meta.get("texture_name") or "texture.png"
-        cl.texture.convert("RGB").save(os.path.join(adir, tex_name))
+        tex_name = os.path.splitext(meta.get("texture_name") or "texture.png")[0] + ".png"
+        img = cl.texture.convert("RGB")
+        if max(img.size) > texture_max:
+            f = texture_max / max(img.size)
+            img = img.resize((max(1, round(img.size[0] * f)), max(1, round(img.size[1] * f))), Image.LANCZOS)
+        img.save(os.path.join(adir, tex_name), optimize=True)
+        meta["texture_name"] = tex_name
+        meta["texture_size"] = list(img.size)
         v = cl.visual.copy()
-        v.visual = trimesh.visual.TextureVisuals(uv=cl.visual.visual.uv.copy(), image=cl.texture)
+        v.visual = trimesh.visual.TextureVisuals(uv=cl.visual.visual.uv.copy(), image=img)
         v.export(vis_path)
         # trimesh writes material.mtl + material_0.png; point the mtl at our texture file and drop the copy
         for fn in os.listdir(adir):
@@ -718,7 +777,7 @@ def _json_default(o):
 # --------------------------------------------------------------------------------------
 # 8. Validate (MuJoCo)
 # --------------------------------------------------------------------------------------
-def validate(xml_path: str, name: str, grasp_width: float = 0.06, hollow: bool = False,
+def validate(xml_path: str, name: str, grasp_width: Optional[float] = None, hollow: bool = False,
              log_dir: Optional[str] = None, object_height: Optional[float] = None) -> Dict[str, Any]:
     """Drop test, grasp-and-lift test, optional hollow test; two PNGs. Returns the results dict."""
     import mujoco
@@ -768,6 +827,12 @@ def validate(xml_path: str, name: str, grasp_width: float = 0.06, hollow: bool =
             bounds_lo = lo if bounds_lo is None else np.minimum(bounds_lo, lo)
             bounds_hi = hi if bounds_hi is None else np.maximum(bounds_hi, hi)
     top = float(bounds_hi[2]) if bounds_hi is not None else p1[2] + (object_height or 0.09)
+    if grasp_width is None:   # expected width between the fingers: the object's y extent (fingers close along EE y)
+        meta_path = os.path.join(os.path.dirname(xml_path), "meta.json")
+        try:
+            grasp_width = float(json.load(open(meta_path))["scale"]["bbox_size"][1])
+        except Exception:  # noqa: BLE001
+            grasp_width = float(bounds_hi[1] - bounds_lo[1]) if bounds_hi is not None else 0.06
     grasp_z = max(top - 0.025, 0.02)                # pads 1.5-3.5 cm below the top; palm (EE + 3.25 cm) clears the rim
     T = HOME_POSE.copy()
     T[:3, 3] = [p1[0], p1[1], grasp_z + 0.12]
@@ -824,7 +889,9 @@ def report(name: str, meta: Dict[str, Any], phys: Dict[str, Any], val: Optional[
              f"component: {comp.get('rule', 'largest')} of {comp.get('components', '?')}"
              + (f" (crop {c['crop']}, {c['faces_after_crop']} faces inside)" if 'crop' in c else ""),
              f"faces: in {c['faces_in']} -> solid {c['faces_solid']} (watertight={c['watertight']}) -> visual {c['faces_visual']} (uv={c['visual_has_uv']})",
-             f"collision: {k['method']} " + (f"{k['n_hulls']} hulls (faces {k['hull_faces']})" if k['method'] == 'coacd' else f"{k['n_primitives']} primitives {k['specs']}"),
+             f"collision: {k['method']} " + (f"{k['n_primitives']} primitives {k['specs']}" if k['method'] == 'primitives'
+                                              else f"{k['n_hulls']} hull(s) (faces {k['hull_faces']})"
+                                              + (f", volume ratio {k['volume_ratio']:.2f}" if k.get('volume_ratio') else "")),
              f"bounds [m]: x {s['width_x_m']:.4f}  y {s['width_y_m']:.4f}  z {s['height_m']:.4f}  (scale factor {s['scale_factor']:.5f})"
              + (f"; width residual {s['width_residual_mm']:+.1f} mm" if 'width_residual_mm' in s else ""),
              f"canonical: up={meta['canonical'].get('up_source', 'scan z')} yaw={meta['canonical']['yaw_applied_deg']:.1f} deg ({meta['canonical']['yaw_source']})",
@@ -850,7 +917,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--height-mm", type=float, required=True, help="measured height (caliper)")
     ap.add_argument("--mass-g", type=float, required=True, help="measured mass (kitchen scale)")
     ap.add_argument("--width-mm", type=float, default=None, help="measured width, for the residual report")
+    ap.add_argument("--up-axis", choices=sorted(UP_AXES), default="z",
+                    help="scan axis that points up; Scaniverse/Polycam/glTF exports are Y-up -> 'y' (rotated to +z at ingest)")
     ap.add_argument("--remove-floor", action="store_true", help="fit a plane to the lowest vertices and cut below it")
+    ap.add_argument("--floor-margin-mm", type=float, default=None,
+                    help="--remove-floor: cut everything within this height above the fitted plane (default max(3 %% of height, 3 mm))")
     ap.add_argument("--crop", type=float, nargs=6, metavar=("XMIN", "YMIN", "ZMIN", "XMAX", "YMAX", "ZMAX"), default=None,
                     help="scan-unit box applied before anything else; faces fully outside are dropped (uncropped scans)")
     ap.add_argument("--pick-near", type=float, nargs=3, metavar=("X", "Y", "Z"), default=None,
@@ -868,9 +939,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--shell", action="store_true", help="thin-shell inertia (default for --hollow)")
     ap.add_argument("--material", choices=sorted(MATERIALS), default=None)
     ap.add_argument("--friction", type=float, nargs="+", default=None, help="one (sliding) or three values")
-    ap.add_argument("--grasp-width", type=float, default=0.06,
-                    help="validation: expected width [m] between the fingers after grasping (checked to +-1 cm)")
+    ap.add_argument("--grasp-width", type=float, default=None,
+                    help="validation: expected width [m] between the fingers after grasping (checked to +-1 cm; default: the object's y extent)")
     ap.add_argument("--body-pos", type=float, nargs=3, default=[0.45, -0.25, 0.0], help="body pos written into the fragment")
+    ap.add_argument("--texture-max", type=int, default=2048, help="longest texture edge in the emitted PNG")
     ap.add_argument("--out", default=DEFAULT_OUT)
     ap.add_argument("--log-dir", default=None)
     ap.add_argument("--no-validate", action="store_true")
@@ -881,9 +953,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     max_hulls = args.max_hulls if args.max_hulls is not None else (48 if args.hollow else 16)
     shell = args.shell or args.hollow
 
-    ing = ingest(args.scan)
+    ing = ingest(args.scan, up_axis=args.up_axis)
     log(f"ingest: {ing.info}")
-    cl = clean(ing, remove_floor=args.remove_floor, visual_faces=args.visual_faces, crop=args.crop, pick_near=args.pick_near)
+    cl = clean(ing, remove_floor=args.remove_floor, visual_faces=args.visual_faces, crop=args.crop, pick_near=args.pick_near,
+               floor_margin_m=None if args.floor_margin_mm is None else args.floor_margin_mm / 1000.0)
     log(f"clean: {cl.info}")
     T, can = canonicalize(cl, upright=args.upright, yaw_deg=args.yaw_deg)
     log(f"canonicalize: {can}")
@@ -903,7 +976,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(report(args.name, meta, phys, None))
         print("[dry-run] nothing written")
         return 0
-    xml = emit(args.out, args.name, cl, hulls, prims, phys, meta, body_pos=args.body_pos)
+    xml = emit(args.out, args.name, cl, hulls, prims, phys, meta, body_pos=args.body_pos, texture_max=args.texture_max)
     log(f"emitted {xml}")
     val = None
     if not args.no_validate:

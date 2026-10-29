@@ -1,0 +1,241 @@
+{
+ "name": "red_cube",
+ "source": "/Users/ende/robo/franka-stack/real2sim/scans/red_cube/Scaniverse_2026_10_29_143001.obj",
+ "texture_name": "Scaniverse_2026_10_29_143001.png",
+ "args": {
+  "name": "red_cube",
+  "height_mm": 29.0,
+  "mass_g": 16.0,
+  "width_mm": null,
+  "up_axis": "y",
+  "remove_floor": true,
+  "floor_margin_mm": null,
+  "crop": null,
+  "pick_near": null,
+  "mass_source": "estimated",
+  "visual_faces": 15000,
+  "upright": false,
+  "yaw_deg": null,
+  "coacd_threshold": 0.02,
+  "max_hulls": null,
+  "hollow": false,
+  "collision": null,
+  "shell": false,
+  "material": "wood",
+  "friction": null,
+  "grasp_width": null,
+  "body_pos": [
+   0.45,
+   -0.25,
+   0.0
+  ],
+  "texture_max": 2048,
+  "out": "/Users/ende/robo/franka-stack/sim/assets",
+  "log_dir": null,
+  "no_validate": false,
+  "dry_run": false
+ },
+ "measurements": {
+  "height_mm": 29.0,
+  "width_mm": null,
+  "mass_g": 16.0,
+  "mass_source": "estimated"
+ },
+ "ingest": {
+  "faces": 2172,
+  "vertices": 1398,
+  "up_axis": "y",
+  "extents": [
+   0.10659,
+   0.10722999999999999,
+   0.033560000000000006
+  ],
+  "has_uv": true,
+  "watertight": false
+ },
+ "clean": {
+  "faces_in": 2172,
+  "component": {
+   "components": 1,
+   "rule": "largest",
+   "faces": 2172
+  },
+  "faces_largest_component": 2172,
+  "floor_plane_point": [
+   -0.12311264,
+   -0.17824525333333352,
+   0.013100933333333337
+  ],
+  "floor_plane_normal": [
+   0.012980492882318357,
+   0.026708647353687942,
+   0.9995589802313162
+  ],
+  "floor_cut_margin_m": 0.003,
+  "faces_after_floor_cut": 1071,
+  "watertight_rounds": 4,
+  "watertight": true,
+  "hull_surface_fraction": 0.9838129496402878,
+  "solid_source": "convex_hull_of_open_mesh",
+  "faces_solid": 400,
+  "faces_visual": 1071,
+  "visual_has_uv": true
+ },
+ "canonical": {
+  "upright": false,
+  "yaw_source": "none",
+  "handle_yaw_detected_deg": null,
+  "yaw_applied_deg": 0.0
+ },
+ "canonical_transform": [
+  [
+   1.0,
+   0.0,
+   0.0,
+   0.1261914342588635
+  ],
+  [
+   0.0,
+   1.0,
+   0.0,
+   0.17445967544861005
+  ],
+  [
+   0.0,
+   0.0,
+   1.0,
+   -0.015540625528455287
+  ],
+  [
+   0.0,
+   0.0,
+   0.0,
+   1.0
+  ]
+ ],
+ "scale": {
+  "scale_factor": 1.0041768746956117,
+  "scan_height_units": 0.028879374471544712,
+  "height_m": 0.029,
+  "width_x_m": 0.03335875577738822,
+  "width_y_m": 0.03686285311468068,
+  "bbox_size": [
+   0.03335875577738822,
+   0.03686285311468068,
+   0.029
+  ],
+  "bbox_min": [
+   -0.016115598589281514,
+   -0.01681113214362202,
+   0.0
+  ],
+  "bbox_max": [
+   0.017243157188106706,
+   0.020051720971058663,
+   0.029
+  ],
+  "bbox_center": [
+   0.0005637792994125958,
+   0.0016202944137183213,
+   0.0145
+  ],
+  "volume_m3": 2.5614874410151127e-05,
+  "volume_to_bbox": 0.7182827610121724
+ },
+ "collision": {
+  "method": "convex_hull",
+  "threshold": 0.02,
+  "max_hulls": 16,
+  "hollow": false,
+  "volume_ratio": 1.0,
+  "n_hulls": 1,
+  "hull_faces": [
+   400
+  ]
+ },
+ "texture_size": [
+  2048,
+  1024
+ ],
+ "physics": {
+  "mass_kg": 0.016,
+  "mass_source": "estimated",
+  "volume_m3": 2.5614874410151127e-05,
+  "density_kg_m3": 624.637066097003,
+  "com": [
+   -1.6189547023333275e-17,
+   3.117348948109918e-17,
+   0.014395487484487778
+  ],
+  "com_minus_bbox_center": [
+   -0.0005637792994126119,
+   -0.00162029441371829,
+   -0.0001045125155122225
+  ],
+  "inertia_full": [
+   [
+    2.3005388759941324e-06,
+    6.430263637767004e-08,
+    -2.6487942956732303e-08
+   ],
+   [
+    6.430263637767004e-08,
+    2.140339577843338e-06,
+    9.333489349377061e-08
+   ],
+   [
+    -2.6487942956732303e-08,
+    9.333489349377061e-08,
+    2.3978421330028532e-06
+   ]
+  ],
+  "diaginertia": [
+   2.087492387963146e-06,
+   2.322859765203917e-06,
+   2.4283684336732617e-06
+  ],
+  "inertia_quat_wxyz": [
+   0.10769997269102019,
+   0.5775871390940984,
+   0.8018956983268306,
+   -0.10843016941964229
+  ],
+  "inertia_source": "watertight_mesh_uniform_density",
+  "friction": [
+   0.7,
+   0.005,
+   0.0001
+  ],
+  "friction_source": "material:wood"
+ },
+ "files": [
+  "Scaniverse_2026_10_29_143001.png",
+  "collision_00.obj",
+  "material.mtl",
+  "red_cube.xml",
+  "visual.obj"
+ ],
+ "generated": "2026-10-29T15:04:06",
+ "validation": {
+  "drop": {
+   "tilt_deg": 1.7018481774998464,
+   "drift_m": 0.00022706788476296446,
+   "rest_z": -0.0005049993313180795,
+   "pass": true
+  },
+  "grasp": {
+   "gripped": true,
+   "gripper_width": 0.028985841336087587,
+   "expected_width": 0.03686285311468068,
+   "width_ok": true,
+   "lift_m": 0.09944917884792809,
+   "tilt_deg": 1.3928666757036985,
+   "pass": true
+  },
+  "pngs": [
+   "01_after_drop.png",
+   "02_lifted.png"
+  ],
+  "pass": true
+ }
+}
