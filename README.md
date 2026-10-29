@@ -190,8 +190,22 @@ hand-written skill that the tests require to pass >= 18/20, so the loop can succ
 is involved. `--honest-grasp` (loop and runner, default off) freezes `get_object_pose()` between
 `grasp()` and `release()` at the pose seen when the grasp was commanded, i.e. no privileged in-hand
 tracking; `get_gripper_width()` and `is_grasped()` give the skill real gripper feedback instead.
-Committed skills: `agent/skills/cup_on_scale_sonnet_v1.py` (privileged run) and
-`cup_on_scale_sonnet_v2_honest.py` (honest run). The loop connects `SimRobot` with a global dynamics factor of 1.0, so the API's `dyn`
+Committed skills: `agent/skills/cup_on_scale_sonnet_v1.py` (privileged run),
+`cup_on_scale_sonnet_v2_honest.py` (honest run), `cup_on_scale_implementor_{clean,noisy}.py`
+(implementor mode, see below).
+
+The predicate is trajectory-aware (`Task.observe()` at 60 Hz, `on_release()`): a free cup falling
+faster than 0.3 m/s fails with `dropped_from_<h>m`, and `release()` with the cup base more than
+1.5 cm from the scale top fails with `released_<h>m_above_scale` (`tasks/TASKS.md`).
+
+**Sim cameras and implementor mode.** The scene has a shoulder camera (ZED 2i stand-in, 640x360,
+HFOV 110) and a wrist camera on the hand (D405 stand-in, 640x480, HFOV 87), both at nominal,
+uncalibrated poses. `SimRobot.get_rgbd(cam)` returns rgb, metric depth (NaN invalid), K and
+T_cam_base (OpenCV convention); `--depth-noise` applies `sim/depth_noise.py` (sigma(z), 2 % holes,
+edge bleed, wrist range 0.07-0.50 m). `--mode implementor` (loop, runner, replay) removes
+`get_object_pose` from the API and adds `get_rgbd` / `pixel_to_base`, lets the skill `import cv2`,
+hands the model `cup_on_scale_sonnet_v2_honest.py` as the privileged reference
+(`agent/prompts/implementor.md`), and attaches camera frames from failed trials to the feedback. The loop connects `SimRobot` with a global dynamics factor of 1.0, so the API's `dyn`
 argument is the full fraction of the robot's limits; on the real arm the global factor (0.1) applies
 on top.
 
