@@ -75,7 +75,7 @@ def test_frankaarm_does_not_connect_on_construction():
 
 
 
-def test_frankaarm_gripper_width_is_rate_limited():
+def test_frankaarm_gripper_width_is_polled_by_its_own_thread_only():
     import time
     from robot import FrankaArm, DEFAULT_COLLISION_TORQUE_NM, DEFAULT_COLLISION_FORCE_N
 
@@ -88,13 +88,17 @@ def test_frankaarm_gripper_width_is_rate_limited():
 
     arm = FrankaArm()                 # no connect(): nothing touches the network
     arm._gripper = FakeHand()
-    arm.gripper_poll_s = 0.2
-    w1 = arm.gripper_width
-    w2 = arm.gripper_width
-    assert FakeHand.reads == 1 and w1 == w2, "second read within poll window must be served from cache"
-    time.sleep(0.25)
-    w3 = arm.gripper_width
-    assert FakeHand.reads == 2 and w3 != w2
+    assert arm.gripper_width != arm.gripper_width or FakeHand.reads == 0, "no thread yet: the cache (NaN) is returned"
+    assert FakeHand.reads == 0, "reading the property never reads the Hand"
+    arm.gripper_poll_s = 0.1
+    arm._start_gripper_thread()
+    time.sleep(0.45)
+    for _ in range(100):
+        arm.gripper_width
+    n = FakeHand.reads
+    assert 3 <= n <= 6, f"polled at ~10 Hz for 0.45 s, got {n} reads"
+    assert arm.gripper_width == 0.05 + 0.001 * n, "the cache holds the latest poll"
+    arm.close()
     assert (DEFAULT_COLLISION_TORQUE_NM, DEFAULT_COLLISION_FORCE_N) == (20.0, 20.0)
 
 

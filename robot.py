@@ -37,6 +37,7 @@ franky API used (verified against the installed 2.0.0 stubs):
 from __future__ import annotations
 
 import math
+import queue
 import threading
 import time
 from typing import Any, Dict, Optional, Sequence, Union
@@ -61,7 +62,8 @@ HOME_POSE = np.array(
 
 DEFAULT_COLLISION_TORQUE_NM = 20.0   # Franka factory default (franky's own default is 20 Nm / 30 N)
 DEFAULT_COLLISION_FORCE_N = 20.0
-GRIPPER_POLL_S = 0.5                 # max rate at which gripper_width talks to the Franka Hand
+GRIPPER_POLL_S = 0.5                 # period of FrankaArm's gripper thread: width poll at 2 Hz (never on a caller's thread)
+TAU_FRAC_MAX = 2.0                   # tau_frac > 1 lets the worst-case lever-arm bound exceed the rated joint limit
 GRIPPER_SPEED = 0.1                  # m/s, libfranka example value; the Hand clamps to its own maximum
 
 # FR3 Cartesian limits (libfranka rate_limiting.h / franky guide "Robot": the values franky's
@@ -89,7 +91,9 @@ SERVO_MODES = ("impedance", "pose")
 # sluggish (the clipped spring force saturated at ~4 N), 600 N/m with the full budget tracks without lunging.
 DEFAULT_K_TRANS = 600.0   # N/m    (franky's own default is 500; this stack used 800 until 2026-10-28, 400 on 10-28)
 DEFAULT_K_ROT = 30.0      # Nm/rad (franky's own default is 50; this stack used 50)
-DEFAULT_TAU_FRAC = 1.0    # the impedance wrench may demand at most this fraction of FR3_TAU_MAX from any joint
+DEFAULT_TAU_FRAC = 1.5    # the impedance wrench may demand at most this fraction of FR3_TAU_MAX from any joint, with
+                          # worst-case lever arms; > 1 because those arms are rarely all worst-case at once and
+                          # libfranka's own tau_J_range_violation reflex still guards the real limit (raised 2026-10-29)
 DEFAULT_POSTURE_STIFFNESS = 2.0  # nullspace posture task gain toward the start posture (0 = off); was 5
 POSTURE_TORQUE_SHARE = 0.2  # part of the budget reserved for the nullspace posture task (PostureTask.max_torque)
 
@@ -117,8 +121,8 @@ def wrench_bounds_for_torque_fraction(tau_frac: float, k_trans: float, k_rot: fl
     configured spring proportions, rho = (k_rot * rot_clip) / (k_trans * trans_clip), so both shrink the
     same way. Returns ``(F_axis, M_axis, binding_joint_index)``.
     """
-    if not 0.0 < tau_frac <= 1.0:
-        raise ValueError(f"tau_frac must be in (0, 1], got {tau_frac}")
+    if not 0.0 < tau_frac <= TAU_FRAC_MAX:
+        raise ValueError(f"tau_frac must be in (0, {TAU_FRAC_MAX:g}], got {tau_frac}")
     if not 0.0 <= posture_share < 1.0:
         raise ValueError(f"posture_share must be in [0, 1), got {posture_share}")
     spring_f, spring_m = float(k_trans) * float(trans_clip), float(k_rot) * float(rot_clip)
@@ -263,10 +267,20 @@ class FrankaArm:
         self._gripper = None
         self._franky = None
         self._ip: Optional[str] = None
-        self._gripper_future = None
-        self._gripper_lock = threading.Lock()
+        # Gripper access runs on ONE dedicated daemon thread (see _gripper_loop): it polls the width at
+        # 1/gripper_poll_s, dispatches move/grasp/open commands and watches their completion. Callers only
+        # ever read the cache below, so the 30 Hz servo loop can never block on the Hand's network link
+        # (that poll stalled teleop for 70-130 ms about once a second until 2026-10-29).
+        self._gripper_io_lock = threading.Lock()      # serialises network calls on the franky.Gripper object
+        self._gripper_cache_lock = threading.Lock()   # protects the cached fields below
         self._gripper_width_cache: float = float("nan")
-        self._gripper_width_t: float = 0.0
+        self._gripper_width_t: float = 0.0            # time.time() of the last successful width read
+        self._gripper_last_result: Optional[bool] = None   # outcome of the last completed command (grasp: holding?)
+        self._gripper_last_error: str = ""
+        self._gripper_cmds: "queue.Queue" = queue.Queue()
+        self._gripper_future: Optional["GripperFuture"] = None  # latest command, for gripper_wait()
+        self._gripper_thread: Optional[threading.Thread] = None
+        self._gripper_stop = threading.Event()
         self.gripper_poll_s: float = GRIPPER_POLL_S
         self.gripper_read_count: int = 0          # network reads of the Hand width so far (teleop logs their timing)
         self.gripper_read_ms_last: float = 0.0    # duration of the most recent one [ms]
@@ -315,8 +329,8 @@ class FrankaArm:
         if with_gripper:
             try:
                 self._gripper = franky.Gripper(ip)
-                self._gripper_width_cache = float(self._gripper.width)
-                self._gripper_width_t = time.time()
+                self._read_gripper_width()          # one synchronous read here, off any control path
+                self._start_gripper_thread()
             except Exception as exc:  # gripper is optional (e.g. no hand mounted)
                 print(f"[FrankaArm] gripper unavailable: {exc}")
                 self._gripper = None
@@ -337,6 +351,8 @@ class FrankaArm:
 
     # ----- state ----------------------------------------------------------------------
     def get_state(self) -> Dict[str, Any]:
+        """Robot state dict. Reads ``robot.state`` (in-memory, libfranka's latest sample); the gripper width
+        comes from the gripper thread's cache, so this never touches the Hand's network connection."""
         robot = self._require()
         s = robot.state
         T = np.asarray(s.O_T_EE.matrix, dtype=float)
@@ -386,33 +402,117 @@ class FrankaArm:
 
     @property
     def gripper_width(self) -> float:
-        """Finger opening [m], refreshed from the hand at most every ``gripper_poll_s`` seconds.
+        """Finger opening [m] as last read by the gripper thread (every ``gripper_poll_s``; NaN without a Hand).
 
-        The network read blocks for tens of ms and holds the GIL, so callers at 30 Hz
-        (servo loop, CSV logger) get the cached value.  While a gripper command is in
-        flight the cached value is returned as well.
+        Never touches the network: the width read blocks for tens of ms, so it lives on the gripper thread.
         """
         if self._gripper is None:
             return float("nan")
-        with self._gripper_lock:
-            fut = self._gripper_future
-            if fut is not None and not fut.wait(0.0):
-                return self._gripper_width_cache
-            self._gripper_future = None
-            now = time.time()
-            if now - self._gripper_width_t < self.gripper_poll_s:
-                return self._gripper_width_cache
-            self._gripper_width_t = now
+        with self._gripper_cache_lock:
+            return self._gripper_width_cache
+
+    @property
+    def gripper_width_age_s(self) -> float:
+        """Seconds since the cached width was read (inf before the first read)."""
+        with self._gripper_cache_lock:
+            return time.time() - self._gripper_width_t if self._gripper_width_t else float("inf")
+
+    @property
+    def gripper_last_result(self) -> Optional[bool]:
+        """Outcome of the last completed gripper command (grasp: True = object held), None if none finished."""
+        with self._gripper_cache_lock:
+            return self._gripper_last_result
+
+    # ----- gripper thread -------------------------------------------------------------
+    def _read_gripper_width(self) -> None:
+        """One network read of the Hand width into the cache. Only the gripper thread (and connect) call this."""
         t0 = time.perf_counter()
-        try:
-            self._gripper_width_cache = float(self._gripper.width)
-        except Exception as exc:
-            print(f"[FrankaArm] gripper width read failed: {exc}")
-        # the read blocks the calling thread (and the GIL) for tens of ms; teleop's per-tick timing columns
-        # record it so a stalled servo loop can be attributed
-        self.gripper_read_ms_last = (time.perf_counter() - t0) * 1000.0
-        self.gripper_read_count += 1
-        return self._gripper_width_cache
+        with self._gripper_io_lock:
+            w = float(self._gripper.width)
+        ms = (time.perf_counter() - t0) * 1000.0
+        with self._gripper_cache_lock:
+            self._gripper_width_cache = w
+            self._gripper_width_t = time.time()
+            self.gripper_read_count += 1
+            self.gripper_read_ms_last = ms
+
+    def _start_gripper_thread(self) -> None:
+        if self._gripper_thread is not None and self._gripper_thread.is_alive():
+            return
+        self._gripper_stop.clear()
+        self._gripper_thread = threading.Thread(target=self._gripper_loop, daemon=True, name="franka-gripper")
+        self._gripper_thread.start()
+
+    def _stop_gripper_thread(self, timeout: float = 1.0) -> None:
+        self._gripper_stop.set()
+        th = self._gripper_thread
+        if th is not None and th.is_alive() and th is not threading.current_thread():
+            th.join(timeout)
+        self._gripper_thread = None
+
+    def _gripper_loop(self) -> None:
+        """Gripper thread body: dispatch queued commands, watch the in-flight one, poll the width.
+
+        The width is not polled while a command is in flight (the Hand is busy and libfranka serialises
+        the connection); it is refreshed right after the command completes.
+        """
+        pending = None                       # (franky BoolFuture, GripperFuture) of the in-flight command
+        next_poll = time.monotonic()
+        failures = 0
+        while not self._gripper_stop.is_set():
+            # 1. commands: run on this thread, never on the caller's
+            try:
+                timeout = 0.02 if pending is not None else max(0.0, next_poll - time.monotonic())
+                job = self._gripper_cmds.get(timeout=timeout)
+            except queue.Empty:
+                job = None
+            if job is not None:
+                fn, gfut = job
+                if pending is not None:
+                    pending[1].set(False, "superseded by a newer gripper command")
+                    pending = None
+                try:
+                    with self._gripper_io_lock:
+                        ffut = fn(self._gripper)
+                    pending = (ffut, gfut)
+                except Exception as exc:
+                    with self._gripper_cache_lock:
+                        self._gripper_last_result, self._gripper_last_error = False, str(exc)
+                    print(f"[FrankaArm] gripper command failed: {exc}")
+                    gfut.set(False, str(exc))
+            # 2. completion of the in-flight command -> cache + resolve the caller's future
+            if pending is not None:
+                ffut, gfut = pending
+                try:
+                    done = bool(ffut.wait(0.0))
+                    result, err = (bool(ffut.get()), "") if done else (None, "")
+                except Exception as exc:   # franky re-raises a failed command from get()
+                    done, result, err = True, False, str(exc)
+                if done:
+                    with self._gripper_cache_lock:
+                        self._gripper_last_result, self._gripper_last_error = result, err
+                    gfut.set(result, err or None)
+                    pending = None
+                    next_poll = time.monotonic()          # refresh the width right away
+            # 3. periodic width poll
+            if pending is None and time.monotonic() >= next_poll:
+                try:
+                    self._read_gripper_width()
+                    failures = 0
+                except Exception as exc:
+                    failures += 1
+                    if failures in (1, 10, 100):
+                        print(f"[FrankaArm] gripper width read failed ({failures}x): {exc}")
+                next_poll = time.monotonic() + self.gripper_poll_s
+
+    def _submit_gripper(self, fn: Callable[[Any], Any]) -> "GripperFuture":
+        if self._gripper is None:
+            raise RuntimeError("no gripper connected")
+        self._start_gripper_thread()
+        gfut = GripperFuture()
+        self._gripper_future = gfut
+        self._gripper_cmds.put((fn, gfut))
+        return gfut
 
     # ----- blocking motions -----------------------------------------------------------
     def move_joints(self, q: Sequence[float], blocking: bool = True, dynamics: float = 1.0) -> None:
@@ -548,11 +648,16 @@ class FrankaArm:
                 # pre-projection per-joint cap; the nullspace projector can mix joints by at most sqrt(7)
                 posture_max_torque = share * float(frac) * float(FR3_TAU_MAX.min()) / math.sqrt(7.0)
             self._tau_bounds = (f_axis, m_axis, j)
+            budget_j = (1.0 - share) * float(frac) * float(FR3_TAU_MAX[j])
             print(f"[FrankaArm] tau_frac={float(frac):g}: spring wrench bounded through the error clips to "
                   f"|F_axis| <= {k_t * clip_t_eff:.1f} N (clip {clip_t_eff * 1000:.1f} mm, configured {clip_t * 1000:.0f} mm), "
                   f"|M_axis| <= {k_r * clip_r_eff:.2f} Nm (clip {math.degrees(clip_r_eff):.1f} deg, configured "
-                  f"{math.degrees(clip_r):.0f} deg); binding joint {j + 1}"
-                  + (f"; posture max_torque {posture_max_torque:.2f} Nm" if posture_on else ""))
+                  f"{math.degrees(clip_r):.0f} deg); binding joint {j + 1}: worst-case {budget_j:.1f} of its "
+                  f"{FR3_TAU_MAX[j]:.0f} Nm rating"
+                  + (f"; posture max_torque {posture_max_torque:.2f} Nm" if posture_on else "")
+                  + (" -- tau_frac > 1: the bound exceeds the rated limit only if every lever arm is at its "
+                     "worst case at once; libfranka's tau_J_range_violation reflex remains the hard limit"
+                     if float(frac) > 1.0 else ""))
         if posture_on:
             q_now = np.asarray(robot.state.q, dtype=float).reshape(7)
             kwargs["posture_task"] = fk.PostureTask(q_now, stiffness=float(p["posture_stiffness"]),
@@ -607,14 +712,10 @@ class FrankaArm:
         """tau_monitor result: peak |tau_J| per joint as a fraction of FR3_TAU_MAX."""
         return self.tau_peak / FR3_TAU_MAX
 
-    # ----- gripper (async; franky runs the command on its own background thread) ------
-    def gripper_move(self, width: float, speed: float = GRIPPER_SPEED):
-        """Move fingers to ``width`` [m] at ``speed`` [m/s]. Returns a BoolFuture."""
-        if self._gripper is None:
-            raise RuntimeError("no gripper connected")
-        with self._gripper_lock:
-            self._gripper_future = self._gripper.move_async(float(width), float(speed))
-            return self._gripper_future
+    # ----- gripper commands (async: queued to the gripper thread, which calls franky's *_async) ------
+    def gripper_move(self, width: float, speed: float = GRIPPER_SPEED) -> "GripperFuture":
+        """Move fingers to ``width`` [m] at ``speed`` [m/s]. Returns a GripperFuture (wait/get like BoolFuture)."""
+        return self._submit_gripper(lambda g: g.move_async(float(width), float(speed)))
 
     def gripper_grasp(self, width: float, force: float = 20.0, speed: float = GRIPPER_SPEED,
                       epsilon_inner: float = 0.005, epsilon_outer: float = 0.08):
@@ -623,20 +724,11 @@ class FrankaArm:
         epsilon_outer=0.08 accepts any object width when grasping at width 0 (libfranka reports a
         failed grasp, and releases, if the object is outside [width-eps_inner, width+eps_outer]).
         """
-        if self._gripper is None:
-            raise RuntimeError("no gripper connected")
-        with self._gripper_lock:
-            self._gripper_future = self._gripper.grasp_async(
-                float(width), float(speed), float(force), epsilon_inner, epsilon_outer
-            )
-            return self._gripper_future
+        return self._submit_gripper(lambda g: g.grasp_async(float(width), float(speed), float(force),
+                                                            epsilon_inner, epsilon_outer))
 
-    def gripper_open(self, speed: float = GRIPPER_SPEED):
-        if self._gripper is None:
-            raise RuntimeError("no gripper connected")
-        with self._gripper_lock:
-            self._gripper_future = self._gripper.open_async(float(speed))
-            return self._gripper_future
+    def gripper_open(self, speed: float = GRIPPER_SPEED) -> "GripperFuture":
+        return self._submit_gripper(lambda g: g.open_async(float(speed)))
 
     def gripper_wait(self, timeout: Optional[float] = None) -> Optional[bool]:
         fut = self._gripper_future
@@ -662,7 +754,8 @@ class FrankaArm:
         finally:
             if self._gripper is not None:
                 try:
-                    self._gripper.stop()
+                    with self._gripper_io_lock:     # may wait for an in-progress width read (tens of ms)
+                        self._gripper.stop()
                 except Exception as exc:
                     print(f"[FrankaArm] gripper stop failed: {exc}")
 
@@ -678,7 +771,31 @@ class FrankaArm:
             pass
         self._tracking = None
         self._robot = None
+        self._stop_gripper_thread()
         self._gripper = None
+
+
+class GripperFuture:
+    """Result of a gripper command queued to FrankaArm's gripper thread (same wait/get shape as franky.BoolFuture)."""
+
+    def __init__(self) -> None:
+        self._ev = threading.Event()
+        self._val = False
+        self.error: Optional[str] = None
+
+    def set(self, val: Optional[bool], error: Optional[str] = None) -> None:
+        self._val, self.error = bool(val), error
+        self._ev.set()
+
+    def wait(self, timeout: Optional[float] = None) -> bool:
+        return self._ev.wait(timeout)
+
+    def get(self) -> bool:
+        self._ev.wait()
+        return self._val
+
+    def done(self) -> bool:
+        return self._ev.is_set()
 
 
 # --------------------------------------------------------------------------------------

@@ -29,6 +29,7 @@ stack on a laptop without franky.
 | `tests/test_teleop.py` | Offline checks of the teleop frame mapping, clamps and gripper debounce. |
 | `tests/test_teleop_dof.py` | 4/6-DOF convention, relative-on-engage, engage/tracking guards, `--require-home`, alignment check. |
 | `scripts/quest_awake.sh` | Keeps the Meta Quest awake for a teleop session: `adb devices` check (fails if none usable), the four `adb shell settings`/`am broadcast` commands, then `dumpsys power` must say `mWakefulness=Awake`. |
+| `tests/test_gripper_poller.py` | `FrankaArm` gripper thread: `get_state()` < 2 ms with an 80 ms stub width read, commands dispatched off the caller's thread, results cached, clean shutdown; tau_frac 1.5 bounds. |
 | `tests/test_teleop_leash_timing.py` | Baked impedance defaults, `--leash-m` hold-back behaviour, per-tick timing columns and stall attribution in the tracking report, `scripts/quest_awake.sh` against a fake `adb`. |
 | `tests/test_teleop_home_report.py` | `--home-first` prompt / blocking slow home / exit codes; `--tracking-report` statistics on synthetic arrays and on a FakeRobot servo log. |
 | `tests/test_check_mode.py` | Axis-map syntax, axis-map suggestion logic, retired calib file is ignored with a warning. |
@@ -50,14 +51,15 @@ arm.move_ee(pose_4x4, blocking=True)
 # motion-generator discontinuity checks; compliant, wrench bounded by stiffness x error clip and by the
 # per-axis force_constraints derived from tau_frac, see "Commanded-torque budget" below).
 # "pose" mode preempts a CartesianMotion per tick, clamped to the measured pose, effective dyn <= 0.05.
-arm.configure_servo("impedance", translational_stiffness=600, rotational_stiffness=30, tau_frac=1.0)
+arm.configure_servo("impedance", translational_stiffness=600, rotational_stiffness=30, tau_frac=1.5)
 target = ee_delta_to_pose(st["ee_pose"], dpos=[0, 0, 0.01], drot=[0, 0, 0])
 arm.servo(target)
 arm.stop()                  # impedance: TorqueStopMotion ramp-down; required before a later JointMotion
 
-fut = arm.gripper_grasp(width=0.03, force=20)   # franky *_async -> BoolFuture, non-blocking
+fut = arm.gripper_grasp(width=0.03, force=20)   # queued to FrankaArm's gripper thread -> GripperFuture (wait/get)
 arm.gripper_move(0.08, speed=0.1)
-arm.gripper_width
+arm.gripper_width           # cached by that thread (2 Hz poll); never a network read on the caller's thread
+arm.gripper_last_result     # outcome of the last completed command (grasp: True = holding)
 arm.stop(); arm.recover()
 ```
 
@@ -125,10 +127,11 @@ forward/left/up through the full clutch path, release, re-grip, trigger, A/B) on
 
 Options: `--pos-scale 0.5 --rot-scale 1.0 --alpha 0.3 --max-step-m 0.02 --max-step-deg 5
 --axis-map "x:-z,y:-x,z:y" --servo-hz 30 --input-hz 60 --collision-nm 20 --collision-n 20
---servo-mode impedance|pose --k-trans 600 --k-rot 30 --tau-frac 1.0 --error-clip-m 0.03 --error-clip-deg 10
+--servo-mode impedance|pose --k-trans 600 --k-rot 30 --tau-frac 1.5 --error-clip-m 0.03 --error-clip-deg 10
 --posture-stiffness 2 --trigger-on 0.3 --trigger-off 0.2 --engage-max-m 0.05 --engage-max-deg 30
 --track-max-m 0.10 --track-max-deg 45 --leash-m 0.03 --home-tol-deg 5 --home-dyn 0.5`
-(impedance defaults are the 4-DOF settings proven on the arm 2026-10-29: `logs/teleop_dof4_tau10_k600_1554.csv`)
+(600/30 and posture 2 are the 4-DOF settings proven on the arm 2026-10-29, `logs/teleop_dof4_tau10_k600_1554.csv`,
+at tau_frac 1.0; the default was raised to 1.5 the same evening, see "Commanded-torque budget")
 (collision thresholds also on `wrist_wiggle.py`; Franka factory 20/20, franky's own default 20/30).
 After a servo error or a guard trip the clutch drops and the grip is ignored until released and re-pressed.
 
@@ -142,16 +145,20 @@ controller position + quaternion (xyzw, headset frame), buttons (`btn_A/B/RJ/RG/
 start; > 60 ms is a stall), `tick_ms` (work before the CSV write), `ctrl_read_ms` (slowest controller
 read in the input thread since the previous row), `state_read_ms` (`get_state` calls in the tick),
 `servo_ms` (`servo()` = `set_reference`), `log_ms` (the previous row's CSV write), `grip_read_ms` (a Franka
-Hand width read that fell into this tick; `FrankaArm` polls it at most every 0.5 s, and that read blocks the
-calling thread and the GIL), `leash_held_mm`. `--tracking-report` re-reads this log at exit and prints the mean /
+Hand width read that completed during this tick on `FrankaArm`'s gripper thread), `leash_held_mm`. `--tracking-report` re-reads this log at exit and prints the mean /
 95th-percentile / max target-vs-actual distance while clutched, the lag after the target stops (time until
 the EE is within 5 mm, averaged over all stop events, a release while moving included) and the settled
 error 2 s after each release; `teleop.TrackingReport.from_csv(path).format()` gives the same report for
 any older log, plus tick-spacing statistics and each stall attributed to the call that took the time
-(gripper read / state read / set_reference / log write / controller read / unattributed). A franky
+(gripper read / state read / set_reference / log write / controller read / unattributed); a stall attributed
+to the gripper read is printed as a REGRESSION, because that read no longer runs on the servo path. A franky
 exception in the servo loop is printed and releases the
 clutch; a robot error state prints `[teleop] ROBOT ERROR: ...` once when it appears.
-`FrankaArm.gripper_width` polls the hand at most every 0.5 s.
+`FrankaArm` talks to the Franka Hand from one dedicated daemon thread only: it polls the width at 2 Hz into a
+cache, dispatches `gripper_move/grasp/open` (queued, returns a `GripperFuture`) and records each command's
+outcome (`gripper_last_result`). `get_state()` and `gripper_width` read the cache and never touch the Hand's
+network connection. Until 2026-10-29 the poll ran inside whichever thread called `get_state()` first, which
+stalled the 30 Hz servo loop by 70-130 ms about once a second (`logs/teleop_dof6_1557.csv`).
 
 Quest setup (your step, not automated here): developer mode on the headset, USB debugging
 accepted, `adb devices` shows it. Then `scripts/quest_awake.sh` keeps the headset awake for a session:
@@ -342,7 +349,7 @@ Notes:
   80 mm stroke takes on the order of 1 s. Reduce `gripper_open_width` to shorten the stroke.
 * Exceptions from asynchronous motions surface on the next `move()`/`wait()`.
   After a reflex, call `recover()`.
-* Commanded-torque budget (`--tau-frac`, default 1.0; `--k-trans`/`--k-rot` default 600 N/m / 30 Nm/rad):
+* Commanded-torque budget (`--tau-frac`, default 1.5; `--k-trans`/`--k-rot` default 600 N/m / 30 Nm/rad):
   franky's Cartesian impedance controller computes the joint torques inside its C++ control loop and
   exposes no per-joint clamp on the task torque; `register_callback` only hands Python a read-only copy
   of `Torques.tau_J`, `TorqueSafetyParams` holds the torque *rate* limit (`max_delta_tau`) and the soft
@@ -354,9 +361,14 @@ Notes:
   into per-axis force/moment bounds with worst-case FR3 lever arms (`FR3_LEVER_TRANS/ROT`, sampled from
   the MuJoCo model) and shrinks the error clips to `F/K` and `M/K`; the nullspace posture task gets
   `PostureTask.max_torque` from a 20 % share of the budget. The 12 Nm wrist joints bind: the defaults
-  (1.0, 600/30) give 10.6 N / 3.1 Nm per axis (clips 17.7 mm / 5.9 deg); `--k-rot 50` shifts the budget to
+  (1.5, 600/30) give 15.9 N / 4.6 Nm per axis (clips 26.5 mm / 8.8 deg, i.e. a worst-case 14.4 Nm on joint 5
+  against its 12 Nm rating); 1.0 gives 10.6 N / 3.1 Nm (17.7 mm / 5.9 deg); `--k-rot 50` at 1.0 shifts it to
   7.7 N / 3.7 Nm (12.9 mm / 4.3 deg); 0.5 with 400/30 gave 4.1 N / 1.8 Nm (10.4 mm / 3.5 deg) and felt
-  sluggish. While the error sits beyond the clip the spring pulls with that constant force, so a
-  tracking error pinned at the clip value in the log means the arm is force-limited, not stiff-limited.
+  sluggish. A fraction above 1 (allowed up to 2) means the bound exceeds the rated limit only when every
+  lever arm is at its worst case in the same configuration, which the sampled worst cases never are at
+  once; libfranka's own `tau_J_range_violation` reflex stays the hard limit. `_start_tracking` prints the
+  resulting bounds, the binding joint's worst-case torque against its rating, and this caveat. While the
+  error sits beyond the clip the spring pulls with that constant force, so a tracking error pinned at the
+  clip value in the log means the arm is force-limited, not stiff-limited.
   Not covered: the damping term
   (dissipative) and libfranka's gravity/Coriolis compensation. `--tau-monitor` records the real peak |tau_J|.

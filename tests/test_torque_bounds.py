@@ -31,7 +31,7 @@ def test_wrench_bound_scales_with_fraction_and_rejects_bad_input():
     f1, m1, _ = R.wrench_bounds_for_torque_fraction(0.5, 400.0, 30.0, CLIP_T, CLIP_R)
     f2, m2, _ = R.wrench_bounds_for_torque_fraction(1.0, 400.0, 30.0, CLIP_T, CLIP_R)
     assert np.isclose(f2, 2 * f1) and np.isclose(m2, 2 * m1)
-    for bad in (0.0, -0.1, 1.5):
+    for bad in (0.0, -0.1, 2.5):                                  # 1.5 is the default since 2026-10-29
         with pytest.raises(ValueError):
             R.wrench_bounds_for_torque_fraction(bad, 400.0, 30.0, CLIP_T, CLIP_R)
 
@@ -162,3 +162,21 @@ def test_fake_and_sim_robots_accept_the_new_servo_params():
         assert sim.servo_params["tau_frac"] == 0.3
     finally:
         sim.close()
+
+
+def test_start_tracking_prints_the_binding_joint_rating_and_the_above_one_caveat(capsys):
+    arm = _arm_with_fake_franky(tau_frac=1.5, translational_stiffness=600.0, rotational_stiffness=30.0,
+                                translational_error_clip=0.03, rotational_error_clip=math.radians(10.0),
+                                posture_stiffness=2.0)
+    arm._start_tracking()
+    out = capsys.readouterr().out
+    assert "tau_frac=1.5" in out and "binding joint 5: worst-case 14.4 of its 12 Nm rating" in out
+    assert "clip 26.5 mm" in out and "clip 8.8 deg" in out and "tau_frac > 1" in out and "tau_J_range_violation" in out
+    kw = _FakeFranky.CartesianImpedanceTrackingMotion.instances[-1].kwargs
+    assert np.allclose(kw["translational_error_clip"], 0.0265, atol=1e-4)
+    arm = _arm_with_fake_franky(tau_frac=1.0, translational_stiffness=600.0, rotational_stiffness=30.0,
+                                translational_error_clip=0.03, rotational_error_clip=math.radians(10.0),
+                                posture_stiffness=2.0)
+    arm._start_tracking()
+    out = capsys.readouterr().out
+    assert "worst-case 9.6 of its 12 Nm rating" in out and "tau_frac > 1" not in out

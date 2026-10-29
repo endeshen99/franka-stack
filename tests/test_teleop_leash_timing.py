@@ -55,10 +55,10 @@ def engage(ctrl, tp):
 # defaults
 # --------------------------------------------------------------------------------------------
 def test_proven_4dof_defaults_are_baked_in(monkeypatch, tmp_path):
-    assert (R.DEFAULT_K_TRANS, R.DEFAULT_K_ROT, R.DEFAULT_TAU_FRAC, R.DEFAULT_POSTURE_STIFFNESS) == (600.0, 30.0, 1.0, 2.0)
+    assert (R.DEFAULT_K_TRANS, R.DEFAULT_K_ROT, R.DEFAULT_TAU_FRAC, R.DEFAULT_POSTURE_STIFFNESS) == (600.0, 30.0, 1.5, 2.0)
     arm = R.FrankaArm()                                   # constructs without connecting
     p = arm.servo_params
-    assert (p["translational_stiffness"], p["rotational_stiffness"], p["tau_frac"], p["posture_stiffness"]) == (600.0, 30.0, 1.0, 2.0)
+    assert (p["translational_stiffness"], p["rotational_stiffness"], p["tau_frac"], p["posture_stiffness"]) == (600.0, 30.0, 1.5, 2.0)
     assert arm.gripper_read_count == 0 and arm.gripper_read_ms_last == 0.0
     # the CLI passes the same defaults through configure_servo
     seen = []
@@ -74,12 +74,12 @@ def test_proven_4dof_defaults_are_baked_in(monkeypatch, tmp_path):
     assert rc == 0 and len(seen) == 1
     mode, params = seen[0]
     assert mode == "impedance" and params["translational_stiffness"] == 600.0 and params["rotational_stiffness"] == 30.0
-    assert params["tau_frac"] == 1.0 and params["posture_stiffness"] == 2.0
-    assert "K=600 N/m, 30 Nm/rad" in buf.getvalue() and "tau_frac=1" in buf.getvalue() and "leash 30 mm" in buf.getvalue()
-    # the wrist joints bind: with the defaults the spring saturates at 10.6 N / 3.1 Nm (clips 17.7 mm / 5.9 deg)
-    f, m, j = R.wrench_bounds_for_torque_fraction(1.0, 600.0, 30.0, 0.03, math.radians(10), R.POSTURE_TORQUE_SHARE)
-    assert j == 4 and 10.5 < f < 10.7 and 3.0 < m < 3.2
-    assert abs(f / 600.0 - 0.0177) < 5e-4 and abs(math.degrees(m / 30.0) - 5.9) < 0.1
+    assert params["tau_frac"] == 1.5 and params["posture_stiffness"] == 2.0
+    assert "K=600 N/m, 30 Nm/rad" in buf.getvalue() and "tau_frac=1.5" in buf.getvalue() and "leash 30 mm" in buf.getvalue()
+    # the wrist joints bind: with the defaults the spring saturates at 15.9 N / 4.6 Nm (clips 26.5 mm / 8.8 deg)
+    f, m, j = R.wrench_bounds_for_torque_fraction(1.5, 600.0, 30.0, 0.03, math.radians(10), R.POSTURE_TORQUE_SHARE)
+    assert j == 4 and 15.8 < f < 16.0 and 4.5 < m < 4.7
+    assert abs(f / 600.0 - 0.0265) < 5e-4 and abs(math.degrees(m / 30.0) - 8.8) < 0.1
 
 
 # --------------------------------------------------------------------------------------------
@@ -229,6 +229,13 @@ def test_stall_attribution_names_the_slow_call():
     tm = T.summarize_timing(dict(dt_ms=dt, **cols))
     assert tm["stalls"] == 4
     assert tm["attribution"] == {"state read": 1, "gripper read": 1, "log write": 1, "unattributed": 1}
+    # a stall on the gripper read is a regression since the read moved to its own thread
+    assert len(tm["regressions"]) == 1 and "gripper" in tm["regressions"][0]
+    rep_txt = T.TrackingReport.compute(np.arange(n) * DT, np.zeros(n, bool), np.full((n, 3), np.nan), np.zeros((n, 3)),
+                                       timing=dict(dt_ms=dt, **cols)).format()
+    assert "REGRESSION: 1 stall(s)" in rep_txt
+    cols["grip_read_ms"][19] = np.nan
+    assert T.summarize_timing(dict(dt_ms=dt, **cols))["regressions"] == []
     assert tm["dt"]["max"] == 130.0 and tm["calls"]["gripper read"]["n"] == 1
     assert T.summarize_timing(None) is None
     # a log without timing columns -> report says so

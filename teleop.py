@@ -68,7 +68,8 @@ gripper width, (in check mode) the current step id, and per-tick timing: ``dt_ms
 the previous one's), ``tick_ms`` (work before the CSV write), ``ctrl_read_ms`` (slowest controller read in
 the input thread since the previous row), ``state_read_ms`` (robot.get_state calls in this tick),
 ``servo_ms`` (robot.servo = set_reference), ``log_ms`` (the PREVIOUS row's CSV write), ``grip_read_ms``
-(a Franka Hand width read that happened in this tick, FrankaArm only), ``leash_held_mm``.
+(a Franka Hand width read that completed during this tick on FrankaArm's gripper thread; it never runs on
+the servo thread, so a stall attributed to it is reported as a REGRESSION), ``leash_held_mm``.
 
 ``--tracking-report`` re-reads that log at exit and prints: mean / 95th-percentile / max target-vs-actual
 distance while clutched; the lag after the target stops moving (time until the EE is within 5 mm of it,
@@ -1405,6 +1406,14 @@ def summarize_timing(timing: Optional[Dict[str, np.ndarray]], stall_ms: float = 
         attrib[best] = attrib.get(best, 0) + 1
     out["stalls"] = int(len(stalls))
     out["attribution"] = dict(sorted(attrib.items(), key=lambda kv: -kv[1]))
+    # regressions: things that must never stall the servo loop again
+    out["regressions"] = []
+    if attrib.get("gripper read"):
+        out["regressions"].append(
+            f"{attrib['gripper read']} stall(s) > {stall_ms:.0f} ms attributed to the Franka Hand width read. Since "
+            "2026-10-29 that read runs on FrankaArm's gripper thread and get_state()/gripper_width only read a cache, "
+            "so it can only stall the servo thread by holding the GIL inside franky.Gripper.width -> treat as a "
+            "regression (robot.py gripper thread / franky binding).")
     return out
 
 
@@ -1574,6 +1583,8 @@ class TrackingReport:
             if tm["calls"]:
                 out.append("    per-call max (mean) ms: " + ", ".join(
                     f"{k} {v['max']:.1f} ({v['mean']:.2f})" for k, v in tm["calls"].items()))
+            for msg in tm.get("regressions", []):
+                out.append(f"    REGRESSION: {msg}")
         return "\n".join(out)
 
 
