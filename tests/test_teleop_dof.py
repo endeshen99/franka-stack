@@ -1,0 +1,274 @@
+"""Offline tests for the reworked teleop control convention (2026-10-28): --dof 4/6, fixed stance map,
+relative-on-engage, engage/tracking guards, --require-home, alignment check. FakeRobot + scripted
+controller only; nothing here touches franky or the network."""
+from __future__ import annotations
+
+import contextlib
+import io
+import math
+import os
+import sys
+import time
+
+import numpy as np
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import teleop as T  # noqa: E402
+from robot import HOME_Q, FakeRobot  # noqa: E402
+
+
+class Ctrl:
+    def __init__(self):
+        self.pose = np.eye(4)
+        self.pose[:3, 3] = [0.1, 1.2, -0.4]
+        self.buttons = T._buttons()
+
+    def get(self):
+        return self.pose.copy(), dict(self.buttons)
+
+    def close(self):
+        pass
+
+
+def make(**cfg):
+    robot = FakeRobot(verbose=False).connect()
+    ctrl = Ctrl()
+    tp = T.Teleop(robot, ctrl, T.TeleopConfig(alpha=1.0, **cfg), verbose=False)
+    return robot, ctrl, tp
+
+
+def rot_err_deg(Ta, Tb):
+    return math.degrees(np.linalg.norm(T.matrix_to_rotvec(Ta[:3, :3] @ Tb[:3, :3].T)))
+
+
+def engage(ctrl, tp, controller_rot=None):
+    if controller_rot is not None:
+        ctrl.pose[:3, :3] = controller_rot
+    ctrl.buttons["RG"] = True
+    tp._input_step(time.time())
+    assert tp.s.clutch and tp.s.engage_pending
+    return tp._servo_step()
+
+
+# (f) ------------------------------------------------------------------------------------------
+def test_default_map_is_operator_beside_robot_hand_forward_is_plus_x():
+    assert T.DEFAULT_DOF == 4 and T.TeleopConfig().dof == 4
+    R = T.axis_map_to_matrix(T.DEFAULT_AXIS_MAP)
+    assert np.allclose(R @ [0, 0, -1], [1, 0, 0]), "hand forward (headset -z) -> robot +x (arm reach direction)"
+    assert np.allclose(R @ [-1, 0, 0], [0, 1, 0]), "hand left (headset -x) -> robot +y"
+    assert np.allclose(R @ [0, 1, 0], [0, 0, 1]), "hand up -> robot +z"
+    assert np.isclose(np.linalg.det(R), 1.0)
+    # the retired "facing the robot" map inverts forward, which is why it is no longer loaded from any file
+    assert np.allclose(T.axis_map_to_matrix("x:z,y:x,z:y") @ [0, 0, -1], [-1, 0, 0])
+    robot, ctrl, tp = make(pos_scale=1.0)
+    assert np.allclose(tp.R_hb, R), "R_hb is exactly the fixed map: no yaw term"
+    engage(ctrl, tp)
+    ee0 = tp.s.ref_ee.copy()
+    ctrl.pose[:3, 3] += [0, 0, -0.1]
+    tp._input_step(time.time())
+    assert np.allclose(tp.s.raw_target[:3, 3] - ee0[:3, 3], [0.1, 0, 0], atol=1e-9)
+
+
+def test_translation_is_relative_on_engage_never_absolute():
+    robot, ctrl, tp = make(pos_scale=1.0)
+    for start in ([0.1, 1.2, -0.4], [2.0, -1.0, 3.0], [-5.0, 0.3, 0.0]):   # wherever the hand is in the headset frame
+        ctrl.buttons["RG"] = False
+        tp._input_step(time.time())
+        ctrl.pose[:3, 3] = start
+        ee_before = robot.get_state()["ee_pose"].copy()
+        engage(ctrl, tp)
+        assert np.allclose(tp.s.raw_target, ee_before), "first tick after engage: target == measured EE"
+        assert np.allclose(tp.s.target, ee_before)
+
+
+# (a) ------------------------------------------------------------------------------------------
+def test_dof4_controller_rotation_never_changes_gripper_orientation():
+    robot, ctrl, tp = make(dof=4, pos_scale=1.0)
+    engage(ctrl, tp)
+    R_ee0 = tp.s.ref_ee[:3, :3].copy()
+    rng = np.random.default_rng(0)
+    for _ in range(25):
+        rv = rng.normal(size=3)
+        rv *= rng.uniform(0.1, 3.0) / np.linalg.norm(rv)
+        ctrl.pose[:3, :3] = T.rotvec_to_matrix(rv)           # arbitrary wrist rotations
+        ctrl.pose[:3, 3] += rng.normal(scale=0.01, size=3)
+        tp._input_step(time.time())
+        new = tp._servo_step()
+        assert np.allclose(tp.s.raw_target[:3, :3], R_ee0, atol=1e-12)
+        assert np.allclose(new[:3, :3], R_ee0, atol=1e-12)
+    assert rot_err_deg(robot.get_state()["ee_pose"], tp.s.ref_ee) < 1e-9
+
+
+# (b) ------------------------------------------------------------------------------------------
+def test_dof4_engage_with_any_controller_orientation_commands_no_orientation_delta():
+    rng = np.random.default_rng(1)
+    for _ in range(10):
+        robot, ctrl, tp = make(dof=4)
+        rv = rng.normal(size=3)
+        rv *= rng.uniform(0.5, 3.1) / np.linalg.norm(rv)
+        ee_before = robot.get_state()["ee_pose"].copy()
+        new = engage(ctrl, tp, controller_rot=T.rotvec_to_matrix(rv))
+        assert new is not None and tp.s.clutch, "engaged (zero first-tick error)"
+        assert rot_err_deg(new, ee_before) < 1e-9 and np.allclose(new[:3, 3], ee_before[:3, 3])
+        assert tp.s.guard_trips == 0
+
+
+# (c) ------------------------------------------------------------------------------------------
+def test_dof6_relative_on_engage_30deg_twist_gives_30deg_and_zero_first_tick_error():
+    rng = np.random.default_rng(2)
+    for _ in range(8):
+        robot, ctrl, tp = make(dof=6, rot_scale=1.0, max_step_deg=90.0)
+        rv = rng.normal(size=3)
+        rv *= rng.uniform(0.5, 3.1) / np.linalg.norm(rv)
+        R_hold = T.rotvec_to_matrix(rv)                       # however the controller is held at grip
+        ee_before = robot.get_state()["ee_pose"].copy()
+        new = engage(ctrl, tp, controller_rot=R_hold)
+        assert rot_err_deg(new, ee_before) < 1e-9, "first post-latch tick: ~0 orientation error"
+        # twist the controller 30 deg about the headset's vertical (y) axis from where it was held
+        ctrl.pose[:3, :3] = T.yaw_about_y(math.radians(30)) @ R_hold
+        tp._input_step(time.time())
+        new = tp._servo_step()
+        rel = T.matrix_to_rotvec(new[:3, :3] @ ee_before[:3, :3].T)
+        assert np.isclose(math.degrees(np.linalg.norm(rel)), 30.0, atol=1e-6)
+        assert np.allclose(rel / np.linalg.norm(rel), [0, 0, 1], atol=1e-9), "headset up maps to robot +z"
+
+
+def test_no_absolute_orientation_frame_anywhere():
+    # the only orientation state is the paired (controller, EE) reference captured at the latch
+    robot, ctrl, tp = make(dof=6)
+    assert not hasattr(tp.s, "R_yaw") and not hasattr(tp, "_rezero_forward")
+    assert "yaw" not in {f.name for f in T.TeleopConfig.__dataclass_fields__.values()}
+
+
+# (d) ------------------------------------------------------------------------------------------
+def test_engage_guard_refuses_large_first_tick_translation_error():
+    robot, ctrl, tp = make(pos_scale=1.0, engage_max_m=0.05)
+    calls = []
+    robot.servo = lambda pose, dynamics=None: calls.append(pose)
+    ctrl.buttons["RG"] = True
+    tp._input_step(time.time())                               # latch
+    ctrl.pose[:3, 3] += [0.0, 0.0, -0.08]                    # 8 cm glitch before the first servo tick
+    tp._input_step(time.time())
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        assert tp._servo_step() is None
+    assert calls == [], "nothing commanded"
+    assert not tp.s.clutch and tp.s.grip_blocked and tp.s.guard_trips == 1
+    assert "ENGAGE GUARD" in buf.getvalue() and "80 mm" in buf.getvalue()
+    for _ in range(3):                                        # held grip never re-engages
+        tp._input_step(time.time())
+    assert not tp.s.clutch
+    ctrl.buttons["RG"] = False
+    with contextlib.redirect_stdout(io.StringIO()):
+        tp._input_step(time.time())
+    ctrl.buttons["RG"] = True
+    tp._input_step(time.time())                               # re-press: fresh latch at the new hand pose
+    assert tp.s.clutch and tp._servo_step() is not None and len(calls) == 1
+
+
+def test_engage_guard_refuses_large_first_tick_orientation_error_independently():
+    robot, ctrl, tp = make(dof=6, engage_max_deg=30.0, engage_max_m=10.0)   # translation limit effectively off
+    calls = []
+    robot.servo = lambda pose, dynamics=None: calls.append(pose)
+    ctrl.buttons["RG"] = True
+    tp._input_step(time.time())
+    ctrl.pose[:3, :3] = T.yaw_about_y(math.radians(40))      # 40 deg orientation glitch, no translation
+    tp._input_step(time.time())
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        assert tp._servo_step() is None
+    assert calls == [] and not tp.s.clutch and "40 deg" in buf.getvalue()
+    # dof 4 ignores controller orientation entirely, so the same glitch engages fine
+    robot, ctrl, tp = make(dof=4, engage_max_deg=30.0)
+    ctrl.buttons["RG"] = True
+    tp._input_step(time.time())
+    ctrl.pose[:3, :3] = T.yaw_about_y(math.radians(40))
+    tp._input_step(time.time())
+    assert tp._servo_step() is not None and tp.s.clutch
+
+
+def test_engage_guard_accepts_small_first_tick_error():
+    robot, ctrl, tp = make(pos_scale=1.0, dof=6)
+    ctrl.buttons["RG"] = True
+    tp._input_step(time.time())
+    ctrl.pose[:3, 3] += [0.0, 0.0, -0.02]
+    ctrl.pose[:3, :3] = T.yaw_about_y(math.radians(10))
+    tp._input_step(time.time())
+    assert tp._servo_step() is not None and tp.s.clutch and not tp.s.engage_pending
+
+
+def test_tracking_guard_stops_a_runaway_controller():
+    """The 21:51 failure shape: the commanded target stays put but the measured EE runs away."""
+    robot, ctrl, tp = make(track_max_m=0.10)
+    stops = []
+    robot.stop = lambda: stops.append(True)
+    engage(ctrl, tp)
+    tp._servo_step()
+    robot._pose[:3, 3] += [0.0, 0.0, 0.15]                  # arm moved 15 cm on its own
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        assert tp._servo_step() is None
+    assert stops == [True] and not tp.s.clutch and tp.s.grip_blocked
+    assert "TRACKING GUARD" in buf.getvalue() and "controller stopped" in buf.getvalue()
+
+
+# (e) ------------------------------------------------------------------------------------------
+class _AwayFromHome(FakeRobot):
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        self._q = HOME_Q + np.array([0.9, 0.0, 0.0, 0.0, 0.0, 0.0, 0.3])   # tonight's start pose, roughly
+
+
+def test_require_home_blocks_a_start_away_from_home(monkeypatch, tmp_path):
+    monkeypatch.setattr(T, "FakeRobot", _AwayFromHome)
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        rc = T.main(["--dry-run", "--fake-controller", "--duration", "0.3", "--log", str(tmp_path / "a.csv")])
+    out = buf.getvalue()
+    assert rc == 2
+    assert "REFUSING TO START" in out and "out of tolerance" in out and "q1" in out and "HOME_Q" in out
+    assert "hold side grip to move" not in out, "the loop never started"
+    with contextlib.redirect_stdout(io.StringIO()) as buf2:
+        rc = T.main(["--dry-run", "--fake-controller", "--duration", "0.3", "--no-require-home",
+                     "--log", str(tmp_path / "b.csv")])
+    assert rc == 0 and "--no-require-home: continuing" in buf2.getvalue()
+
+
+def test_check_home_helper():
+    ok, q = T.check_home(FakeRobot(verbose=False).connect(), math.radians(5.0))
+    assert ok and np.allclose(q, HOME_Q)
+    assert not T.check_home(_AwayFromHome(verbose=False).connect(), math.radians(5.0))[0]
+
+
+# alignment check ------------------------------------------------------------------------------
+def _run_alignment(axis_map):
+    robot = FakeRobot(verbose=False).connect()
+    ctrl = T.ScriptedCheckController(reaction_s=0.1)
+    tp = T.Teleop(robot, ctrl, T.TeleopConfig(axis_map=axis_map, input_hz=120.0), verbose=False)
+    servo_calls = []
+    robot.servo = lambda pose, dynamics=None: servo_calls.append(pose)
+    T.AlignmentCheck.COUNTDOWN_S = 0.0
+    tp.start()
+    try:
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            ok = T.AlignmentCheck(tp, timeout=6.0).run()
+    finally:
+        tp.shutdown()
+    return ok, buf.getvalue(), servo_calls, tp
+
+
+def test_alignment_passes_from_the_beside_stance_and_commands_nothing():
+    ok, out, servo_calls, tp = _run_alignment(T.DEFAULT_AXIS_MAP)
+    assert ok, out
+    assert servo_calls == [] and tp.s.latch_count == 0, "grip ignored, nothing commanded during alignment"
+    assert out.count("PASS") == 3 and not tp.s.align_mode
+
+
+def test_alignment_fails_loudly_with_the_stale_facing_map():
+    ok, out, servo_calls, tp = _run_alignment("x:z,y:x,z:y")
+    assert not ok and servo_calls == []
+    assert "ALIGNMENT FAILED" in out and "forward" in out and "moved most along -x" in out
+    assert f"map that fits what you did: {T.DEFAULT_AXIS_MAP}" in out
+    assert "headset tracking frame is yawed" in out, "up passed, horizontal rotated -> recenter advice"

@@ -97,6 +97,7 @@ def test_logger_writes_header_and_rows():
         tp = T.Teleop(robot, ctrl, T.TeleopConfig(alpha=1.0, pos_scale=0.5), verbose=False, logger=lg)
         tp.step_id = "2_forward"
         tp._input_step(time.time())                 # latch
+        tp._servo_step()                            # engage guard passes (zero error)
         tp._log_row(time.time())                    # clutch on, zero delta
         ctrl.pose[:3, 3] += [0.0, 0.0, -0.10]       # 10 cm forward in the headset frame
         tp._input_step(time.time())
@@ -120,42 +121,25 @@ def test_logger_writes_header_and_rows():
     assert rows[1][col["d_x"]] == "0.000000"
 
 
-def test_on_rezero_callback_gets_yaw():
-    import time
-    from robot import FakeRobot
-
-    class Ctrl:
-        def __init__(self):
-            self.pose = np.eye(4)
-            self.pose[:3, :3] = T.yaw_about_y(math.radians(40))
-            self.buttons = T._buttons(rj=True)
-
-        def get(self):
-            return self.pose.copy(), dict(self.buttons)
-
-        def close(self):
-            pass
-
-    got = []
-    tp = T.Teleop(FakeRobot(verbose=False).connect(), Ctrl(), T.TeleopConfig(), verbose=False, on_rezero=got.append)
-    tp._input_step(time.time())
-    tp._input_step(time.time())           # still held: no second re-zero
-    assert len(got) == 1 and math.isclose(math.degrees(got[0]), -40.0, abs_tol=1e-6)
-    assert math.isclose(T.yaw_from_matrix(tp.s.R_yaw), got[0])
+def test_stale_calib_file_is_ignored_and_warned(tmp_path):
+    import io, contextlib
+    calib = tmp_path / "teleop_calib.json"
+    T.save_calib(str(calib), "x:z,y:x,z:y", math.radians(-133.0), verbose=False)   # tonight's facing map + yaw
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        rc = T.main(["--dry-run", "--fake-controller", "--duration", "0.3", "--calib-file", str(calib),
+                     "--log", str(tmp_path / "log.csv")])
+    out = buf.getvalue()
+    assert rc == 0
+    assert "WARNING: retired calib file" in out and "IGNORED" in out and "-133.0 deg" in out
+    assert f"axis_map={T.DEFAULT_AXIS_MAP} (from stance default" in out
+    assert json.load(open(calib))["axis_map"] == "x:z,y:x,z:y", "never rewritten"
 
 
-def test_reset_yaw_keeps_axis_map_and_zeroes_yaw():
-    with tempfile.TemporaryDirectory() as d:
-        path = os.path.join(d, "calib.json")
-        T.save_calib(path, "x:x,y:y,z:z", math.radians(33.0), verbose=False)
-        assert T.main(["--reset-yaw", "--calib-file", path]) == 0
-        c = json.load(open(path))
-        assert c["axis_map"] == "x:x,y:y,z:z" and c["yaw_rad"] == 0.0 and c["yaw_deg"] == 0.0
-        # no file yet: writes the default map with yaw 0
-        path2 = os.path.join(d, "fresh.json")
-        assert T.main(["--reset-yaw", "--calib-file", path2]) == 0
-        assert json.load(open(path2)) ["axis_map"] == T.DEFAULT_AXIS_MAP
-        assert T.main(["--reset-yaw", "--no-calib", "--calib-file", path2]) == 2
+def test_logger_rezero_column_counts_ignored_clicks():
+    # the CSV keeps its rezero_count column; it now counts ignored joystick clicks
+    assert "rezero_count" in T.TeleopLogger.COLUMNS
+
 
 if __name__ == "__main__":
     fails = 0

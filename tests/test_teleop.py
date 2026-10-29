@@ -34,8 +34,10 @@ def make(cfg=None):
     return robot, ctrl, tp
 
 
-def test_axis_map_default_matches_operator_behind_robot():
-    R = T.axis_map_to_matrix("-3,-1,2")
+def test_axis_map_default_matches_operator_beside_robot_facing_plus_x():
+    assert T.DEFAULT_AXIS_MAP == "x:-z,y:-x,z:y"
+    R = T.axis_map_to_matrix(T.DEFAULT_AXIS_MAP)
+    assert np.allclose(R, T.axis_map_to_matrix("-3,-1,2"))
     assert np.allclose(R @ [0, 0, -1], [1, 0, 0])   # headset forward (-z) -> base +x
     assert np.allclose(R @ [1, 0, 0], [0, -1, 0])   # headset right  (+x) -> base -y
     assert np.allclose(R @ [0, 1, 0], [0, 0, 1])    # headset up     (+y) -> base +z
@@ -64,7 +66,7 @@ def test_clutch_translation_mapping_and_scale():
 
 
 def test_clutch_rotation_mapping():
-    robot, ctrl, tp = make(T.TeleopConfig(alpha=1.0, rot_scale=1.0))
+    robot, ctrl, tp = make(T.TeleopConfig(alpha=1.0, rot_scale=1.0, dof=6))
     ee0 = robot.get_state()["ee_pose"].copy()
     ctrl.buttons["RG"] = True
     tp._input_step(time.time())
@@ -83,10 +85,11 @@ def test_no_motion_without_clutch():
 
 
 def test_per_step_clamps():
-    cfg = T.TeleopConfig(alpha=1.0, pos_scale=1.0, max_step_m=0.02, max_step_deg=5.0)
+    cfg = T.TeleopConfig(alpha=1.0, pos_scale=1.0, max_step_m=0.02, max_step_deg=5.0, dof=6)
     robot, ctrl, tp = make(cfg)
     ctrl.buttons["RG"] = True
     tp._input_step(time.time())
+    assert tp._servo_step() is not None and not tp.s.engage_pending   # engaged with zero error
     ctrl.pose[:3, 3] = [1.0, 0.0, 0.0]                      # 1 m jump
     ctrl.pose[:3, :3] = T.yaw_about_y(math.radians(90))     # 90 deg jump
     tp._input_step(time.time())
@@ -102,20 +105,22 @@ def test_per_step_clamps():
         assert np.linalg.norm(new[:3, 3] - prev[:3, 3]) <= 0.02 + 1e-9
 
 
-def test_rezero_makes_pointing_direction_forward():
+def test_joystick_click_does_not_change_the_frame():
+    import io, contextlib
     robot, ctrl, tp = make(T.TeleopConfig(alpha=1.0, pos_scale=1.0))
-    # controller yawed 90 deg left (pointing along headset -x); click joystick
-    ctrl.pose[:3, :3] = T.yaw_about_y(math.radians(90))
+    R0 = tp.R_hb.copy()
+    ctrl.pose[:3, :3] = T.yaw_about_y(math.radians(90))      # controller pointing along headset -x
     ctrl.buttons["RJ"] = True
-    tp._input_step(time.time())
-    assert tp.s.rezero_count == 1
+    with contextlib.redirect_stdout(io.StringIO()) as buf:
+        tp._input_step(time.time())
+    assert tp.s.rezero_count == 1 and np.allclose(tp.R_hb, R0) and "ignored" in buf.getvalue()
     ctrl.buttons["RJ"] = False
     ctrl.buttons["RG"] = True
     tp._input_step(time.time())                              # latch
     ee0 = tp.s.ref_ee
-    ctrl.pose[:3, 3] = [-0.1, 0.0, 0.0]                      # move along the controller's pointing dir
+    ctrl.pose[:3, 3] = [0.0, 0.0, -0.1]                      # hand forward in the headset frame
     tp._input_step(time.time())
-    assert np.allclose(tp.s.raw_target[:3, 3] - ee0[:3, 3], [0.1, 0, 0], atol=1e-9)
+    assert np.allclose(tp.s.raw_target[:3, 3] - ee0[:3, 3], [0.1, 0, 0], atol=1e-9), "still the stance map"
 
 
 def test_gripper_debounce_and_hysteresis():

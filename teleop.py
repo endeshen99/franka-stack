@@ -1,42 +1,62 @@
-"""Meta Quest controller teleop for the Franka FR3 via FrankaArm/FakeRobot (robot.py).
+"""Meta Quest controller teleop for the Franka FR3 via FrankaArm/FakeRobot/SimRobot (robot.py).
 
-Input is the right Touch controller read through ``oculus_reader`` (DROID's dependency,
-``third_party/oculus_reader``): a 4x4 controller pose in the headset tracking frame plus
-buttons.  OpenXR/Quest frame convention: x right, y up, z backward (so forward is -z).
+Input is the right Touch controller read through ``oculus_reader`` (``third_party/oculus_reader``): a
+4x4 controller pose in the headset tracking frame plus buttons. OpenXR/Quest frame convention: x right,
+y up, z backward (so forward is -z).
+
+Operator stance (fixed, no per-session re-zero)
+-----------------------------------------------
+The operator stands BESIDE the robot, parallel to it, facing the direction the arm reaches (robot +x).
+Hand forward = robot +x, hand left = robot +y, hand up = robot +z. The headset->base rotation is the
+fixed, stance-based axis map ``DEFAULT_AXIS_MAP = "x:-z,y:-x,z:y"`` (base x = -headset z, base y =
+-headset x, base z = +headset y). There is no yaw re-zero any more: the joystick click is ignored and
+``teleop_calib.json`` is not read (a loud warning is printed if one exists). The Quest tracking frame's
+yaw is whatever the headset established at boot / "reset view": recenter the headset while facing +x,
+and let the alignment check (below) prove the map before anything is commanded.
 
 Controls (right controller)
 ---------------------------
-* Side grip (RG)      clutch. Motion is applied only while held. On press the controller
-                      pose and the robot EE pose are latched as references.
+* Side grip (RG)      clutch. Motion is applied only while held. On press the controller pose and the
+                      robot EE pose are latched as the paired reference (relative-on-engage).
 * Index trigger (RTr) gripper: pressed -> grasp (0 m, 20 N), released -> open to 0.08 m.
-* Joystick click (RJ) re-zero the headset->base yaw so the controller's current pointing
-                      direction becomes robot +x ("forward").
+* Joystick click (RJ) ignored (counted in the log). It used to re-zero the yaw.
 * A or B              stop: robot.stop() and leave the loop.
 
 Mapping
 -------
-Controller delta (headset frame) -> rotated into the robot base frame by R_hb -> scaled
-(``--pos-scale``, ``--rot-scale``) -> applied to the latched EE pose with
-``ee_delta_to_pose``.  R_hb = R_fixed(axis map) @ R_yaw(re-zero).  The target is
-exponentially smoothed (``--alpha``) and the per-step change is clamped
-(``--max-step-m``, ``--max-step-deg``).  ``robot.servo()`` is called at ``--servo-hz``.
+Translation: d_base = R_fixed @ (ctrl_pos - ctrl_pos_at_latch) * pos_scale, applied to the EE pose
+latched at engage. Never an absolute frame: the first tick after a latch has zero delta by construction.
+Orientation, ``--dof 4`` (default): LOCKED to the EE orientation at the latch; controller orientation is
+never read or applied, so no orientation error or jump is possible.
+Orientation, ``--dof 6``: relative-on-engage. R_rel_h = ctrl_rot @ ctrl_rot_at_latch^T (the change since
+the latch), expressed in the base frame as R_fixed R_rel_h R_fixed^T, scaled by ``--rot-scale``. No
+absolute yaw/orientation frame is applied anywhere.
+The target is exponentially smoothed (``--alpha``) and clamped per servo tick (``--max-step-m``,
+``--max-step-deg``); ``robot.servo()`` is called at ``--servo-hz``.
 
-Axis map syntax (``--axis-map``): ``x:-z,y:-x,z:y`` means base x = -headset z, base y =
--headset x, base z = +headset y (the default: operator behind the robot facing +x).  The
-legacy signed-index form ``-3,-1,2`` is accepted too.  The last good map and yaw re-zero are
-persisted to ``~/franka-stack/teleop_calib.json`` and loaded by default: a normal run saves
-the yaw on every joystick click (and prints it), ``--check`` saves only the axis map and keeps
-the file's yaw, ``--reset-yaw`` writes yaw=0 and exits.
+Guards
+------
+* Engage guard: on the first servo tick after a latch the mapped target is compared with the measured
+  EE pose; if the translation error exceeds ``--engage-max-m`` (0.05) or the orientation error
+  ``--engage-max-deg`` (30), the clutch is refused, the errors are printed and nothing is commanded.
+* Tracking guard: on every servo tick, if the measured EE pose deviates from the last commanded target
+  by more than ``--track-max-m`` (0.10) / ``--track-max-deg`` (45), the controller is stopped
+  (``robot.stop()``), the clutch dropped and the grip blocked until released. This catches a controller
+  that runs away on its own (as the arm did on 2026-10-28 21:51).
+* ``--require-home`` (default on): refuse to start unless every joint is within ``--home-tol-deg`` of
+  HOME_Q; prints current vs expected. ``--no-require-home`` overrides.
+* Alignment check (default on with a real controller, ``--no-align`` skips): before the clutch is ever
+  allowed, the operator moves the hand forward / left / up ~10 cm with the grip NOT engaged; the mapped
+  directions must come out as robot +x / +y / +z (how the operator experiences them from the beside
+  stance). A failure prints the measured directions and the fix (recenter the headset facing +x for a
+  yaw-type error, ``--axis-map`` for a mirrored/vertical error) and exits; no command is ever sent.
 
-``--check`` runs a guided calibration/verification: it walks the operator through grip,
-forward/left/up moves, release, re-grip, trigger, joystick click and A/B, prints PASS/FAIL
-per step with measured values, and suggests an axis map that would make all axis steps pass.
-Each axis step starts with a 2 s countdown and then re-latches the reference to the
-controller's current pose, so displacement is measured from wherever the hand is.
+``--check`` (FakeRobot only) is the longer guided self-test: grip, forward/left/up, release, re-grip,
+trigger, A/B; it prints PASS/FAIL per step and suggests an axis map if the axis steps fail.
 
-``--log PATH`` (default ``logs/teleop_YYYYmmdd_HHMMSS.csv``) writes one CSV row per servo
-tick in both modes: timestamp, raw controller pos/quat, buttons, clutch, mapped delta,
-target pose, actual EE pose, gripper width and (in check mode) the current step id.
+``--log PATH`` (default ``logs/teleop_YYYYmmdd_HHMMSS.csv``) writes one CSV row per servo tick in both
+modes: timestamp, raw controller pos/quat, buttons, clutch, mapped delta, target pose, actual EE pose,
+gripper width and (in check mode) the current step id.
 
 Nothing talks to 172.16.0.2 or to adb unless the matching flag is passed:
 ``--robot-run`` connects to the arm, ``--fake-controller`` avoids OculusReader entirely.
@@ -58,12 +78,22 @@ from typing import Callable, Dict, List, Optional, Tuple
 import numpy as np
 
 from robot import (DEFAULT_COLLISION_FORCE_N, DEFAULT_COLLISION_TORQUE_NM, DEFAULT_K_ROT, DEFAULT_K_TRANS, DEFAULT_TAU_FRAC,
-                   POSE_SERVO_MAX_EFFECTIVE_DYN, ROBOT_IP,
+                   HOME_Q, POSE_SERVO_MAX_EFFECTIVE_DYN, ROBOT_IP,
                    SERVO_MODES, FakeRobot, FrankaArm, ee_delta_to_pose, matrix_to_quat, rotvec_to_matrix)
 
 RIGHT = "r"
+#: Operator beside the robot, parallel to it, facing the arm's reach direction (+x): hand forward = +x,
+#: hand left = +y, hand up = +z. (The same map an operator standing behind the robot facing +x needs;
+#: facing the robot would need the 180 deg rotated "x:z,y:x,z:y", which inverts forward to -x.)
+STANCE = "beside the robot, facing the arm's +x"
 DEFAULT_AXIS_MAP = "x:-z,y:-x,z:y"
-DEFAULT_CALIB_FILE = os.path.expanduser("~/franka-stack/teleop_calib.json")
+DEFAULT_CALIB_FILE = os.path.expanduser("~/franka-stack/teleop_calib.json")   # retired: only checked to warn
+DEFAULT_DOF = 4
+ENGAGE_MAX_M = 0.05          # engage guard: first-tick translation error [m]
+ENGAGE_MAX_DEG = 30.0        # engage guard: first-tick orientation error [deg]
+TRACK_MAX_M = 0.10           # tracking guard: measured EE vs last commanded target [m]
+TRACK_MAX_DEG = 45.0         # tracking guard [deg]
+HOME_TOL_DEG = 5.0           # --require-home: per-joint tolerance around HOME_Q
 PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_LOG_DIR = os.path.join(PROJECT_DIR, "logs")
 AXIS_NAMES = "xyz"
@@ -213,7 +243,7 @@ class FakeController:
     """
 
     def __init__(self, radius: float = 0.08, period: float = 8.0, trigger_period: float = 2.5,
-                 rezero_at: Optional[float] = 3.0, duration: Optional[float] = None) -> None:
+                 rezero_at: Optional[float] = None, duration: Optional[float] = None) -> None:
         self.t0 = time.time()
         self.radius, self.period, self.trigger_period = radius, period, trigger_period
         self.rezero_at, self.duration = rezero_at, duration
@@ -376,8 +406,12 @@ class TeleopConfig:
     alpha: float = 0.3                 # smoothing weight on the newest raw target (1 = none)
     max_step_m: float = 0.02           # per servo tick
     max_step_deg: float = 5.0          # per servo tick
-    axis_map: str = DEFAULT_AXIS_MAP   # headset -> base
-    yaw_rad: float = 0.0               # initial re-zero yaw (from calib file)
+    axis_map: str = DEFAULT_AXIS_MAP   # headset -> base: fixed, stance-based (no per-session yaw)
+    dof: int = DEFAULT_DOF             # 4: translation + gripper, orientation locked; 6: + relative orientation
+    engage_max_m: float = ENGAGE_MAX_M
+    engage_max_deg: float = ENGAGE_MAX_DEG
+    track_max_m: float = TRACK_MAX_M
+    track_max_deg: float = TRACK_MAX_DEG
     input_hz: float = 60.0
     servo_hz: float = 30.0
     gripper_force: float = 20.0
@@ -396,7 +430,10 @@ class TeleopState:
     ref_ee: Optional[np.ndarray] = None
     raw_target: Optional[np.ndarray] = None       # unsmoothed (4x4)
     target: Optional[np.ndarray] = None           # smoothed + clamped, last commanded (4x4)
-    R_yaw: np.ndarray = field(default_factory=lambda: np.eye(3))
+    engage_pending: bool = False                  # first servo tick after a latch: run the engage guard
+    align_mode: bool = False                      # alignment check running: the grip never engages
+    guard_trips: int = 0                          # engage/tracking guard refusals
+    last_guard: str = ""                          # text of the last guard refusal (for tests/log)
     gripper_closed: bool = False
     gripper_last_cmd_t: float = 0.0
     gripper_cmd_count: int = 0
@@ -415,18 +452,18 @@ class TeleopState:
 
 class Teleop:
     def __init__(self, robot, controller, cfg: TeleopConfig, verbose: bool = True,
-                 logger: Optional[TeleopLogger] = None,
-                 on_rezero: Optional[Callable[[float], None]] = None) -> None:
+                 logger: Optional[TeleopLogger] = None) -> None:
         self.robot, self.ctrl, self.cfg = robot, controller, cfg
         self.logger = logger
-        self.on_rezero = on_rezero       # called with the new yaw (rad) after every joystick click
+        if cfg.dof not in (4, 6):
+            raise ValueError(f"dof must be 4 or 6, got {cfg.dof!r}")
         self._had_errors = False         # for the once-per-transition ROBOT ERROR print
         self.servo_error_count = 0
         self.step_id = ""              # set by CheckMode; written to the log
         self.t_start = time.time()
         self.R_fixed = axis_map_to_matrix(cfg.axis_map)
         self.s = TeleopState()
-        self.s.R_yaw = yaw_about_y(cfg.yaw_rad)
+        self._rj_warned = False
         self._lock = threading.Lock()
         self._running = False
         self._threads: List[threading.Thread] = []
@@ -436,23 +473,8 @@ class Teleop:
     # ---- frame handling -----------------------------------------------------------------
     @property
     def R_hb(self) -> np.ndarray:
-        return self.R_fixed @ self.s.R_yaw
-
-    def _rezero_forward(self, ctrl_rot: np.ndarray) -> None:
-        """Make the controller's current pointing direction (-z of the controller) 'forward'."""
-        fwd = ctrl_rot @ np.array([0.0, 0.0, -1.0])
-        fwd[1] = 0.0  # project to horizontal plane (headset y is up)
-        if np.linalg.norm(fwd) < 1e-3:
-            return  # pointing straight up/down: ignore
-        fwd /= np.linalg.norm(fwd)
-        psi = math.atan2(fwd[0], -fwd[2])
-        self.s.R_yaw = yaw_about_y(psi)  # R_yaw @ fwd == (0, 0, -1)
-        self.s.rezero_count += 1
-        if self.on_rezero is not None:
-            try:
-                self.on_rezero(psi)
-            except Exception as exc:  # a failed save must not kill teleop
-                print(f"[teleop] on_rezero callback failed: {exc}")
+        """Headset -> base rotation. Fixed by the stance axis map; no per-session yaw term exists."""
+        return self.R_fixed
 
     def _latch(self, ctrl_pos: np.ndarray, ctrl_rot: np.ndarray) -> None:
         self.s.ref_ctrl_pos = ctrl_pos.copy()
@@ -466,13 +488,18 @@ class Teleop:
         self.s.target = actual.copy()
         self.s.raw_target = actual.copy()
         self.s.latch_count += 1
+        self.s.engage_pending = True   # the next servo tick runs the engage guard before commanding
 
     def _compute_raw_target(self, ctrl_pos: np.ndarray, ctrl_rot: np.ndarray) -> np.ndarray:
+        """Relative-on-engage target: latched EE pose + mapped controller change since the latch."""
         R_hb = self.R_hb
         dpos_b = R_hb @ (ctrl_pos - self.s.ref_ctrl_pos) * self.cfg.pos_scale
-        R_rel_h = ctrl_rot @ self.s.ref_ctrl_rot.T            # controller rotation since latch (headset frame)
-        R_rel_b = R_hb @ R_rel_h @ R_hb.T                      # same rotation expressed in base frame
-        drot_b = matrix_to_rotvec(R_rel_b) * self.cfg.rot_scale
+        if self.cfg.dof == 4:
+            drot_b = np.zeros(3)                               # orientation locked to the latched EE orientation
+        else:
+            R_rel_h = ctrl_rot @ self.s.ref_ctrl_rot.T        # controller rotation since latch (headset frame)
+            R_rel_b = R_hb @ R_rel_h @ R_hb.T                  # same rotation expressed in base frame
+            drot_b = matrix_to_rotvec(R_rel_b) * self.cfg.rot_scale
         return ee_delta_to_pose(self.s.ref_ee, dpos_b, drot_b)
 
     # ---- input thread (~60 Hz) ------------------------------------------------------------
@@ -497,14 +524,16 @@ class Teleop:
 
         if buttons.get("RJ"):
             if not self._rj_was_down:
-                self._rezero_forward(ctrl_rot)
-                if s.clutch:
-                    self._latch(ctrl_pos, ctrl_rot)  # avoid a jump after the frame change
+                s.rezero_count += 1              # logged only; the frame is the fixed stance map
+                if not self._rj_warned:
+                    print(f"[teleop] joystick click ignored: the headset->base frame is the fixed stance map "
+                          f"({self.cfg.axis_map}, operator {STANCE}); there is no per-session re-zero")
+                    self._rj_warned = True
             self._rj_was_down = True
         else:
             self._rj_was_down = False
 
-        rg = bool(buttons.get("RG", False))
+        rg = bool(buttons.get("RG", False)) and not s.align_mode   # alignment check: the grip never engages
         if s.grip_blocked:
             if not rg:
                 s.grip_blocked = False          # released: the next press may latch again
@@ -560,12 +589,56 @@ class Teleop:
                 next_t = time.perf_counter()
 
     # ---- servo loop (30 Hz) ---------------------------------------------------------------
-    def _servo_step(self) -> Optional[np.ndarray]:
+    def _refuse(self, kind: str, msg: str, stop_robot: bool) -> None:
+        """Drop the clutch, block the grip until released, optionally stop the controller; print loudly."""
+        s = self.s
+        s.clutch, s.grip_blocked, s.raw_target = False, True, None
+        s.guard_trips += 1
+        s.last_guard = f"{kind}: {msg}"
+        print(f"[teleop] {kind.upper()} GUARD: {msg} -> clutch refused, nothing commanded; "
+              "release and re-press the grip to try again")
+        if stop_robot:
+            try:
+                self.robot.stop()
+            except Exception as exc:  # the refusal itself must never raise
+                print(f"[teleop] robot.stop() after guard trip failed: {exc}")
+
+    @staticmethod
+    def _pose_error(T_a: np.ndarray, T_b: np.ndarray) -> Tuple[float, float]:
+        """(translation [m], rotation [rad]) between two poses."""
+        dp = float(np.linalg.norm(T_a[:3, 3] - T_b[:3, 3]))
+        da = float(np.linalg.norm(matrix_to_rotvec(T_a[:3, :3] @ T_b[:3, :3].T)))
+        return dp, da
+
+    def _servo_step(self, st: Optional[Dict] = None) -> Optional[np.ndarray]:
         s, cfg = self.s, self.cfg
         with self._lock:
             if not s.clutch or s.raw_target is None or s.target is None:
                 return None
             raw, prev = s.raw_target.copy(), s.target.copy()
+            engaging = s.engage_pending
+        actual = np.asarray((st or self.robot.get_state())["ee_pose"], dtype=float)
+        if engaging:
+            # engage guard: the very first command after a latch must start where the arm is
+            dp, da = self._pose_error(raw, actual)
+            if dp > cfg.engage_max_m or da > math.radians(cfg.engage_max_deg):
+                with self._lock:
+                    self._refuse("engage", f"first-tick error {dp * 1000:.0f} mm / {math.degrees(da):.0f} deg exceeds "
+                                           f"{cfg.engage_max_m * 1000:.0f} mm / {cfg.engage_max_deg:.0f} deg",
+                                 stop_robot=False)
+                return None
+            with self._lock:
+                s.engage_pending = False
+        else:
+            # tracking guard: the arm must stay near what we last commanded (catches a runaway controller)
+            dp, da = self._pose_error(prev, actual)
+            if dp > cfg.track_max_m or da > math.radians(cfg.track_max_deg):
+                with self._lock:
+                    self._refuse("tracking", f"measured EE is {dp * 1000:.0f} mm / {math.degrees(da):.0f} deg from the last "
+                                             f"commanded target (limits {cfg.track_max_m * 1000:.0f} mm / "
+                                             f"{cfg.track_max_deg:.0f} deg); controller stopped",
+                                 stop_robot=True)
+                return None
         # exponential smoothing toward the raw target
         a = cfg.alpha
         pos = (1 - a) * prev[:3, 3] + a * raw[:3, 3]
@@ -689,7 +762,7 @@ class Teleop:
         return (f"t={t_loop:5.1f}s clutch={'ON ' if s.clutch else 'off'}{'(blocked)' if s.grip_blocked else ''} "
                 f"target={tgt} actual={act} "
                 f"rot_err_deg={trv} gripper={'CLOSE' if s.gripper_closed else 'open '} w={gw:.3f} "
-                f"in={hz_in:.0f}Hz servo={hz_servo:.0f}Hz rezero={s.rezero_count}")
+                f"in={hz_in:.0f}Hz servo={hz_servo:.0f}Hz dof={self.cfg.dof} guard_trips={s.guard_trips}")
 
     # ---- lifecycle ------------------------------------------------------------------------
     def start(self) -> None:
@@ -950,17 +1023,6 @@ class CheckMode:
         self._record("trigger", True, f"close + open commands sent, open after {time.time() - t_close:.1f} s, "
                                       f"gripper width={self.tp.robot.gripper_width:.3f} m")
 
-    def step_rezero(self, n: int) -> None:
-        self._prompt(n, "rezero", "Click the joystick (press it down).")
-        self._phase("rezero")
-        c0 = self.s.rezero_count
-        r = self._wait(lambda: True if self.s.rezero_count > c0 else None, lambda: "waiting for RJ")
-        if r is None:
-            self._record("rezero", None, "joystick click not detected")
-        else:
-            self._record("rezero", True, f"rezero count {c0} -> {self.s.rezero_count}, "
-                                         f"yaw now {math.degrees(yaw_from_matrix(self.s.R_yaw)):+.1f} deg")
-
     def step_exit(self, n: int) -> None:
         self._prompt(n, "exit", "Press A or B to finish.")
         self._phase("exit")
@@ -976,22 +1038,22 @@ class CheckMode:
     def run(self) -> Tuple[bool, Optional[str]]:
         tp = self.tp
         print("=" * 78)
-        print("TELEOP CHECK  axis_map=%s  yaw=%+.1f deg  pos_scale=%.2f  (robot: %s)" % (
-            tp.cfg.axis_map, math.degrees(yaw_from_matrix(self.s.R_yaw)), tp.cfg.pos_scale, type(tp.robot).__name__))
+        print("TELEOP CHECK  axis_map=%s (operator %s)  dof=%d  pos_scale=%.2f  (robot: %s)" % (
+            tp.cfg.axis_map, STANCE, tp.cfg.dof, tp.cfg.pos_scale, type(tp.robot).__name__))
         print("Each step times out after %.0f s. Hold the side grip for steps 1-4; each axis step counts down\n"
               "2 s, re-latches from wherever your hand is, then measures (no need to return to a start point)." % self.timeout)
         print("=" * 78)
         tp.start()
         try:
             self.step_grip(1, "grip", "grip", "Hold the side grip (RG).")
-            self.step_axis(2, "forward", "forward", "Keep holding. After the countdown, move your hand FORWARD ~10 cm.", 0)
-            self.step_axis(3, "left", "left", "Keep holding. After the countdown, move LEFT ~10 cm (from wherever you are).", 1)
-            self.step_axis(4, "up", "up", "Keep holding. After the countdown, LIFT ~10 cm (from wherever you are).", 2)
+            self.step_axis(2, "forward", "forward", "Keep holding. After the countdown, move your hand FORWARD ~10 cm "
+                                                    "(the direction the arm reaches, robot +x).", 0)
+            self.step_axis(3, "left", "left", "Keep holding. After the countdown, move LEFT ~10 cm (your left = robot +y).", 1)
+            self.step_axis(4, "up", "up", "Keep holding. After the countdown, LIFT ~10 cm (robot +z).", 2)
             self.step_release(5)
             self.step_grip(6, "regrip", "regrip", "Grip again (RG) - the target must re-latch to the current EE pose.")
             self.step_trigger(7)
-            self.step_rezero(8)
-            self.step_exit(9)
+            self.step_exit(8)
         except KeyboardInterrupt:
             print("[check] Ctrl-C")
         finally:
@@ -1020,8 +1082,10 @@ class CheckMode:
         if axis_fail:
             suggestion = suggest_axis_map(self.tp.cfg.axis_map, obs)
             if suggestion:
-                print(f"Axis check failed. Suggested axis map: {suggestion}")
-                print(f'  re-run with:  --check --axis-map "{suggestion}"')
+                print(f"Axis check failed. The map that fits what you did: {suggestion}")
+                print(f"  If only the horizontal axes are rotated (up passed), the headset tracking frame is yawed: "
+                      f"recenter the headset while facing the arm's +x and re-run. If up failed or the result is "
+                      f"mirrored, the stance map is wrong: re-run with --axis-map \"{suggestion}\".")
             else:
                 print("Axis check failed but the observations are inconsistent (same base axis for two "
                       "directions, or a step without data). Repeat the check with clearer, single-axis moves.")
@@ -1037,6 +1101,130 @@ class CheckMode:
 
 
 # --------------------------------------------------------------------------------------
+# Start-of-session checks: home pose, alignment from the operator's actual stance
+# --------------------------------------------------------------------------------------
+def check_home(robot, tol_rad: float) -> Tuple[bool, np.ndarray]:
+    """True if every joint is within ``tol_rad`` of HOME_Q; prints current vs expected either way."""
+    q = np.asarray(robot.get_state()["q"], dtype=float).reshape(7)
+    dq = q - HOME_Q
+    ok = bool(np.all(np.abs(dq) <= tol_rad))
+    print("[teleop] start pose check (tolerance %.1f deg per joint): %s" % (math.degrees(tol_rad), "OK" if ok else "FAILED"))
+    print("         joint      current     expected(HOME_Q)   delta [deg]")
+    for i in range(7):
+        flag = "" if abs(dq[i]) <= tol_rad else "   <-- out of tolerance"
+        print(f"         q{i + 1}      {q[i]:+8.4f}     {HOME_Q[i]:+8.4f}      {math.degrees(dq[i]):+7.2f}{flag}")
+    return ok, q
+
+
+class AlignmentCheck:
+    """Prove the stance map from where the operator actually stands, before any command is possible.
+
+    The operator moves the hand forward / left / up ~10 cm with the grip NOT engaged (the grip is ignored
+    while this runs). Each displacement, mapped through the fixed axis map, must be dominated by robot
+    +x / +y / +z respectively. Nothing is sent to the robot. On failure the measured directions, the map
+    that would fit them and the likely cause are printed, and the caller refuses to start.
+    """
+
+    HAND_MIN_M = 0.06
+    COUNTDOWN_S = 2.0
+
+    def __init__(self, tp: Teleop, timeout: float = 30.0) -> None:
+        self.tp, self.timeout = tp, timeout
+        self.results: List[StepResult] = []
+
+    def _phase(self, name: str) -> None:
+        if hasattr(self.tp.ctrl, "set_phase"):
+            self.tp.ctrl.set_phase(name)
+
+    def _hand(self) -> Optional[np.ndarray]:
+        with self.tp._lock:
+            return None if self.tp.s.last_pose is None else self.tp.s.last_pose[:3, 3].copy()
+
+    def step(self, n: int, name: str, text: str, desired: int) -> None:
+        self.tp.step_id = f"align_{name}"
+        print(f"\n[align {n}/3] {text}")
+        for k in range(int(round(self.COUNTDOWN_S)), 0, -1):
+            print(f"   get ready... {k}")
+            time.sleep(1.0)
+        t0 = time.time()
+        while self._hand() is None and time.time() - t0 < self.timeout:
+            time.sleep(0.02)
+        hand0 = self._hand()
+        if hand0 is None:
+            self.results.append(StepResult(name, None, "no controller pose"))
+            print("   TIMEOUT: no controller pose received")
+            return
+        print("   GO - move now (grip NOT needed; nothing is commanded).")
+        self._phase(name)
+        extreme = np.zeros(3)
+        t0 = time.time()
+        obs = None
+        while time.time() - t0 < self.timeout and not self.tp.s.stop_requested:
+            h = self._hand()
+            if h is not None:
+                d_h = h - hand0
+                if np.linalg.norm(d_h) > np.linalg.norm(extreme):
+                    extreme = d_h
+                if np.linalg.norm(d_h) >= self.HAND_MIN_M:
+                    d_b = self.tp.R_fixed @ d_h
+                    i, sgn = dominant_axis(d_b)
+                    obs = (i, sgn)
+                    ok = i == desired and sgn > 0
+                    msg = (f"hand moved {np.linalg.norm(d_h) * 100:.1f} cm -> base {fmt_delta(d_b)}, "
+                           f"expected +{AXIS_NAMES[desired]}, moved most along {'+' if sgn > 0 else '-'}{AXIS_NAMES[i]}")
+                    self.results.append(StepResult(name, ok, msg, obs))
+                    print(f"   {'PASS' if ok else 'FAIL'}: {msg}")
+                    return
+            time.sleep(0.02)
+        d_b = self.tp.R_fixed @ extreme
+        i, sgn = dominant_axis(d_b) if np.linalg.norm(extreme) > 0 else (desired, 1.0)
+        self.results.append(StepResult(name, None, f"hand moved only {np.linalg.norm(extreme) * 100:.1f} cm "
+                                                   f"(need {self.HAND_MIN_M * 100:.0f})", (i, sgn)))
+        print(f"   TIMEOUT: {self.results[-1].measured}")
+
+    def run(self) -> bool:
+        tp = self.tp
+        with tp._lock:
+            tp.s.align_mode = True
+        print("=" * 78)
+        print(f"ALIGNMENT CHECK  axis_map={tp.cfg.axis_map}  (operator {STANCE})")
+        print("Stand where you will teleoperate. Do NOT hold the grip. Three hand moves of ~10 cm, nothing is commanded.")
+        print("=" * 78)
+        try:
+            self.step(1, "forward", "Move your hand FORWARD (the direction the arm reaches, robot +x).", 0)
+            self.step(2, "left", "Move your hand LEFT (your left = robot +y).", 1)
+            self.step(3, "up", "LIFT your hand (robot +z).", 2)
+        finally:
+            with tp._lock:
+                tp.s.align_mode = False
+            tp.step_id = ""
+        ok = len(self.results) == 3 and all(r.passed for r in self.results)
+        if ok:
+            print(f"[teleop] alignment OK: forward/left/up -> +x/+y/+z with axis_map={tp.cfg.axis_map}")
+            return True
+        obs = {k: r.axis_obs for k, r in zip(range(3), self.results) if r.axis_obs is not None}
+        fit = suggest_axis_map(tp.cfg.axis_map, obs) if len(obs) == 3 else None
+        up_ok = len(self.results) == 3 and self.results[2].passed is True
+        print("!" * 78)
+        print("[teleop] ALIGNMENT FAILED - refusing to start. Measured:")
+        for r in self.results:
+            print(f"    {r.name:8s} {'PASS' if r.passed else ('TIMEOUT' if r.passed is None else 'FAIL'):8s} {r.measured}")
+        if fit:
+            print(f"    map that fits what you did: {fit}")
+        if up_ok and fit:
+            print("    Up is right but the horizontal axes are rotated: the headset tracking frame is yawed relative to "
+                  "the robot. Recenter the headset (hold the Oculus button) while facing the arm's +x, then re-run. "
+                  "Do NOT bake this into the map.")
+        else:
+            print(f"    Up or handedness is wrong: the stance map does not match where you stand. "
+                  f"Re-run with --axis-map \"{fit}\" if the fit above matches your stance, or stand {STANCE}."
+                  if fit else "    Repeat with clearer single-axis moves of at least 6 cm.")
+        print("    Use --no-align to skip this check (not recommended).")
+        print("!" * 78)
+        return False
+
+
+# --------------------------------------------------------------------------------------
 # CLI
 # --------------------------------------------------------------------------------------
 def main(argv=None) -> int:
@@ -1045,9 +1233,12 @@ def main(argv=None) -> int:
     ap.add_argument("--robot-run", action="store_true", help="REQUIRED to connect to the real arm")
     ap.add_argument("--sim", action="store_true", help="MuJoCo SimRobot (sim/sim_robot.py): no network, no robot")
     ap.add_argument("--fake-controller", action="store_true", help="synthetic controller; never touches adb")
-    ap.add_argument("--check", action="store_true", help="guided calibration/verification (uses FakeRobot)")
+    ap.add_argument("--check", action="store_true", help="guided self-test (uses FakeRobot)")
     ap.add_argument("--quest-ip", default=None, help="headset IP for adb-over-wifi (default: USB)")
     ap.add_argument("--ip", default=ROBOT_IP)
+    ap.add_argument("--dof", type=int, choices=(4, 6), default=DEFAULT_DOF,
+                    help="4 (default): translation + gripper, orientation locked to the EE orientation at the latch; "
+                         "6: orientation teleoperated relative to the controller orientation at the latch")
     ap.add_argument("--robot-dyn", type=float, default=0.1,
                     help="global relative dynamics factor (JointMotions; pose-mode servo is capped at an effective "
                          f"{POSE_SERVO_MAX_EFFECTIVE_DYN}; impedance-mode servo does not use it)")
@@ -1064,7 +1255,7 @@ def main(argv=None) -> int:
     ap.add_argument("--posture-stiffness", type=float, default=5.0,
                     help="impedance mode: nullspace posture task stiffness toward the start posture (0 = off)")
     ap.add_argument("--tau-frac", type=float, default=DEFAULT_TAU_FRAC,
-                    help="impedance mode: bound the Cartesian wrench (franky force_constraints) so that no joint is "
+                    help="impedance mode: bound the spring wrench (through the error clips) so that no joint is "
                          "commanded more than this fraction of its FR3 torque limit (87/87/87/87/12/12/12 Nm) in any "
                          f"configuration (default {DEFAULT_TAU_FRAC:g}; 0 disables)")
     ap.add_argument("--tau-monitor", action="store_true",
@@ -1081,13 +1272,25 @@ def main(argv=None) -> int:
     ap.add_argument("--alpha", type=float, default=0.3, help="smoothing weight on new target (1 = none)")
     ap.add_argument("--max-step-m", type=float, default=0.02)
     ap.add_argument("--max-step-deg", type=float, default=5.0)
+    ap.add_argument("--engage-max-m", type=float, default=ENGAGE_MAX_M,
+                    help="engage guard: refuse the clutch if the first-tick translation error exceeds this [m]")
+    ap.add_argument("--engage-max-deg", type=float, default=ENGAGE_MAX_DEG,
+                    help="engage guard: refuse the clutch if the first-tick orientation error exceeds this [deg]")
+    ap.add_argument("--track-max-m", type=float, default=TRACK_MAX_M,
+                    help="tracking guard: stop the controller if the EE is further than this from the last target [m]")
+    ap.add_argument("--track-max-deg", type=float, default=TRACK_MAX_DEG, help="tracking guard, orientation [deg]")
+    ap.add_argument("--require-home", action=argparse.BooleanOptionalAction, default=True,
+                    help="refuse to start unless every joint is within --home-tol-deg of HOME_Q (default on)")
+    ap.add_argument("--home-tol-deg", type=float, default=HOME_TOL_DEG)
+    ap.add_argument("--align", action=argparse.BooleanOptionalAction, default=None,
+                    help="run the forward/left/up alignment check before the clutch is allowed (default: on with a "
+                         "real controller, off with --fake-controller / --check)")
     ap.add_argument("--axis-map", default=None,
                     help=f'headset->base axes, e.g. "{DEFAULT_AXIS_MAP}" (base:signed headset axis). '
-                         "Overrides the calib file. Default: calib file, else operator behind robot")
-    ap.add_argument("--calib-file", default=DEFAULT_CALIB_FILE)
-    ap.add_argument("--no-calib", action="store_true", help="ignore (and do not write) the calib file")
-    ap.add_argument("--reset-yaw", action="store_true", help="write yaw=0 to the calib file (keeping its axis map) and exit")
-    ap.add_argument("--step-timeout", type=float, default=30.0, help="--check: seconds per step")
+                         f"Default: the stance map for an operator {STANCE}. The calib file is NOT read.")
+    ap.add_argument("--calib-file", default=DEFAULT_CALIB_FILE,
+                    help="retired teleop_calib.json: only inspected to warn if it still exists")
+    ap.add_argument("--step-timeout", type=float, default=30.0, help="--check / alignment: seconds per step")
     ap.add_argument("--log", default=None, metavar="PATH",
                     help="CSV log, one row per servo tick (default: logs/teleop_YYYYmmdd_HHMMSS.csv)")
     ap.add_argument("--input-hz", type=float, default=60.0)
@@ -1095,25 +1298,22 @@ def main(argv=None) -> int:
     ap.add_argument("--duration", type=float, default=None, help="stop after N seconds (fake controller presses B)")
     args = ap.parse_args(argv)
 
-    # -- calibration: CLI flag > calib file > default
-    calib = None if args.no_calib else load_calib(args.calib_file)
-    yaw_rad = 0.0
-    if args.axis_map is not None:
-        axis_map, src = args.axis_map, "CLI"
-    elif calib is not None:
-        axis_map, yaw_rad, src = calib["axis_map"], float(calib.get("yaw_rad", 0.0)), f"calib file {args.calib_file}"
-    else:
-        axis_map, src = DEFAULT_AXIS_MAP, "default"
-    axis_map = matrix_to_axis_map(axis_map_to_matrix(axis_map))  # validate + normalise legacy syntax
-    calib_yaw = float(calib.get("yaw_rad", 0.0)) if calib is not None else 0.0  # what the file holds now
-
-    if args.reset_yaw:
-        if args.no_calib:
-            print("--reset-yaw needs the calib file; drop --no-calib.")
-            return 2
-        save_calib(args.calib_file, axis_map, 0.0, note="yaw reset via --reset-yaw")
-        print(f"[teleop] yaw reset to 0 deg (was {math.degrees(calib_yaw):+.1f} deg); axis_map={axis_map} kept")
-        return 0
+    # -- frame: CLI flag > stance default. The calib file (axis map + yaw) is retired and never applied.
+    axis_map = matrix_to_axis_map(axis_map_to_matrix(args.axis_map or DEFAULT_AXIS_MAP))
+    src = "CLI" if args.axis_map else f"stance default (operator {STANCE})"
+    stale = load_calib(args.calib_file)
+    if stale is not None:
+        yaw = float(stale.get("yaw_rad", 0.0))
+        print("!" * 78)
+        print(f"[teleop] WARNING: retired calib file {args.calib_file} exists and is IGNORED: "
+              f"axis_map={stale.get('axis_map')} yaw={math.degrees(yaw):+.1f} deg (saved {stale.get('saved_at', '?')}).")
+        if abs(yaw) > 1e-6:
+            print("[teleop] WARNING: its yaw is non-zero. A saved yaw belongs to one headset tracking session and "
+                  "would rotate every translation command; it is no longer applied anywhere. Delete the file.")
+        if stale.get("axis_map") and matrix_to_axis_map(axis_map_to_matrix(stale["axis_map"])) != axis_map:
+            print(f"[teleop] WARNING: its axis map differs from the one in use ({axis_map}); pass --axis-map "
+                  "explicitly if you really want the stored one.")
+        print("!" * 78)
 
     # -- robot
     if args.check and (args.robot_run or args.sim):
@@ -1143,6 +1343,18 @@ def main(argv=None) -> int:
              if args.servo_mode == "impedance" else
              f" (effective dyn capped at {POSE_SERVO_MAX_EFFECTIVE_DYN}, target clamped to the measured pose)"))
 
+    # -- known start pose
+    if args.require_home:
+        ok, _ = check_home(robot, math.radians(args.home_tol_deg))
+        if not ok:
+            print("[teleop] REFUSING TO START: the arm is not at the home/ready pose. Home it first "
+                  "(robot.home() / examples) or pass --no-require-home if you really mean to start here.")
+            robot.close()
+            return 2
+    else:
+        check_home(robot, math.radians(args.home_tol_deg))
+        print("[teleop] --no-require-home: continuing regardless")
+
     # -- controller
     if args.fake_controller:
         ctrl = ScriptedCheckController() if args.check else FakeController(duration=args.duration)
@@ -1151,38 +1363,40 @@ def main(argv=None) -> int:
         ctrl = QuestController(ip_address=args.quest_ip)
 
     cfg = TeleopConfig(pos_scale=args.pos_scale, rot_scale=args.rot_scale, alpha=args.alpha,
-                       max_step_m=args.max_step_m, max_step_deg=args.max_step_deg, axis_map=axis_map,
-                       yaw_rad=yaw_rad, input_hz=args.input_hz, servo_hz=args.servo_hz,
+                       max_step_m=args.max_step_m, max_step_deg=args.max_step_deg, axis_map=axis_map, dof=args.dof,
+                       engage_max_m=args.engage_max_m, engage_max_deg=args.engage_max_deg,
+                       track_max_m=args.track_max_m, track_max_deg=args.track_max_deg,
+                       input_hz=args.input_hz, servo_hz=args.servo_hz,
                        trigger_on=args.trigger_on, trigger_off=args.trigger_off)
-    print(f"[teleop] axis_map={axis_map} (from {src}) yaw={math.degrees(yaw_rad):+.1f} deg; R_hb (headset->base) =\n"
-          f"{axis_map_to_matrix(axis_map)}")
+    print(f"[teleop] dof={args.dof} ({'translation + gripper; orientation LOCKED to the latched EE orientation' if args.dof == 4 else 'orientation relative to the controller orientation at the latch'})")
+    print(f"[teleop] axis_map={axis_map} (from {src}); R_hb (headset->base) =\n{axis_map_to_matrix(axis_map)}")
+    print(f"[teleop] guards: engage {args.engage_max_m * 1000:.0f} mm / {args.engage_max_deg:.0f} deg, "
+          f"tracking {args.track_max_m * 1000:.0f} mm / {args.track_max_deg:.0f} deg")
     logger = TeleopLogger(args.log or default_log_path())
     print(f"[teleop] logging servo ticks -> {logger.path}")
-    def on_rezero(psi: float) -> None:
-        deg = f"{math.degrees(psi):+.1f}"
-        if args.check:
-            print(f"[teleop] yaw re-zeroed to {deg} deg (not saved: --check keeps the calib file's yaw)")
-        elif args.no_calib:
-            print(f"[teleop] yaw re-zeroed to {deg} deg (not saved: --no-calib)")
-        else:
-            save_calib(args.calib_file, axis_map, psi, note="yaw from joystick re-zero during teleop", verbose=False)
-            print(f"[teleop] yaw re-zeroed to {deg} deg (saved)")
 
-    tp = Teleop(robot, ctrl, cfg, logger=logger, on_rezero=on_rezero)
+    tp = Teleop(robot, ctrl, cfg, logger=logger)
 
     if args.check:
         checker = CheckMode(tp, timeout=args.step_timeout)
         all_pass, suggestion = checker.run()
-        if checker.axis_steps_passed() and not args.no_calib:
-            # persist the axis map only; the step-8 test click must not change the stored yaw
-            save_calib(args.calib_file, axis_map, calib_yaw, note="teleop --check: axis steps passed (yaw unchanged)")
-        elif suggestion:
-            print(f'[teleop] calib file not updated; verify the suggestion with: --check --axis-map "{suggestion}"')
+        if suggestion:
+            print(f"[teleop] nothing is written to a calib file any more; verify with: --check --axis-map \"{suggestion}\"")
         robot.close()
         return 0 if all_pass else 1
 
-    print("[teleop] hold side grip to move, trigger = gripper, joystick click = re-zero forward, A/B = stop")
-    tp.run(duration=None if args.fake_controller else args.duration)  # yaw is saved per click (on_rezero)
+    align = args.align if args.align is not None else not args.fake_controller
+    if align:
+        tp.start()
+        if not AlignmentCheck(tp, timeout=args.step_timeout).run():
+            tp.shutdown()
+            robot.close()
+            return 3
+    else:
+        print("[teleop] alignment check skipped" + (" (synthetic controller)" if args.fake_controller else " (--no-align)"))
+
+    print("[teleop] hold side grip to move, trigger = gripper, A/B = stop (joystick click does nothing)")
+    tp.run(duration=None if args.fake_controller else args.duration)
     if args.tau_monitor and hasattr(robot, "tau_peak"):
         print(f"[teleop] tau_monitor: peak |tau_J| per joint {np.round(robot.tau_peak, 2).tolist()} Nm = "
               f"{np.round(robot.tau_peak_frac, 2).tolist()} of the FR3 limits; "

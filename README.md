@@ -17,7 +17,7 @@ stack on a laptop without franky.
 | `robot.py` | `FrankaArm` (franky.Robot + franky.Gripper wrapper) and `FakeRobot` with the same interface. Pose math helpers (`ee_delta_to_pose`, quaternion/matrix conversions). |
 | `cameras.py` | `Cameras`: ZED 2i left image via OpenCV (UVC side-by-side frame, left half cropped, no ZED SDK) plus a RealSense colour stream via `pyrealsense2` when present. |
 | `examples/wrist_wiggle.py` | Reads `q`, moves joint 7 by +0.035 rad with a slow `JointMotion`, prints `done`. |
-| `teleop.py` | Meta Quest right-controller teleop driving `FrankaArm`/`FakeRobot` through `servo()`. Clutch on the side grip, trigger = gripper, joystick click = re-zero forward, A/B = stop. |
+| `teleop.py` | Meta Quest right-controller teleop driving `FrankaArm`/`FakeRobot` through `servo()`. Clutch on the side grip (relative-on-engage), trigger = gripper, A/B = stop; `--dof 4` (default, orientation locked) or `6`; engage/tracking guards, `--require-home`, alignment check. Fixed stance map (operator beside the robot facing +x). |
 | `third_party/oculus_reader/` | jborbik's maintained fork of RAIL's `oculus_reader` (Quest 3 support, OpenXR app). Installed editable into `.venv`. APK fetched from Git LFS, not installed on any headset. |
 | `third_party/oculus_reader_rail_berkeley/` | The original RAIL repo DROID pins as a submodule (legacy VrApi APK, Quest 1/2). Reference only. |
 | `sim/sim_robot.py` | `SimRobot`: MuJoCo backend with the `FrankaArm` interface (joint position actuators, DLS IK on the EE site, gripper futures). `build_model()` composes the scene. |
@@ -26,9 +26,9 @@ stack on a laptop without franky.
 | `third_party/mujoco_menagerie/` | MuJoCo Menagerie (git submodule, Apache-2.0): `franka_fr3` arm + `franka_emika_panda/hand.xml` gripper. |
 | `tests/test_dry_run.py` | Offline checks of the math helpers and `FakeRobot` behaviour (the franky quaternion check is skipped where franky is absent). |
 | `tests/test_sim_robot.py` | `SimRobot`: scene loads, home/move_ee accuracy, grasp lifts the cup, state dict matches `FakeRobot`, servo convergence, realtime mode. |
-| `tests/test_teleop.py` | Offline checks of the teleop frame mapping, re-zero, clamps and gripper debounce. |
-| `tests/test_check_mode.py` | Axis-map syntax, axis-map suggestion logic, calib file round trip. |
-| `teleop_calib.json` | Written by teleop: last good axis map + yaw re-zero (created on first successful check or re-zero). |
+| `tests/test_teleop.py` | Offline checks of the teleop frame mapping, clamps and gripper debounce. |
+| `tests/test_teleop_dof.py` | 4/6-DOF convention, relative-on-engage, engage/tracking guards, `--require-home`, alignment check. |
+| `tests/test_check_mode.py` | Axis-map syntax, axis-map suggestion logic, retired calib file is ignored with a warning. |
 | `logs/teleop_*.csv` | One row per servo tick from every teleop run (normal and `--check`): controller pose/buttons, clutch, mapped delta, target, actual EE, gripper width, check step id. |
 
 ## FrankaArm API
@@ -65,57 +65,69 @@ arm.stop(); arm.recover()
 ```bash
 .venv/bin/python teleop.py --dry-run --fake-controller --duration 5   # no hardware at all
 .venv/bin/python teleop.py --dry-run                                   # real Quest via adb, FakeRobot
-.venv/bin/python teleop.py --robot-run                                 # real Quest, real arm
+.venv/bin/python teleop.py --robot-run                                 # real Quest, real arm (4-DOF)
+.venv/bin/python teleop.py --robot-run --dof 6                         # + relative orientation
 .venv/bin/python teleop.py --robot-run --quest-ip 192.168.x.y          # adb over wifi
 ```
+
+**Stance (fixed, 2026-10-28).** The operator stands *beside* the robot, parallel to it, facing the
+direction the arm reaches (robot +x). Hand forward = robot +x, hand left = robot +y, hand up = robot +z.
+The headset->base rotation is the fixed stance map `x:-z,y:-x,z:y` (base x = -headset z, base y =
+-headset x, base z = +headset y). Nothing per-session is layered on it: the joystick click is ignored and there is no
+calibration file (a leftover one from before 2026-10-28 only triggers a startup warning).
+Facing the robot would need the 180 deg rotated map `x:z,y:x,z:y` (hand forward = robot -x) via
+`--axis-map`.
+
+**Control convention.** Everything is relative-on-engage. On each grip press the controller pose and the
+measured EE pose are latched as a pair; the target is the latched EE pose plus the mapped controller
+*change* since the latch, so the first tick after a latch has zero delta by construction.
+
+* `--dof 4` (default): translation + gripper. Orientation is locked to the EE orientation at the latch
+  (intended: the gripper-down home orientation). Controller orientation is never read or applied.
+* `--dof 6`: orientation relative-on-engage: only the change of controller orientation since the latch
+  is applied (through the axis map, `--rot-scale`, per-tick clamp, smoothing). No absolute yaw or
+  orientation frame exists anywhere.
+
+**Guards (all default on).**
+
+* Engage guard: on the first servo tick after a latch the target is compared with the measured EE; more
+  than `--engage-max-m 0.05` / `--engage-max-deg 30` of error refuses the clutch, prints the errors and
+  commands nothing (release and re-press to try again).
+* Tracking guard: every tick, if the measured EE is more than `--track-max-m 0.10` / `--track-max-deg 45`
+  from the last commanded target, `robot.stop()` is called, the clutch dropped and the grip blocked.
+  This is the net against a controller that runs away on its own.
+* `--require-home` (default; `--no-require-home` to override): refuse to start unless all joints are
+  within `--home-tol-deg 5` of HOME_Q, printing current vs expected joints.
+* Alignment check (default with a real controller; `--no-align` skips): before the clutch can ever
+  engage, move the hand forward / left / up ~10 cm with the grip *not* held. Each displacement mapped
+  through the stance map must be dominated by robot +x / +y / +z, i.e. the directions as you experience
+  them from beside the robot. Nothing is commanded. A failure prints the measured directions, the map
+  that would fit them, and the fix: if up is right but the horizontal axes are rotated the Quest tracking
+  frame is yawed, so recenter the headset (hold the Oculus button) while facing +x and re-run; if up or
+  the handedness is wrong the stance map does not match where you stand (`--axis-map`). Exit code 3.
+
+**Session procedure.** Stand beside the robot facing +x. Recenter the headset facing +x. Home the arm.
+Start `teleop.py --robot-run` (4-DOF). Pass the home check and the alignment check. Grip, move a little,
+release. Only then work. `--check --fake-controller` is the longer offline self-test (grip,
+forward/left/up through the full clutch path, release, re-grip, trigger, A/B) on FakeRobot.
 
 Options: `--pos-scale 0.5 --rot-scale 1.0 --alpha 0.3 --max-step-m 0.02 --max-step-deg 5
 --axis-map "x:-z,y:-x,z:y" --servo-hz 30 --input-hz 60 --collision-nm 20 --collision-n 20
 --servo-mode impedance|pose --k-trans 400 --k-rot 30 --tau-frac 0.5 --error-clip-m 0.03 --error-clip-deg 10
---posture-stiffness 5 --trigger-on 0.3 --trigger-off 0.2`
+--posture-stiffness 5 --trigger-on 0.3 --trigger-off 0.2 --engage-max-m 0.05 --engage-max-deg 30
+--track-max-m 0.10 --track-max-deg 45 --home-tol-deg 5`
 (collision thresholds also on `wrist_wiggle.py`; Franka factory 20/20, franky's own default 20/30).
-After a servo error the clutch drops and the grip is ignored until released and re-pressed. The axis map reads "base x = -headset z,
-base y = -headset x, base z = +headset y" (headset: x right, y up, z backward); the default is an
-operator standing behind the robot facing +x. Joystick click re-zeros only the yaw, so gravity
-stays aligned.
-
-Calibration file: the last good axis map and yaw re-zero are stored in
-`~/franka-stack/teleop_calib.json` and loaded on every run. Precedence is `--axis-map` > calib
-file > built-in default. `--no-calib` ignores and never writes the file, `--calib-file PATH` relocates it.
-Yaw rules: a normal run saves the yaw on every joystick click and prints
-`[teleop] yaw re-zeroed to X deg (saved)`; `--check` saves only the axis map and leaves the file's
-yaw untouched (the step-8 test click is not persisted); `--reset-yaw` writes yaw=0 (keeping the
-stored axis map) and exits.
+After a servo error or a guard trip the clutch drops and the grip is ignored until released and re-pressed.
 
 Log: every run (normal and `--check`) writes `logs/teleop_YYYYmmdd_HHMMSS.csv` (override with
-`--log PATH`), one row per servo tick (30 Hz): `t`, `t_rel`, `step` (check-mode step id, e.g.
-`2_forward`), raw controller position + quaternion (xyzw, headset frame), buttons (`btn_A/B/RJ/RG/RTr`,
-analog `trig`, `grip_analog`, `js_x/y`), `clutch`, `gripper_cmd_closed`, mapped delta in the base
-frame (`d_x/y/z`, `drot_x/y/z` rotvec, raw target minus latched EE), smoothed target pose
-(`tgt_*`), actual EE pose (`ee_*`, FakeRobot or real), `gripper_width`, `rezero_count`,
-`latch_count`, `has_errors`, `errors` (libfranka error names). Empty cells mean "not available yet".
-The path is printed on exit. A franky exception in the servo loop is printed and releases the clutch;
-a robot error state prints `[teleop] ROBOT ERROR: ...` once when it appears. `FrankaArm.gripper_width`
-polls the hand at most every 0.5 s (the read blocks for tens of ms and holds the GIL).
-
-### Guided check (`--check`)
-
-```bash
-.venv/bin/python teleop.py --dry-run --check                        # live Quest controller, FakeRobot
-.venv/bin/python teleop.py --dry-run --check --fake-controller      # scripted fake operator, no hardware
-.venv/bin/python teleop.py --dry-run --check --axis-map "x:x,y:y,z:z"   # try a candidate map
-```
-
-Nine steps, 30 s timeout each (`--step-timeout`): hold grip; move forward, left, up ~10 cm;
-release and verify the target freezes for 2 s; grip again and verify the re-latch has no jump;
-trigger close/open; joystick click; A/B exit. Each axis step prints a 2 s "get ready" countdown,
-then re-latches the reference to the controller's current pose (grip still held) and says GO, so
-displacement is measured from wherever the hand is - no need to return to a start point. The
-target must move >= 3 cm on the expected +axis and that axis must dominate; the measured line
-also reports how far the hand travelled. The summary table lists PASS/FAIL/TIMEOUT with measured
-deltas. If an axis step fails, it prints the axis map that would make all three pass, e.g.
-`re-run with: --check --axis-map "x:-z,y:-x,z:y"`. When all three axis steps pass, the map is
-saved to the calib file (yaw unchanged). `--check` always uses FakeRobot.
+`--log PATH`), one row per servo tick (30 Hz): `t`, `t_rel`, `step` (check/alignment step id), raw
+controller position + quaternion (xyzw, headset frame), buttons (`btn_A/B/RJ/RG/RTr`, analog `trig`,
+`grip_analog`, `js_x/y`), `clutch`, `gripper_cmd_closed`, mapped delta in the base frame (`d_x/y/z`,
+`drot_x/y/z` rotvec, raw target minus latched EE), smoothed target pose (`tgt_*`), actual EE pose
+(`ee_*`), `gripper_width`, `rezero_count` (ignored joystick clicks), `latch_count`, `has_errors`,
+`errors` (libfranka error names). A franky exception in the servo loop is printed and releases the
+clutch; a robot error state prints `[teleop] ROBOT ERROR: ...` once when it appears.
+`FrankaArm.gripper_width` polls the hand at most every 0.5 s.
 
 Quest setup (your step, not automated here): developer mode on the headset, USB debugging
 accepted, `adb devices` shows it. The first `OculusReader()` call installs
@@ -271,13 +283,15 @@ Notes:
   After a reflex, call `recover()`.
 * Commanded-torque budget (`--tau-frac`, default 0.5; `--k-trans`/`--k-rot` default 400 N/m / 30 Nm/rad):
   franky's Cartesian impedance controller computes the joint torques inside its C++ control loop and
-  exposes no per-joint clamp; `register_callback` only hands Python a read-only copy of `Torques.tau_J`,
-  `TorqueSafetyParams` holds the torque *rate* limit (`max_delta_tau`) and the soft joint-limit repulsion,
-  and the reaction system has no joint-torque `Measure`. The one amplitude bound the API accepts is
-  `force_constraints`, a per-axis box on the Cartesian wrench. `FrankaArm._start_tracking` converts the
-  fraction into that box with worst-case FR3 lever arms (`FR3_LEVER_TRANS/ROT` in `robot.py`, sampled from
-  the MuJoCo model), so no configuration can demand more than the fraction from any joint. The 12 Nm wrist
-  joints bind: 0.5 gives about 5 N / 2.3 Nm per axis with the default gains, below the spring maxima
-  (K x clip = 12 N / 5.2 Nm), so the bound rather than the spring limits contact forces; raise `--tau-frac`
-  for firmer contact. Not covered: gravity/Coriolis compensation (libfranka adds it after the command) and
-  the nullspace posture torque (`--posture-stiffness`). `--tau-monitor` records the real peak |tau_J|.
+  exposes no per-joint clamp on the task torque; `register_callback` only hands Python a read-only copy
+  of `Torques.tau_J`, `TorqueSafetyParams` holds the torque *rate* limit (`max_delta_tau`) and the soft
+  joint-limit repulsion, and the reaction system has no joint-torque `Measure`. **`force_constraints` is
+  not a bound**: franky *replaces* the computed wrench on a constrained axis with that value, i.e. it
+  commands a constant force (`src/motion/cartesian_impedance_base.cpp`). Passing it as a "bound" made the
+  arm lunge on 2026-10-28 21:51 (commit 00acfa8); never use it for that. What is bounded exactly is the
+  spring wrench, by stiffness x error clip per axis, so `FrankaArm._start_tracking` converts the fraction
+  into per-axis force/moment bounds with worst-case FR3 lever arms (`FR3_LEVER_TRANS/ROT`, sampled from
+  the MuJoCo model) and shrinks the error clips to `F/K` and `M/K`; the nullspace posture task gets
+  `PostureTask.max_torque` from a 20 % share of the budget. The 12 Nm wrist joints bind: 0.5 gives about
+  4 N / 1.8 Nm per axis (clips ~10 mm / ~3.5 deg) with the default gains. Not covered: the damping term
+  (dissipative) and libfranka's gravity/Coriolis compensation. `--tau-monitor` records the real peak |tau_J|.

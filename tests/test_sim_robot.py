@@ -162,8 +162,12 @@ def test_realtime_mode_smoke():
 
 
 def test_sim_module_never_imports_franky():
+    # On a machine where franky is installed another test may already have imported it (robot.py imports
+    # it lazily on connect), so only assert on sys.modules when this test runs in a clean process.
+    franky_preloaded = "franky" in sys.modules
     import sim.sim_robot as sr
 
-    assert "franky" not in sys.modules
+    if not franky_preloaded:
+        assert "franky" not in sys.modules
     src = open(sr.__file__).read()
     assert "import franky" not in src and "socket" not in src
