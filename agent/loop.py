@@ -25,7 +25,8 @@ import base64  # noqa: E402
 
 import numpy as np  # noqa: E402
 
-from agent.runner import run_trials, save_results  # noqa: E402
+from agent.audit import write_run_artifacts  # noqa: E402
+from agent.runner import parse_jitter, run_trials, save_results  # noqa: E402
 from agent.skills_api import api_docs  # noqa: E402
 from sim.sim_robot import SimRobot, write_png  # noqa: E402
 from tasks import make_task  # noqa: E402
@@ -307,6 +308,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--mode", choices=["privileged", "implementor"], default="privileged",
                     help="implementor: no get_object_pose; perceive with get_rgbd/pixel_to_base (+cv2)")
     ap.add_argument("--depth-noise", action="store_true", help="apply the depth sensor noise model in the sim")
+    ap.add_argument("--camera-jitter", type=parse_jitter, default=None, metavar="DPOS_M,DDEG",
+                    help="perturb the true camera poses per trial; reported calibration stays nominal")
+    ap.add_argument("--trace-api", action="store_true", help="write every API call per trial + audit.md per iteration")
     ap.add_argument("--cost-cap", type=float, default=COST_CAP_PER_ITER_USD,
                     help="stop the loop if one iteration's model call costs more than this (USD)")
     args = ap.parse_args(argv)
@@ -322,7 +326,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     os.makedirs(run_dir, exist_ok=True)
     print(f"[loop] task={args.task} model={args.model} trials={args.trials} target={args.target} "
           f"honest_grasp={args.honest_grasp} mode={args.mode} depth_noise={args.depth_noise} -> {run_dir}")
-    run_kw = dict(honest_grasp=args.honest_grasp, mode=args.mode, depth_noise=args.depth_noise)
+    run_kw = dict(honest_grasp=args.honest_grasp, mode=args.mode, depth_noise=args.depth_noise,
+                  camera_jitter=args.camera_jitter, full_trace=args.trace_api)
     total_cost = 0.0
     image_text, attach = "", []
 
@@ -357,6 +362,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             f.write(skill)
         results = run_trials(task, skill, args.trials, args.seed, verbose=False, **run_kw)
         results["iteration"], results["model"], results["usage"] = k, args.model, reply["usage"]
+        if args.trace_api:
+            write_run_artifacts(it_dir, results, skill, task, args.mode)
         save_results(os.path.join(it_dir, "results.json"), results)
         image_text, attach = ("", []) if args.mode != "implementor" else save_failure_images(results, it_dir)
         modes = ", ".join(f"{m}={c}" for m, c in results["failure_modes"].items()) or "-"
@@ -381,7 +388,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             break
     summary = {"task": args.task, "model": args.model, "trials": args.trials, "target": args.target,
                "seed": args.seed, "honest_grasp": args.honest_grasp, "mode": args.mode,
-               "depth_noise": args.depth_noise, "total_cost_usd": round(total_cost, 4), "iterations": history, "best": best,
+               "depth_noise": args.depth_noise, "total_cost_usd": round(total_cost, 4),
+               "camera_jitter": None if args.camera_jitter is None else list(args.camera_jitter), "iterations": history, "best": best,
                "reached_target": bool(best and best["success_rate"] >= args.target)}
     with open(os.path.join(run_dir, "summary.json"), "w") as f:
         json.dump(summary, f, indent=1)

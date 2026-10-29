@@ -305,6 +305,9 @@ class SimRobot:
         self._pose_dyn_warned = False
         self._jacp = np.zeros((3, m.nv))
         self._jacr = np.zeros((3, m.nv))
+        # nominal camera poses (what get_rgbd reports); set_camera_jitter() moves the TRUE cameras away from them
+        self._cam_nominal = {m.camera(i).name: (m.cam_pos[i].copy(), m.cam_quat[i].copy()) for i in range(m.ncam)}
+        self.camera_jitter: Dict[str, Dict[str, float]] = {}
         self.reset()
 
     # ----- helpers --------------------------------------------------------------------
@@ -739,15 +742,56 @@ class SimRobot:
         f = (h / 2.0) / math.tan(fovy / 2.0)
         return np.array([[f, 0.0, w / 2.0], [0.0, f, h / 2.0], [0.0, 0.0, 1.0]])
 
-    def camera_extrinsics(self, camera: str) -> np.ndarray:
-        """4x4 T_cam_base (OpenCV convention: camera +z forward, +y down) mapping camera -> base frame."""
+    def camera_extrinsics(self, camera: str, nominal: bool = True) -> np.ndarray:
+        """4x4 T_cam_base (OpenCV convention: camera +z forward, +y down) mapping camera -> base frame.
+
+        ``nominal=True`` (what get_rgbd reports) uses the camera's nominal pose relative to its parent body, as
+        a calibrated real system believes it; after set_camera_jitter() the true pose differs."""
         with self._lock:
-            cid = self.model.camera(camera).id
-            R_mj = self.data.cam_xmat[cid].reshape(3, 3)      # MuJoCo camera: +x right, +y up, -z forward
+            m, d = self.model, self.data
+            cid = m.camera(camera).id
+            if nominal:
+                pos0, quat0 = self._cam_nominal[m.camera(cid).name]
+                bid = m.cam_bodyid[cid]
+                Rb, pb = d.xmat[bid].reshape(3, 3), d.xpos[bid]
+                Rc = np.zeros(9)
+                mujoco.mju_quat2Mat(Rc, quat0)
+                R_mj = Rb @ Rc.reshape(3, 3)
+                p = pb + Rb @ pos0
+            else:
+                R_mj = d.cam_xmat[cid].reshape(3, 3)          # MuJoCo camera: +x right, +y up, -z forward
+                p = d.cam_xpos[cid].copy()
             T = np.eye(4)
             T[:3, :3] = R_mj @ np.diag([1.0, -1.0, -1.0])
-            T[:3, 3] = self.data.cam_xpos[cid]
+            T[:3, 3] = p
             return T
+
+    def set_camera_jitter(self, dpos_m: float, ddeg: float, rng: np.random.Generator,
+                          cameras: Sequence[str] = ("shoulder", "wrist")) -> Dict[str, Dict[str, float]]:
+        """Move the TRUE camera poses by a random offset (direction uniform on the sphere, magnitude uniform in
+        [0, dpos_m]) and a random rotation (uniform axis, angle uniform in [0, ddeg]) from their nominal
+        poses. get_rgbd keeps reporting the nominal T_cam_base, so the skill's calibration is wrong by that
+        much. dpos_m = ddeg = 0 restores the nominal poses."""
+        m = self.model
+        out = {}
+        with self._lock:
+            for cam in cameras:
+                cid = m.camera(cam).id
+                pos0, quat0 = self._cam_nominal[cam]
+                v = rng.normal(size=3)
+                v = v / max(np.linalg.norm(v), 1e-9) * rng.uniform(0.0, dpos_m)
+                axis = rng.normal(size=3)
+                axis /= max(np.linalg.norm(axis), 1e-9)
+                ang = math.radians(rng.uniform(0.0, ddeg))
+                dq = np.array([math.cos(ang / 2), *(math.sin(ang / 2) * axis)])
+                q = np.zeros(4)
+                mujoco.mju_mulQuat(q, dq, quat0)
+                m.cam_pos[cid] = pos0 + v
+                m.cam_quat[cid] = q
+                out[cam] = {"dpos_m": float(np.linalg.norm(v)), "ddeg": float(math.degrees(ang))}
+            mujoco.mj_forward(m, self.data)
+        self.camera_jitter = out
+        return out
 
     def get_rgbd(self, camera: str = "shoulder", noise: bool = False) -> Dict[str, Any]:
         """RGB-D frame: rgb HxWx3 uint8, depth HxW float32 metres (NaN = invalid), K 3x3, T_cam_base 4x4.

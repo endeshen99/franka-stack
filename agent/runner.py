@@ -9,7 +9,7 @@ import signal
 import sys
 import threading
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
@@ -35,13 +35,20 @@ def _alarm(signum, frame):
 
 
 def run_trial(task: Task, skill_src: str, seed: int, wall_timeout: float = WALL_TIMEOUT_S,
-              honest_grasp: bool = False, mode: str = "privileged", depth_noise: bool = False) -> Dict[str, Any]:
-    """One trial: reset with ``seed``, run the skill, stop, settle 1 s, judge."""
+              honest_grasp: bool = False, mode: str = "privileged", depth_noise: bool = False,
+              camera_jitter: Optional[Tuple[float, float]] = None, full_trace: bool = False) -> Dict[str, Any]:
+    """One trial: reset with ``seed``, run the skill, stop, settle 1 s, judge.
+
+    camera_jitter=(dpos_m, ddeg): perturb the true camera poses at reset (SimRobot.set_camera_jitter);
+    full_trace: keep every API call in the result (else the last TRACE_KEEP)."""
     robot = task.robot
     rng = np.random.default_rng(seed)
     task.reset(rng)
+    jitter = None
     if hasattr(robot, "get_rgbd"):
         robot.noise_rng = np.random.default_rng(10_000 + seed)     # reproducible sensor noise per trial
+        if camera_jitter is not None and hasattr(robot, "set_camera_jitter"):
+            jitter = robot.set_camera_jitter(camera_jitter[0], camera_jitter[1], np.random.default_rng(20_000 + seed))
     trace: List[Dict[str, Any]] = []
     api = SkillAPI(robot, task, trace, honest_grasp=honest_grasp, mode=mode, depth_noise=depth_noise)
     reason: Optional[str] = None
@@ -97,12 +104,22 @@ def run_trial(task: Task, skill_src: str, seed: int, wall_timeout: float = WALL_
         "sim_time": round(task.elapsed(), 2),
         "wall_time": round(time.time() - t_wall, 2),
         "final": task.snapshot(),
-        "trace": trace[-TRACE_KEEP:],
+        "trace": list(trace) if full_trace else trace[-TRACE_KEEP:],
         "n_calls": len(trace),
     }
+    if jitter is not None:
+        out["camera_jitter"] = jitter
     if not ok and api.captures:
         out["captures"] = api.captures       # implementor feedback images (kept for failed trials only)
     return out
+
+
+def parse_jitter(spec: str) -> Tuple[float, float]:
+    """'0.01,1' -> (0.01 m, 1 deg)."""
+    parts = [float(x) for x in spec.split(",")]
+    if len(parts) != 2 or parts[0] < 0 or parts[1] < 0:
+        raise ValueError("--camera-jitter expects DPOS_M,DDEG with non-negative values")
+    return parts[0], parts[1]
 
 
 def failure_mode(reason: str) -> str:
@@ -118,10 +135,12 @@ def failure_mode(reason: str) -> str:
 
 
 def run_trials(task: Task, skill_src: str, n: int, seed0: int = 0, verbose: bool = True,
-               honest_grasp: bool = False, mode: str = "privileged", depth_noise: bool = False) -> Dict[str, Any]:
+               honest_grasp: bool = False, mode: str = "privileged", depth_noise: bool = False,
+               camera_jitter: Optional[Tuple[float, float]] = None, full_trace: bool = False) -> Dict[str, Any]:
     trials = []
     for i in range(n):
-        r = run_trial(task, skill_src, seed0 + i, honest_grasp=honest_grasp, mode=mode, depth_noise=depth_noise)
+        r = run_trial(task, skill_src, seed0 + i, honest_grasp=honest_grasp, mode=mode, depth_noise=depth_noise,
+                      camera_jitter=camera_jitter, full_trace=full_trace)
         trials.append(r)
         if verbose:
             print(f"  trial {i + 1:2d}/{n} seed={r['seed']:<4d} {'OK  ' if r['success'] else 'FAIL'} "
@@ -133,6 +152,7 @@ def run_trials(task: Task, skill_src: str, n: int, seed0: int = 0, verbose: bool
         "honest_grasp": honest_grasp,
         "mode": mode,
         "depth_noise": depth_noise,
+        "camera_jitter": None if camera_jitter is None else {"dpos_m": camera_jitter[0], "ddeg": camera_jitter[1]},
         "n": n,
         "successes": successes,
         "success_rate": successes / n if n else 0.0,
@@ -184,6 +204,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--mode", choices=["privileged", "implementor"], default="privileged",
                     help="implementor: no get_object_pose; the skill perceives with get_rgbd/pixel_to_base (+cv2)")
     ap.add_argument("--depth-noise", action="store_true", help="--sim: apply the depth sensor noise model")
+    ap.add_argument("--camera-jitter", type=parse_jitter, default=None, metavar="DPOS_M,DDEG",
+                    help="--sim: perturb the true camera poses per trial by up to these bounds; reported calibration stays nominal")
+    ap.add_argument("--trace-api", action="store_true",
+                    help="--sim: write every API call of every trial to logs/run_<ts>_<task>/trace_seedNN.json + audit.md")
     args = ap.parse_args(argv)
 
     if args.real:
@@ -197,9 +221,17 @@ def main(argv: Optional[List[str]] = None) -> int:
     robot = SimRobot(verbose=False).connect(relative_dynamics_factor=1.0)
     task = make_task(args.task, robot)
     res = run_trials(task, src, args.trials, args.seed, verbose=True, honest_grasp=args.honest_grasp,
-                     mode=args.mode, depth_noise=args.depth_noise)
+                     mode=args.mode, depth_noise=args.depth_noise, camera_jitter=args.camera_jitter,
+                     full_trace=args.trace_api)
     print(f"{res['successes']}/{res['n']} succeeded ({100 * res['success_rate']:.0f}%)  "
           f"failure modes: {res['failure_modes'] or '-'}")
+    if args.trace_api:
+        import datetime as _dt
+        from agent.audit import write_run_artifacts
+        run_dir = os.path.join(args.log_dir, f"run_{_dt.datetime.now():%Y%m%d_%H%M%S}_{args.task}")
+        write_run_artifacts(run_dir, res, src, task, args.mode)
+        save_results(os.path.join(run_dir, "results.json"), res)
+        print(f"traces + audit -> {run_dir}")
     robot.close()
     return 0 if res["successes"] == res["n"] else 1
 
