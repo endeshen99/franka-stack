@@ -26,7 +26,7 @@ import base64  # noqa: E402
 import numpy as np  # noqa: E402
 
 from agent.audit import write_run_artifacts  # noqa: E402
-from agent.runner import parse_jitter, run_trials, save_results  # noqa: E402
+from agent.runner import add_safety_args, parse_jitter, run_trials, safety_from_args, save_results  # noqa: E402
 from agent.skills_api import api_docs  # noqa: E402
 from sim.sim_robot import SimRobot, write_png  # noqa: E402
 from tasks import make_task  # noqa: E402
@@ -311,6 +311,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--camera-jitter", type=parse_jitter, default=None, metavar="DPOS_M,DDEG",
                     help="perturb the true camera poses per trial; reported calibration stays nominal")
     ap.add_argument("--trace-api", action="store_true", help="write every API call per trial + audit.md per iteration")
+    add_safety_args(ap)
     ap.add_argument("--cost-cap", type=float, default=COST_CAP_PER_ITER_USD,
                     help="stop the loop if one iteration's model call costs more than this (USD)")
     args = ap.parse_args(argv)
@@ -327,7 +328,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     print(f"[loop] task={args.task} model={args.model} trials={args.trials} target={args.target} "
           f"honest_grasp={args.honest_grasp} mode={args.mode} depth_noise={args.depth_noise} -> {run_dir}")
     run_kw = dict(honest_grasp=args.honest_grasp, mode=args.mode, depth_noise=args.depth_noise,
-                  camera_jitter=args.camera_jitter, full_trace=args.trace_api)
+                  camera_jitter=args.camera_jitter, full_trace=args.trace_api, safety=safety_from_args(args))
     total_cost = 0.0
     image_text, attach = "", []
 

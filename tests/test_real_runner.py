@@ -25,7 +25,8 @@ def write_skill(tmp_path, body: str) -> str:
 def base_args(tmp_path, skill: str, *extra: str):
     return ["--skill", skill, "--real", "--fake", "--auto-score", "s", "--trials", "2",
             "--log-dir", str(tmp_path / "logs"),
-            "--object-pose", "cup", "0.47,-0.10,0.045", "--object-pose", "scale", "0.45,0.15,0.02", *extra]
+            "--object-pose", "cup", "0.47,-0.10,0.045", "--object-pose", "scale", "0.45,0.15,0.02",
+            "--max-move-m", "1.0", *extra]
 
 
 def test_real_without_robot_run_refuses(tmp_path, capsys, monkeypatch):
@@ -129,7 +130,7 @@ def test_robot_errors_end_the_trial(tmp_path, capsys):
     ns = argparse.Namespace(skill=skill, task="cup_on_scale", trials=1, real=True, sim=False, seed=0, robot_run=False,
                             fake=True, ip="172.16.0.2", global_dyn=0.1, collision_nm=20.0, collision_n=20.0,
                             object_pose=[["cup", "0.47,-0.10,0.045"], ["scale", "0.45,0.15,0.02"]], auto_score="s",
-                            log_dir=str(tmp_path / "logs"))
+                            log_dir=str(tmp_path / "logs"), max_move_m=1.0, reach_tol_m=0.01, reach_tol_deg=5.0)
     rc = real.run_real(ns, robot=fake)
     out = capsys.readouterr().out
     assert rc == 1 and "FAIL fake_error" in out
@@ -149,6 +150,6 @@ def test_sonnet_v1_skill_runs_on_fakerobot_and_rereads_typed_pose(tmp_path, caps
 def test_sim_cli_still_works(tmp_path, capsys):
     pytest.importorskip("mujoco")
     ref = os.path.join(os.path.dirname(SKILL_V1), "..", "reference_skill.py")
-    rc = runner.main(["--skill", ref, "--sim", "--trials", "2"])
+    rc = runner.main(["--skill", ref, "--sim", "--trials", "2"])   # reference skill respects the cap
     out = capsys.readouterr().out
     assert rc == 0 and "2/2 succeeded" in out

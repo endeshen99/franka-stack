@@ -39,7 +39,7 @@ def lift_cup(api: S.SkillAPI):
 
 
 def test_default_mode_reports_live_pose_after_lift(task):
-    api = S.SkillAPI(task.robot, task)
+    api = S.SkillAPI(task.robot, task, max_move_m=1.0)
     cup0, ok = lift_cup(api)
     assert ok and api.is_grasped()
     cup1, _ = api.get_object_pose("cup")
@@ -47,7 +47,7 @@ def test_default_mode_reports_live_pose_after_lift(task):
 
 
 def test_honest_mode_freezes_pose_until_release(task):
-    api = S.SkillAPI(task.robot, task, honest_grasp=True)
+    api = S.SkillAPI(task.robot, task, honest_grasp=True, max_move_m=1.0)
     cup0, ok = lift_cup(api)
     assert ok
     cup1, q1 = api.get_object_pose("cup")
@@ -65,7 +65,7 @@ def test_honest_mode_freezes_pose_until_release(task):
 
 
 def test_gripper_functions_on_sim(task):
-    api = S.SkillAPI(task.robot, task)
+    api = S.SkillAPI(task.robot, task, max_move_m=1.0)
     assert not api.is_grasped()
     assert abs(api.get_gripper_width() - 0.08) < 2e-3
     cup, _ = api.get_object_pose("cup")
@@ -119,7 +119,7 @@ def run():
         raise RuntimeError('saw the cup move with the hand')
     release()
 """
-    r = run_trial(task, src, seed=0, honest_grasp=True)
+    r = run_trial(task, src, seed=0, honest_grasp=True, safety={"max_move_m": 1.0})
     assert not r["reason"].startswith("exception"), r["reason"]
-    r = run_trial(task, src, seed=0, honest_grasp=False)
+    r = run_trial(task, src, seed=0, honest_grasp=False, safety={"max_move_m": 1.0})
     assert r["reason"] == "exception: RuntimeError: saw the cup move with the hand"

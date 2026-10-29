@@ -6,6 +6,8 @@ Rules:
 - The only allowed imports are `math` and `numpy` (`np` is already available). No other modules, no file or network access, no dunder attributes.
 - Hard-code nothing you can read from `get_object_pose`; object positions change every reset.
 - Prefer simple straight-line motions: approach from above, descend, grasp, lift, move, lower, release, retreat.
+- Every move is capped at 0.30 m from the current position (longer moves raise); split long paths into steps. A move that ends more than 1 cm / 5 deg from its target (blocked by an object) ends the trial.
+- To set an object down, stop a few cm above where you believe the surface is and call `move_down_until_contact(max_dist_m)`, then `release()`; it stops on contact force, so a wrong surface height does not become a drop or a crash.
 - Think about geometry: where the finger pads are relative to the end-effector position, how far the palm is above it, the object's height, and where the object's center will be when it rests on the target.
 - Verify grasps with `is_grasped()` / `get_gripper_width()` and react (retry or abort) instead of assuming success.
 - Keep the skill short. Add brief comments explaining the key heights and offsets.

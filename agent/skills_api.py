@@ -35,6 +35,10 @@ SAFE_BUILTINS = {n: getattr(builtins, n) for n in (
 )}
 GRASP_WAIT_S = 3.0
 OPEN_WIDTH = 0.08
+MAX_MOVE_M = 0.30          # per-move cap: targets farther than this from the current EE are rejected
+REACH_TOL_M = 0.01         # after a blocking move the EE must be within this of the target ...
+REACH_TOL_DEG = 5.0        # ... and this in orientation, else the trial ends with move_not_reached_<dist>
+CONTACT_STEP_M = 0.005     # move_down_until_contact increment
 
 
 class SkillTimeout(Exception):
@@ -49,6 +53,14 @@ class RobotError(Exception):
     """Raised inside a skill when the robot reports errors (get_state()['errors']); real mode only."""
 
 
+class MoveNotReached(Exception):
+    """A blocking move ended farther than the reach tolerance from its target (blocked, or the arm stopped)."""
+
+
+class OperatorStop(Exception):
+    """The operator pressed a key during a real trial: robot.stop() was called, the trial ends."""
+
+
 # --------------------------------------------------------------------------------------
 # API
 # --------------------------------------------------------------------------------------
@@ -57,9 +69,13 @@ class SkillAPI:
 
     def __init__(self, robot, task, trace: Optional[List[Dict[str, Any]]] = None,
                  workspace: Optional[Callable[[np.ndarray], None]] = None, check_errors: bool = False,
-                 honest_grasp: bool = False, mode: str = "privileged", depth_noise: bool = False) -> None:
+                 honest_grasp: bool = False, mode: str = "privileged", depth_noise: bool = False,
+                 max_move_m: float = MAX_MOVE_M, reach_tol_m: float = REACH_TOL_M,
+                 reach_tol_deg: float = REACH_TOL_DEG) -> None:
         if mode not in MODES:
             raise ValueError(f"mode must be one of {MODES}, got {mode!r}")
+        self.max_move_m, self.reach_tol_m, self.reach_tol_deg = float(max_move_m), float(reach_tol_m), float(reach_tol_deg)
+        self.stop_requested = False        # set by the real-mode keypress watcher
         self.mode, self.depth_noise = mode, depth_noise
         self.frame_sink: Optional[Callable[[str, Dict[str, Any], float], None]] = None   # replay --save-frames
         self._frames: Dict[str, Dict[str, Any]] = {}       # implementor: last frame per camera
@@ -85,6 +101,8 @@ class SkillAPI:
             observe(self.robot)
 
     def _check_time(self) -> None:
+        if self.stop_requested:
+            raise OperatorStop("operator_stop")
         if self.task.elapsed() > self.task.time_limit_s:
             raise SkillTimeout(f"exceeded {self.task.time_limit_s:.0f} s of sim time")
         if self.check_errors:
@@ -95,6 +113,21 @@ class SkillAPI:
     def _check_workspace(self, pos: np.ndarray) -> None:
         if self.workspace is not None:
             self.workspace(pos)
+
+    def _check_move_cap(self, target_pos: np.ndarray) -> None:
+        cur = self.robot.get_state()["ee_pos"]
+        dist = float(np.linalg.norm(np.asarray(target_pos, dtype=float) - cur))
+        if dist > self.max_move_m:
+            raise ValueError(f"move of {dist:.3f} m exceeds the per-move cap of {self.max_move_m:.2f} m: break the "
+                             f"path into steps (e.g. lift first, then translate, then descend)")
+
+    def _check_reached(self, T_target: np.ndarray, what: str) -> None:
+        st = self.robot.get_state()
+        dp = float(np.linalg.norm(st["ee_pos"] - T_target[:3, 3]))
+        R_rel = T_target[:3, :3] @ st["ee_pose"][:3, :3].T
+        ang = math.degrees(math.acos(max(-1.0, min(1.0, (float(np.trace(R_rel)) - 1.0) / 2.0))))
+        if dp > self.reach_tol_m or ang > self.reach_tol_deg:
+            raise MoveNotReached(f"move_not_reached_{dp:.3f}m" + (f"_{ang:.1f}deg" if ang > self.reach_tol_deg else ""))
 
     def functions(self) -> Dict[str, Callable]:
         return {n: getattr(self, n) for n in API_NAMES_BY_MODE[self.mode]}
@@ -139,30 +172,74 @@ class SkillAPI:
         """move_ee(pos, quat=None, dyn=0.2): move the end-effector in a straight line to pos (length 3, base
         frame) with orientation quat_xyzw, blocking until it arrives. quat=None keeps the current
         orientation. dyn in (0, 1] scales speed (fraction of the robot's velocity limits). Raises if the
-        target is unreachable."""
+        target is unreachable or farther than 0.30 m from the current position (break long paths into
+        steps). If the arm ends more than 1 cm / 5 deg from the target (blocked by an object), the trial
+        ends with move_not_reached."""
         self._check_time()
         pos = np.asarray(pos, dtype=float).reshape(3)
         if quat is None:
             quat = self.robot.get_state()["ee_quat"]
         T = pos_quat_to_pose(pos, np.asarray(quat, dtype=float).reshape(4))
         self._check_workspace(pos)
+        self._check_move_cap(pos)
         if self._n_moves == 0:
             self._capture("first_move")
         self._n_moves += 1
         self.robot.move_ee(T, blocking=True, dynamics=float(dyn))
         self._record("move_ee", {"pos": pos, "quat": quat, "dyn": dyn}, self.robot.get_state()["ee_pos"])
         self._check_time()
+        self._check_reached(T, "move_ee")
 
     def move_ee_relative(self, dpos: Sequence[float], dyaw_deg: float = 0.0, dyn: float = 0.2) -> None:
         """move_ee_relative(dpos, dyaw_deg=0, dyn=0.2): move the end-effector by dpos (length 3, base frame,
-        e.g. [0, 0, 0.1] = 10 cm up) and rotate it by dyaw_deg about the base z axis, blocking."""
+        e.g. [0, 0, 0.1] = 10 cm up) and rotate it by dyaw_deg about the base z axis, blocking. Same
+        0.30 m per-move cap and 1 cm / 5 deg reach check as move_ee."""
         self._check_time()
         cur = self.robot.get_state()["ee_pose"]
         T = ee_delta_to_pose(cur, np.asarray(dpos, dtype=float).reshape(3), [0.0, 0.0, math.radians(float(dyaw_deg))])
         self._check_workspace(T[:3, 3])
+        self._check_move_cap(T[:3, 3])
         self.robot.move_ee(T, blocking=True, dynamics=float(dyn))
         self._record("move_ee_relative", {"dpos": dpos, "dyaw_deg": dyaw_deg}, self.robot.get_state()["ee_pos"])
         self._check_time()
+        self._check_reached(T, "move_ee_relative")
+
+    def move_down_until_contact(self, max_dist_m: float, force_n: float = 5.0, dyn: float = 0.05) -> Dict[str, Any]:
+        """move_down_until_contact(max_dist_m, force_n=5.0, dyn=0.05) -> {'contact': bool, 'travelled_m': float}:
+        descend straight down in <= 5 mm steps until the external vertical force on the hand (zeroed at the
+        start of the call, so a held object's weight does not count) exceeds force_n newtons, the descent is
+        blocked, or max_dist_m has been travelled. The recommended way to set an object down: stop a few cm
+        above where you think the surface is, call this, then release(). Returns contact=False if nothing
+        was touched within max_dist_m."""
+        self._check_time()
+        max_dist_m = max(0.0, float(max_dist_m))
+        force_n = float(force_n)
+        f0 = np.asarray(self.robot.ext_force(), dtype=float).reshape(3)
+        start = self.robot.get_state()["ee_pos"].copy()
+        travelled, contact = 0.0, False
+        max_steps = int(math.ceil(max_dist_m / CONTACT_STEP_M)) + 2
+        df = np.zeros(3)
+        for _ in range(max_steps):                      # bounded: no-progress steps count as blocked
+            if travelled >= max_dist_m - 1e-9:
+                break
+            step = min(CONTACT_STEP_M, max_dist_m - travelled)
+            cur = self.robot.get_state()["ee_pose"]
+            T = ee_delta_to_pose(cur, [0.0, 0.0, -step], [0.0, 0.0, 0.0])
+            self._check_workspace(T[:3, 3])
+            self.robot.move_ee(T, blocking=True, dynamics=float(dyn))
+            self._check_time()
+            now = self.robot.get_state()["ee_pos"]
+            travelled = float(start[2] - now[2])
+            df = np.asarray(self.robot.ext_force(), dtype=float).reshape(3) - f0
+            blocked = (T[:3, 3][2] - now[2]) < -0.0025          # the arm could not get down to its target
+            if abs(df[2]) > force_n or blocked:
+                contact = True
+                break
+        result = {"contact": contact, "travelled_m": round(travelled, 4)}
+        self._record("move_down_until_contact", {"max_dist_m": max_dist_m, "force_n": force_n, "dyn": dyn},
+                     dict(result, dforce_z=round(float(df[2]), 2)))
+        self._check_time()
+        return result
 
     def grasp(self, force: float = 20.0) -> bool:
         """grasp(force=20.0) -> bool: close the gripper until the fingers stall on an object (force in N) and
@@ -272,12 +349,12 @@ class SkillAPI:
         self._check_time()
 
 
-API_NAMES = ["get_object_pose", "get_ee_pose", "move_ee", "move_ee_relative", "grasp", "release",
-             "get_gripper_width", "is_grasped", "home", "sleep"]
+API_NAMES = ["get_object_pose", "get_ee_pose", "move_ee", "move_ee_relative", "move_down_until_contact", "grasp",
+             "release", "get_gripper_width", "is_grasped", "home", "sleep"]
 API_NAMES_BY_MODE = {
     "privileged": API_NAMES,
-    "implementor": ["get_rgbd", "pixel_to_base", "get_ee_pose", "move_ee", "move_ee_relative", "grasp", "release",
-                    "get_gripper_width", "is_grasped", "home", "sleep"],
+    "implementor": ["get_rgbd", "pixel_to_base", "get_ee_pose", "move_ee", "move_ee_relative", "move_down_until_contact",
+                    "grasp", "release", "get_gripper_width", "is_grasped", "home", "sleep"],
 }
 
 

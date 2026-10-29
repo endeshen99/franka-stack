@@ -360,6 +360,19 @@ class SimRobot:
             T[:3, 3] = self.data.site_xpos[self.ee_site]
             return T
 
+    def ext_force(self) -> np.ndarray:
+        """External contact force on the hand (hand + fingers) [N], world frame, from MuJoCo's cfrc_ext.
+
+        Includes forces transmitted through a held object (its weight, and the reaction when it is pressed
+        onto something), like the real arm's O_F_ext_hat_K."""
+        with self._lock:
+            m, d = self.model, self.data
+            mujoco.mj_rnePostConstraint(m, d)
+            f = np.zeros(3)
+            for name in ("hand/hand", "hand/left_finger", "hand/right_finger"):
+                f += d.cfrc_ext[m.body(name).id][3:6]
+            return f
+
     def body_pos(self, name: str) -> np.ndarray:
         with self._lock:
             return self.data.xpos[self.model.body(name).id].copy()

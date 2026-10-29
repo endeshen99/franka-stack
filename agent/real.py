@@ -22,7 +22,8 @@ if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
 from agent.runner import TRACE_KEEP, failure_mode  # noqa: E402
-from agent.skills_api import RobotError, SkillAPI, SkillSourceError, SkillTimeout, load_skill  # noqa: E402
+from agent.skills_api import (MoveNotReached, OperatorStop, RobotError, SkillAPI, SkillSourceError,  # noqa: E402
+                              SkillTimeout, load_skill)
 from robot import DEFAULT_COLLISION_FORCE_N, DEFAULT_COLLISION_TORQUE_NM, ROBOT_IP  # noqa: E402
 from tasks import TASKS  # noqa: E402
 from tasks.base import Task  # noqa: E402
@@ -269,10 +270,12 @@ def run_real(args, robot=None, prompter: Optional[Prompter] = None) -> int:
                 print(f"[real] robot errors after home(): {errors} -> recover in Desk / robot.recover(); stopping")
                 break
             cup_hint = ", ".join(f"the {k} at {np.round(v[0], 3).tolist()}" for k, v in poses.items())
-            if not prompter.enter(f"Place {cup_hint or 'the objects'} and press Enter to start trial {n}"):
+            if not prompter.enter(f"Place {cup_hint or 'the objects'} and press Enter to start trial {n} "
+                                  f"(during the trial: Enter = software stop, E-stop = hardware stop)"):
                 print("[real] quit before trial")
                 break
-            r = _run_one(robot, task, skill_src, n, run_dir, honest_grasp=getattr(args, "honest_grasp", False))
+            r = _run_one(robot, task, skill_src, n, run_dir, honest_grasp=getattr(args, "honest_grasp", False),
+                         safety={k: getattr(args, k) for k in ("max_move_m", "reach_tol_m", "reach_tol_deg") if hasattr(args, k)})
             if r["reason"] == "aborted":
                 aborted = True
             if r["success"] is None:          # the skill returned: ask the operator
@@ -312,11 +315,54 @@ def run_real(args, robot=None, prompter: Optional[Prompter] = None) -> int:
     return 0 if n_done and successes == n_done and not aborted else 1
 
 
+class KeyWatcher:
+    """Software stop: any line typed on stdin during a trial sets api.stop_requested and calls robot.stop().
+
+    Polls stdin with select() so it never consumes input outside a trial (the prompts between trials
+    use input()). Inactive when stdin is not a terminal."""
+
+    def __init__(self, robot, api: SkillAPI) -> None:
+        self.robot, self.api = robot, api
+        self._stop = threading.Event()
+        self.fired = False
+        self._thread = threading.Thread(target=self._loop, daemon=True, name="real-keywatch")
+
+    def start(self) -> "KeyWatcher":
+        if sys.stdin is not None and hasattr(sys.stdin, "isatty") and sys.stdin.isatty():
+            self._thread.start()
+        return self
+
+    def _loop(self) -> None:
+        import select
+        while not self._stop.is_set():
+            try:
+                r, _, _ = select.select([sys.stdin], [], [], 0.1)
+            except (ValueError, OSError):
+                return
+            if r:
+                sys.stdin.readline()
+                self.fired = True
+                self.api.stop_requested = True
+                print("\n[real] key pressed -> robot.stop()")
+                try:
+                    self.robot.stop()
+                except Exception as exc:  # noqa: BLE001
+                    print(f"[real] stop() failed: {exc}")
+                return
+
+    def close(self) -> None:
+        self._stop.set()
+        if self._thread.is_alive():
+            self._thread.join(timeout=0.5)
+
+
 def _run_one(robot, task: ManualTask, skill_src: str, n: int, run_dir: str,
-             honest_grasp: bool = False) -> Dict[str, Any]:
+             honest_grasp: bool = False, safety: Optional[Dict[str, float]] = None) -> Dict[str, Any]:
     trace: List[Dict[str, Any]] = []
-    api = SkillAPI(robot, task, trace, workspace=check_workspace, check_errors=True, honest_grasp=honest_grasp)
+    api = SkillAPI(robot, task, trace, workspace=check_workspace, check_errors=True, honest_grasp=honest_grasp,
+                   **(safety or {}))
     logger = StateLogger(os.path.join(run_dir, f"trial_{n:02d}_state.csv"), robot, n).start()
+    watcher = KeyWatcher(robot, api).start()
     task.reset()
     t0 = time.time()
     reason: Optional[str] = None
@@ -326,6 +372,10 @@ def _run_one(robot, task: ManualTask, skill_src: str, n: int, run_dir: str,
         run()
     except SkillTimeout:
         reason, success = "timeout", False
+    except OperatorStop:
+        reason, success = "operator_stop", False
+    except MoveNotReached as exc:
+        reason, success = str(exc), False
     except RobotError as exc:
         reason, success = str(exc), False
     except KeyboardInterrupt:
@@ -334,11 +384,14 @@ def _run_one(robot, task: ManualTask, skill_src: str, n: int, run_dir: str,
     except Exception as exc:  # noqa: BLE001
         reason, success = f"exception: {type(exc).__name__}: {str(exc)[:200]}", False
     finally:
+        watcher.close()
         try:
             robot.stop()
         except Exception as exc:  # noqa: BLE001
             print(f"[real] stop() failed: {exc}")
         logger.close()
+    if watcher.fired and success is None:
+        reason, success = "operator_stop", False
     duration = time.time() - t0
     try:
         errors = robot.get_state().get("errors", "")

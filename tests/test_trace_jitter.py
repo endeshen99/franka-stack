@@ -72,7 +72,7 @@ def test_trace_and_audit(sim, tmp_path):
     assert "[0.47, -0.1]" in md and "**0**" in md
     # a skill that moves to a literal position is caught
     lit = "def run():\n    get_rgbd('shoulder')\n    move_ee([0.47, -0.10, 0.25], (1, 0, 0, 0))\n"
-    res2 = run_trials(task, lit, 1, 0, verbose=False, mode="implementor", full_trace=True)
+    res2 = run_trials(task, lit, 1, 0, verbose=False, mode="implementor", full_trace=True, safety={"max_move_m": 1.0})
     fb = A.fallback_hits(res2["trials"], A.numeric_literals(lit))
     assert fb["n_hits"] == 1 and fb["trials_with_hits"] == [0]
 

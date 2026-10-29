@@ -19,7 +19,7 @@ import datetime as dt  # noqa: E402
 
 import numpy as np  # noqa: E402
 
-from agent.runner import pair_assets, run_trial  # noqa: E402
+from agent.runner import add_safety_args, pair_assets, run_trial, safety_from_args  # noqa: E402
 from sim.sim_robot import SimRobot, write_png  # noqa: E402
 from tasks import make_task  # noqa: E402
 
@@ -40,6 +40,7 @@ def main() -> int:
     ap.add_argument("--asset", action="append", default=None, metavar="XML", help="attach sim/assets/<name>/<name>.xml (repeatable)")
     ap.add_argument("--asset-pos", action="append", default=None, metavar="x,y,z|BODY+dx,dy,dz",
                     help="where to put the matching --asset at reset (e.g. cup+0,0.12,0)")
+    add_safety_args(ap)
     ap.add_argument("--save-frames", action="store_true",
                     help="write shoulder/wrist RGB + depth PNGs at every get_rgbd call to logs/replay_<ts>/")
     args = ap.parse_args()
@@ -60,7 +61,8 @@ def main() -> int:
         write_png(stem + "_depth.png", np.stack([g, g, g], -1))
 
     kw = dict(honest_grasp=args.honest_grasp, mode=mode, depth_noise=args.depth_noise, camera_jitter=jitter,
-              asset_positions=pair_assets(args.asset, args.asset_pos), frame_sink=frame_sink if args.save_frames else None)
+              asset_positions=pair_assets(args.asset, args.asset_pos), frame_sink=frame_sink if args.save_frames else None,
+              safety=safety_from_args(args))
 
     with open(args.skill) as f:
         src = f.read()

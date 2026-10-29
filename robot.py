@@ -354,6 +354,14 @@ class FrankaArm:
             "errors": self.error_string(),
         }
 
+    def ext_force(self) -> np.ndarray:
+        """Estimated external force on the end effector [N], base frame: franky ``O_F_ext_hat_K[:3]``.
+
+        Includes the weight of anything held (unless the load is configured in Desk); callers zero it
+        at the start of a contact search."""
+        s = self._require().state
+        return np.asarray(s.O_F_ext_hat_K, dtype=float).reshape(6)[:3]
+
     def error_string(self) -> str:
         """libfranka errors as text ('' if none).
 
@@ -739,6 +747,10 @@ class FakeRobot:
     def gripper_width(self) -> float:
         with self._gripper_lock:
             return self._gripper_width
+
+    def ext_force(self) -> np.ndarray:
+        """FakeRobot never touches anything: zero external force."""
+        return np.zeros(3)
 
     # motions
     def move_joints(self, q: Sequence[float], blocking: bool = True, dynamics: float = 1.0) -> None:

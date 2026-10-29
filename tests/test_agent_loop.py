@@ -96,13 +96,13 @@ def run():
     grasp()
     move_ee([scale[0], scale[1], 0.01 + 0.045 + 0.02 + 0.03])   # hold the cup 3 cm above the scale, do not release
 """
-    r = run_trial(task, still, seed=0)
+    r = run_trial(task, still, seed=0, safety={"max_move_m": 1.0})
     assert r["reason"] == "still_grasped", r["reason"]
     r = run_trial(task, "def run():\n    sleep(70)\n", seed=0)
     assert r["reason"] == "timeout" and r["sim_time"] >= 60
     r = run_trial(task, "def run():\n    raise ValueError('boom')\n", seed=0)
     assert r["reason"] == "exception: ValueError: boom"
-    r = run_trial(task, "def run():\n    move_ee([2.0, 0, 0.5])\n", seed=0)
+    r = run_trial(task, "def run():\n    move_ee([2.0, 0, 0.5])\n", seed=0, safety={"max_move_m": 1.0})
     assert r["reason"].startswith("exception: ValueError")
     assert failure_mode("cup_off_target_0.07m") == "cup_off_target"
     assert failure_mode("exception: ValueError: x") == "exception_ValueError"
@@ -152,7 +152,7 @@ def run():
     move_ee([cup[0], cup[1], 0.25]); move_ee([scale[0], scale[1], 0.25])
     move_ee([scale[0], scale[1], 0.02 + 0.045 + 0.02 + 0.10]); release()     # cup base 10 cm above the scale
 """
-    r = run_trial(task, high, seed=0)
+    r = run_trial(task, high, seed=0, safety={"max_move_m": 1.0})
     m = re.fullmatch(r"released_([-\d.]+)m_above_scale", r["reason"])
     assert m and 0.07 < float(m.group(1)) < 0.12, r["reason"]
     # a free fall that is not a release(): knock the held cup loose by opening early is covered above, so
@@ -167,5 +167,5 @@ def run():
     assert task.peak_fall_speed > 0.3
     # v2 (8 mm release) stays under the fall-speed limit
     r = run_trial(task, open(os.path.join(os.path.dirname(REF_SKILL), "skills", "cup_on_scale_sonnet_v2_honest.py")).read(),
-                  seed=0, honest_grasp=True)
+                  seed=0, honest_grasp=True, safety={"max_move_m": 1.0})
     assert r["success"], r["reason"]

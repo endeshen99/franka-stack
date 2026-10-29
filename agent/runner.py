@@ -18,7 +18,8 @@ REPO_ROOT = os.path.dirname(_HERE)
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
-from agent.skills_api import SkillAPI, SkillSourceError, SkillTimeout, load_skill  # noqa: E402
+from agent.skills_api import (MAX_MOVE_M, REACH_TOL_DEG, REACH_TOL_M, MoveNotReached, SkillAPI,  # noqa: E402
+                              SkillSourceError, SkillTimeout, load_skill)
 from robot import DEFAULT_COLLISION_FORCE_N, DEFAULT_COLLISION_TORQUE_NM, ROBOT_IP  # noqa: E402
 from tasks.base import Task  # noqa: E402
 
@@ -38,7 +39,7 @@ def run_trial(task: Task, skill_src: str, seed: int, wall_timeout: float = WALL_
               honest_grasp: bool = False, mode: str = "privileged", depth_noise: bool = False,
               camera_jitter: Optional[Tuple[float, float]] = None, full_trace: bool = False,
               asset_positions: Optional[Sequence[Tuple[str, str]]] = None,
-              frame_sink=None) -> Dict[str, Any]:
+              frame_sink=None, safety: Optional[Dict[str, float]] = None) -> Dict[str, Any]:
     """One trial: reset with ``seed``, run the skill, stop, settle 1 s, judge.
 
     camera_jitter=(dpos_m, ddeg): perturb the true camera poses at reset (SimRobot.set_camera_jitter);
@@ -60,7 +61,7 @@ def run_trial(task: Task, skill_src: str, seed: int, wall_timeout: float = WALL_
         if camera_jitter is not None and hasattr(robot, "set_camera_jitter"):
             jitter = robot.set_camera_jitter(camera_jitter[0], camera_jitter[1], np.random.default_rng(20_000 + seed))
     trace: List[Dict[str, Any]] = []
-    api = SkillAPI(robot, task, trace, honest_grasp=honest_grasp, mode=mode, depth_noise=depth_noise)
+    api = SkillAPI(robot, task, trace, honest_grasp=honest_grasp, mode=mode, depth_noise=depth_noise, **(safety or {}))
     api.frame_sink = frame_sink
     reason: Optional[str] = None
     t_wall = time.time()
@@ -85,6 +86,8 @@ def run_trial(task: Task, skill_src: str, seed: int, wall_timeout: float = WALL_
                 signal.setitimer(signal.ITIMER_REAL, 0)
     except SkillTimeout:
         reason = "timeout"
+    except MoveNotReached as exc:
+        reason = str(exc)
     except WallTimeout:
         reason = f"timeout (wall clock {wall_timeout:.0f} s)"
     except SkillSourceError as exc:
@@ -148,6 +151,18 @@ def pair_assets(assets: Optional[Sequence[str]], positions: Optional[Sequence[st
     return out
 
 
+def add_safety_args(ap) -> None:
+    ap.add_argument("--max-move-m", type=float, default=MAX_MOVE_M,
+                    help="reject move_ee targets farther than this from the current EE (agent must step)")
+    ap.add_argument("--reach-tol-m", type=float, default=REACH_TOL_M,
+                    help="after a blocking move the EE must be within this of the target, else move_not_reached")
+    ap.add_argument("--reach-tol-deg", type=float, default=REACH_TOL_DEG)
+
+
+def safety_from_args(args) -> Dict[str, float]:
+    return {"max_move_m": args.max_move_m, "reach_tol_m": args.reach_tol_m, "reach_tol_deg": args.reach_tol_deg}
+
+
 def parse_jitter(spec: str) -> Tuple[float, float]:
     """'0.01,1' -> (0.01 m, 1 deg)."""
     parts = [float(x) for x in spec.split(",")]
@@ -165,17 +180,21 @@ def failure_mode(reason: str) -> str:
         return f"exception_{m.group(1)}" if m else "exception"
     if reason.startswith("timeout"):
         return "timeout"
+    if reason.startswith("move_not_reached"):
+        return "move_not_reached"
     return re.sub(r"_[-+]?\d.*$", "", reason)
 
 
 def run_trials(task: Task, skill_src: str, n: int, seed0: int = 0, verbose: bool = True,
                honest_grasp: bool = False, mode: str = "privileged", depth_noise: bool = False,
                camera_jitter: Optional[Tuple[float, float]] = None, full_trace: bool = False,
-               asset_positions: Optional[Sequence[Tuple[str, str]]] = None) -> Dict[str, Any]:
+               asset_positions: Optional[Sequence[Tuple[str, str]]] = None,
+               safety: Optional[Dict[str, float]] = None) -> Dict[str, Any]:
     trials = []
     for i in range(n):
         r = run_trial(task, skill_src, seed0 + i, honest_grasp=honest_grasp, mode=mode, depth_noise=depth_noise,
-                      camera_jitter=camera_jitter, full_trace=full_trace, asset_positions=asset_positions)
+                      camera_jitter=camera_jitter, full_trace=full_trace, asset_positions=asset_positions,
+                      safety=safety)
         trials.append(r)
         if verbose:
             print(f"  trial {i + 1:2d}/{n} seed={r['seed']:<4d} {'OK  ' if r['success'] else 'FAIL'} "
@@ -189,6 +208,7 @@ def run_trials(task: Task, skill_src: str, n: int, seed0: int = 0, verbose: bool
         "depth_noise": depth_noise,
         "camera_jitter": None if camera_jitter is None else {"dpos_m": camera_jitter[0], "ddeg": camera_jitter[1]},
         "asset_positions": [list(a) for a in asset_positions] if asset_positions else None,
+        "safety": safety or {"max_move_m": MAX_MOVE_M, "reach_tol_m": REACH_TOL_M, "reach_tol_deg": REACH_TOL_DEG},
         "n": n,
         "successes": successes,
         "success_rate": successes / n if n else 0.0,
@@ -244,6 +264,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                     help="--sim: perturb the true camera poses per trial by up to these bounds; reported calibration stays nominal")
     ap.add_argument("--trace-api", action="store_true",
                     help="--sim: write every API call of every trial to logs/run_<ts>_<task>/trace_seedNN.json + audit.md")
+    add_safety_args(ap)
     ap.add_argument("--asset", action="append", default=None, metavar="XML",
                     help="--sim: attach sim/assets/<name>/<name>.xml (repeatable)")
     ap.add_argument("--asset-pos", action="append", default=None, metavar="x,y,z|BODY+dx,dy,dz",
@@ -263,7 +284,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     placements = pair_assets(args.asset, args.asset_pos)
     res = run_trials(task, src, args.trials, args.seed, verbose=True, honest_grasp=args.honest_grasp,
                      mode=args.mode, depth_noise=args.depth_noise, camera_jitter=args.camera_jitter,
-                     full_trace=args.trace_api, asset_positions=placements)
+                     full_trace=args.trace_api, asset_positions=placements, safety=safety_from_args(args))
     print(f"{res['successes']}/{res['n']} succeeded ({100 * res['success_rate']:.0f}%)  "
           f"failure modes: {res['failure_modes'] or '-'}")
     if args.trace_api:
