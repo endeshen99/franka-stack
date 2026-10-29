@@ -418,13 +418,22 @@ class SimRobot:
 
     # ----- stepping -------------------------------------------------------------------
     def step(self, dt: float) -> None:
-        """Advance the physics by ``dt`` seconds (rounded to whole 2 ms substeps)."""
+        """Advance the physics by ``dt`` seconds (rounded to whole 2 ms substeps).
+
+        ``step_callback`` is invoked after every ``control_dt`` of simulated time (and at the end), so
+        observers run at the control rate even when a caller asks for a long step (sleep, settle).
+        """
         n = max(1, int(round(dt / PHYSICS_DT)))
-        with self._lock:
-            for _ in range(n):
-                self._substep()
-        if self.step_callback is not None:
-            self.step_callback(self)
+        chunk = max(1, int(round(self.control_dt / PHYSICS_DT)))
+        done = 0
+        while done < n:
+            k = min(chunk, n - done)
+            with self._lock:
+                for _ in range(k):
+                    self._substep()
+            done += k
+            if self.step_callback is not None:
+                self.step_callback(self)
 
     def _apply_ctrl(self) -> None:
         self.data.ctrl[self.arm_act] = self._q_cmd

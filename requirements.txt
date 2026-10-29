@@ -7,3 +7,4 @@ pytest
 #   franky-control==2.0.0   opencv-python   pyrealsense2
 anthropic          # agent/loop.py (Claude)
 google-genai       # agent/loop.py (Gemini), optional
+opencv-python-headless   # implementor-mode sandbox (classical perception in generated skills)

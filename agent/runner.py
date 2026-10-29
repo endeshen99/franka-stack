@@ -45,6 +45,14 @@ def run_trial(task: Task, skill_src: str, seed: int, wall_timeout: float = WALL_
     reason: Optional[str] = None
     t_wall = time.time()
     use_alarm = threading.current_thread() is threading.main_thread() and hasattr(signal, "setitimer")
+    prev_cb = getattr(robot, "step_callback", None)
+    observe = getattr(task, "observe", None)
+    if observe is not None and hasattr(robot, "step_callback"):
+        def _cb(r, _prev=prev_cb):
+            observe(r)
+            if _prev is not None:
+                _prev(r)
+        robot.step_callback = _cb
     try:
         run = load_skill(skill_src, api)
         if use_alarm:
@@ -73,10 +81,11 @@ def run_trial(task: Task, skill_src: str, seed: int, wall_timeout: float = WALL_
         robot.step(1.0)
     else:
         time.sleep(1.0)
+    if hasattr(robot, "step_callback"):
+        robot.step_callback = prev_cb
     ok, pred_reason = task.success()
     if reason is None:
         reason = "" if ok else pred_reason
-        ok = ok
     else:
         ok = False
     return {

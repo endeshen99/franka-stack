@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import math
 import os
+import re
 import sys
 
 import mujoco
@@ -141,3 +142,30 @@ def test_reference_skill_passes(task):
     src = open(REF_SKILL).read()
     res = run_trials(task, src, n=20, seed0=0, verbose=False)
     assert res["successes"] >= 18, res["failure_modes"]
+
+
+def test_trajectory_criteria_release_height_and_drop(task):
+    high = """
+def run():
+    cup, _ = get_object_pose("cup"); scale, _ = get_object_pose("scale")
+    move_ee([cup[0], cup[1], cup[2] + 0.12], (1, 0, 0, 0)); move_ee([cup[0], cup[1], cup[2] + 0.02]); grasp()
+    move_ee([cup[0], cup[1], 0.25]); move_ee([scale[0], scale[1], 0.25])
+    move_ee([scale[0], scale[1], 0.02 + 0.045 + 0.02 + 0.10]); release()     # cup base 10 cm above the scale
+"""
+    r = run_trial(task, high, seed=0)
+    m = re.fullmatch(r"released_([-\d.]+)m_above_scale", r["reason"])
+    assert m and 0.07 < float(m.group(1)) < 0.12, r["reason"]
+    # a free fall that is not a release(): knock the held cup loose by opening early is covered above, so
+    # simulate a drop directly: lift the free cup and let it fall during the settle second
+    task.reset(np.random.default_rng(0))
+    set_cup(task, [SCALE_CENTER[0], SCALE_CENTER[1], 0.02 + 0.045 + 0.15])
+    task.robot.step_callback = task.observe
+    task.robot.step(0.6)
+    task.robot.step_callback = None
+    ok, reason = task.success()
+    assert not ok and reason.startswith("dropped_from_"), reason
+    assert task.peak_fall_speed > 0.3
+    # v2 (8 mm release) stays under the fall-speed limit
+    r = run_trial(task, open(os.path.join(os.path.dirname(REF_SKILL), "skills", "cup_on_scale_sonnet_v2_honest.py")).read(),
+                  seed=0, honest_grasp=True)
+    assert r["success"], r["reason"]

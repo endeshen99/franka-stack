@@ -71,6 +71,9 @@ class SkillAPI:
     def _record(self, name: str, args: Dict[str, Any], result: Any = None) -> None:
         self.trace.append({"t": round(self.task.elapsed(), 2), "call": name,
                            "args": {k: _short(v) for k, v in args.items()}, "result": _short(result)})
+        observe = getattr(self.task, "observe", None)
+        if observe is not None:
+            observe(self.robot)
 
     def _check_time(self) -> None:
         if self.task.elapsed() > self.task.time_limit_s:
@@ -156,6 +159,9 @@ class SkillAPI:
     def release(self) -> None:
         """release(): open the gripper fully and wait for it to finish."""
         self._check_time()
+        on_release = getattr(self.task, "on_release", None)
+        if on_release is not None:
+            on_release()
         self.robot.gripper_move(OPEN_WIDTH).wait(GRASP_WAIT_S)
         self._frozen = None
         self._last_grasp = False
