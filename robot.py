@@ -22,6 +22,10 @@ franky API used (verified against the installed 2.0.0 stubs):
   Robot.join_motion(timeout) / poll_motion() / stop() / recover_from_errors()
   JointMotion(target, reference_type, relative_dynamics_factor, return_when_finished)
   CartesianMotion(target: Affine, reference_type, relative_dynamics_factor, return_when_finished)
+  CartesianImpedanceTrackingMotion(translational_stiffness, rotational_stiffness, force_constraints[6],
+      translational_error_clip[3], rotational_error_clip[3], max_delta_tau, posture_task)
+      -> set_reference(CartesianReference); torques are computed inside franky (C++), the Python side
+      only gets a read-only copy via BaseTorqueMotion.register_callback(cb(state, dt, t_rel, t_abs, Torques))
   Gripper(ip).move_async(width, speed) / grasp_async(width, speed, force) -> BoolFuture
   Gripper.width
 """
@@ -74,6 +78,43 @@ POSE_SERVO_MAX_STEP_M = 0.02      # pose mode: target may not be further than th
 POSE_SERVO_MAX_STEP_RAD = math.radians(5.0)
 
 SERVO_MODES = ("impedance", "pose")
+
+# ---- impedance servo gains and the commanded-torque budget ------------------------------------
+DEFAULT_K_TRANS = 400.0   # N/m    (franky's own default is 500; this stack used 800 until 2026-10-28)
+DEFAULT_K_ROT = 30.0      # Nm/rad (franky's own default is 50; this stack used 50)
+DEFAULT_TAU_FRAC = 0.5    # the impedance wrench may demand at most this fraction of FR3_TAU_MAX from any joint
+
+#: FR3 joint torque limits [Nm] (Franka datasheet: 87 Nm on joints 1-4, 12 Nm on joints 5-7). The robot
+#: enforces them itself with a reflex stop (tau_j_range_violation); they are not a clamp.
+FR3_TAU_MAX = np.array([87.0, 87.0, 87.0, 87.0, 12.0, 12.0, 12.0])
+#: Worst-case row sums of |J^T| for the EE (O_T_EE) Jacobian over the whole FR3 joint range. With a per-axis
+#: box bound |F_k| <= F_axis [N], |M_k| <= M_axis [Nm] on the Cartesian wrench, joint i can be asked for
+#: at most  |tau_i| <= F_axis * FR3_LEVER_TRANS[i] + M_axis * FR3_LEVER_ROT[i]  in any configuration.
+#: Sampled from the MuJoCo Menagerie FR3 + hand model in sim/ (200k uniform configurations, 2026-10-28)
+#: and rounded up; tests/test_torque_bounds.py re-samples the model and checks these are never exceeded.
+FR3_LEVER_TRANS = np.array([1.35, 1.65, 1.23, 1.09, 0.40, 0.40, 0.01])   # [m]
+FR3_LEVER_ROT = np.array([1.00, 1.42, 1.74, 1.74, 1.74, 1.74, 1.74])     # [-]
+
+
+def wrench_bounds_for_torque_fraction(tau_frac: float, k_trans: float, k_rot: float,
+                                      trans_clip: float, rot_clip: float):
+    """Per-axis Cartesian force/moment bounds [N, Nm] for franky's ``force_constraints`` such that the
+    impedance wrench cannot demand more than ``tau_frac * FR3_TAU_MAX`` from any joint, in any configuration.
+
+    franky's Cartesian impedance controller has no per-joint torque clamp (see ``_start_tracking``); the
+    only amplitude bound its API accepts is this per-axis box on the task-space wrench. The force/moment
+    split follows the spring's own proportions, rho = (k_rot * rot_clip) / (k_trans * trans_clip), so the
+    bound shrinks both the same way. Returns ``(F_axis, M_axis, binding_joint_index)``.
+    """
+    if not 0.0 < tau_frac <= 1.0:
+        raise ValueError(f"tau_frac must be in (0, 1], got {tau_frac}")
+    spring_f, spring_m = float(k_trans) * float(trans_clip), float(k_rot) * float(rot_clip)
+    rho = spring_m / spring_f if spring_f > 0 else 1.0
+    budget = float(tau_frac) * FR3_TAU_MAX
+    per_joint = budget / (FR3_LEVER_TRANS + rho * FR3_LEVER_ROT)
+    j = int(np.argmin(per_joint))
+    f_axis = float(per_joint[j])
+    return f_axis, rho * f_axis, j
 
 
 def pose_discontinuity_budget() -> Dict[str, float]:
@@ -221,11 +262,16 @@ class FrankaArm:
         # "pose" = legacy preempt-a-CartesianMotion-per-tick with continuity clamps.
         self.servo_mode: str = "impedance"
         self.servo_params: Dict[str, Any] = dict(
-            translational_stiffness=800.0, rotational_stiffness=50.0,
+            translational_stiffness=DEFAULT_K_TRANS, rotational_stiffness=DEFAULT_K_ROT,
             translational_error_clip=0.03, rotational_error_clip=math.radians(10.0),
             max_delta_tau=1.0, posture_stiffness=5.0,
+            tau_frac=DEFAULT_TAU_FRAC,   # None / 0 disables the wrench bound (franky then only has the error clips)
+            tau_monitor=False,           # 1 kHz read-only callback recording peak |tau_J| per joint (debug aid)
         )
         self._tracking = None            # the live CartesianImpedanceTrackingMotion, if any
+        self._tau_bounds = None          # (F_axis, M_axis, binding_joint) of the running tracker, if bounded
+        self.tau_peak = np.zeros(7)      # filled by the tau_monitor callback: max |tau_J| per joint [Nm]
+        self.tau_over_budget_cycles = 0  # tau_monitor: control cycles where any |tau_J| exceeded tau_frac * FR3_TAU_MAX
         self._pose_dyn_warned = False
 
     # ----- lifecycle ------------------------------------------------------------------
@@ -374,7 +420,9 @@ class FrankaArm:
         mode="impedance" (default): franky ``CartesianImpedanceTrackingMotion``. Params:
             translational_stiffness [N/m], rotational_stiffness [Nm/rad], translational_error_clip [m],
             rotational_error_clip [rad], max_delta_tau [Nm/cycle], posture_stiffness (0 disables the
-            nullspace posture task).
+            nullspace posture task), tau_frac (bound the Cartesian wrench so that no joint is asked for
+            more than this fraction of FR3_TAU_MAX in any configuration; None/0 disables), tau_monitor
+            (register a 1 kHz read-only callback that records tau_peak / tau_over_budget_cycles).
         mode="pose": preempt a ``CartesianMotion`` per tick (legacy). No params.
         Must be called before the first servo() (or after stop()).
         """
@@ -449,7 +497,39 @@ class FrankaArm:
         if p.get("posture_stiffness", 0.0) > 0:
             q_now = np.asarray(robot.state.q, dtype=float).reshape(7)
             kwargs["posture_task"] = fk.PostureTask(q_now, stiffness=float(p["posture_stiffness"]))
+        # Commanded-torque budget. franky computes tau = J^T * wrench (+ nullspace tasks) inside its C++
+        # control loop; the API has no per-joint torque clamp (TorqueSafetyParams only holds the torque
+        # *rate* limit max_delta_tau and the soft joint-limit repulsion; Torques.tau_J in register_callback
+        # is read-only). The amplitude bound it does accept is force_constraints, a per-axis box on the
+        # Cartesian wrench, so the per-joint fraction is converted into that box with worst-case lever arms.
+        self._tau_bounds = None
+        frac = p.get("tau_frac") or None
+        if frac:
+            f_axis, m_axis, j = wrench_bounds_for_torque_fraction(
+                float(frac), kwargs["translational_stiffness"], kwargs["rotational_stiffness"],
+                float(p["translational_error_clip"]), float(p["rotational_error_clip"]))
+            kwargs["force_constraints"] = [f_axis, f_axis, f_axis, m_axis, m_axis, m_axis]
+            self._tau_bounds = (f_axis, m_axis, j)
+            spring_f = kwargs["translational_stiffness"] * float(p["translational_error_clip"])
+            spring_m = kwargs["rotational_stiffness"] * float(p["rotational_error_clip"])
+            active = "the torque bound" if (spring_f > f_axis or spring_m > m_axis) else "the spring (K x clip)"
+            print(f"[FrankaArm] impedance wrench bound for tau_frac={float(frac):g}: |F_axis| <= {f_axis:.1f} N, "
+                  f"|M_axis| <= {m_axis:.2f} Nm (binding joint {j + 1}, budget {float(frac) * FR3_TAU_MAX[j]:.1f} Nm); "
+                  f"spring maxima {spring_f:.1f} N / {spring_m:.2f} Nm -> {active} is the active limit")
         motion = fk.CartesianImpedanceTrackingMotion(**kwargs)
+        if p.get("tau_monitor"):
+            budget = (float(frac) if frac else 1.0) * FR3_TAU_MAX
+            self.tau_peak = np.zeros(7)
+            self.tau_over_budget_cycles = 0
+            print("[FrankaArm] tau_monitor on: a Python callback runs in franky's 1 kHz control thread (debug aid)")
+
+            def _monitor(state, dt, t_rel, t_abs, torques):  # read-only: Torques.tau_J has no setter
+                tau = np.abs(np.asarray(torques.tau_J, dtype=float))
+                np.maximum(self.tau_peak, tau, out=self.tau_peak)
+                if np.any(tau > budget):
+                    self.tau_over_budget_cycles += 1
+
+            motion.register_callback(_monitor)
         # seed with the current pose so the controller starts with zero spring force (as franky's
         # CartesianImpedanceTracker helper does)
         motion.set_reference(fk.CartesianReference(target=robot.current_pose.end_effector_pose))
@@ -474,6 +554,16 @@ class FrankaArm:
     def set_servo_dynamics(self, factor: float) -> None:
         """Per-motion dynamics factor for pose-mode servo() targets (multiplies the global one)."""
         self._servo_dynamics = float(factor)
+
+    @property
+    def tau_bounds(self):
+        """(F_axis [N], M_axis [Nm], binding joint index) applied to the running impedance tracker, or None."""
+        return self._tau_bounds
+
+    @property
+    def tau_peak_frac(self) -> np.ndarray:
+        """tau_monitor result: peak |tau_J| per joint as a fraction of FR3_TAU_MAX."""
+        return self.tau_peak / FR3_TAU_MAX
 
     # ----- gripper (async; franky runs the command on its own background thread) ------
     def gripper_move(self, width: float, speed: float = GRIPPER_SPEED):

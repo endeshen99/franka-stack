@@ -57,7 +57,8 @@ from typing import Callable, Dict, List, Optional, Tuple
 
 import numpy as np
 
-from robot import (DEFAULT_COLLISION_FORCE_N, DEFAULT_COLLISION_TORQUE_NM, POSE_SERVO_MAX_EFFECTIVE_DYN, ROBOT_IP,
+from robot import (DEFAULT_COLLISION_FORCE_N, DEFAULT_COLLISION_TORQUE_NM, DEFAULT_K_ROT, DEFAULT_K_TRANS, DEFAULT_TAU_FRAC,
+                   POSE_SERVO_MAX_EFFECTIVE_DYN, ROBOT_IP,
                    SERVO_MODES, FakeRobot, FrankaArm, ee_delta_to_pose, matrix_to_quat, rotvec_to_matrix)
 
 RIGHT = "r"
@@ -1054,12 +1055,21 @@ def main(argv=None) -> int:
     ap.add_argument("--servo-mode", choices=SERVO_MODES, default="impedance",
                     help="impedance: franky CartesianImpedanceTrackingMotion + set_reference per tick (default); "
                          "pose: preempt a CartesianMotion per tick (legacy, clamped)")
-    ap.add_argument("--stiffness-t", type=float, default=800.0, help="impedance mode: translational stiffness [N/m]")
-    ap.add_argument("--stiffness-r", type=float, default=50.0, help="impedance mode: rotational stiffness [Nm/rad]")
+    ap.add_argument("--k-trans", "--stiffness-t", dest="k_trans", type=float, default=DEFAULT_K_TRANS,
+                    help=f"impedance mode: translational stiffness [N/m] (default {DEFAULT_K_TRANS:g}; --stiffness-t is an alias)")
+    ap.add_argument("--k-rot", "--stiffness-r", dest="k_rot", type=float, default=DEFAULT_K_ROT,
+                    help=f"impedance mode: rotational stiffness [Nm/rad] (default {DEFAULT_K_ROT:g}; --stiffness-r is an alias)")
     ap.add_argument("--error-clip-m", type=float, default=0.03, help="impedance mode: clip pose error fed to the spring [m]")
     ap.add_argument("--error-clip-deg", type=float, default=10.0, help="impedance mode: rotational error clip [deg]")
     ap.add_argument("--posture-stiffness", type=float, default=5.0,
                     help="impedance mode: nullspace posture task stiffness toward the start posture (0 = off)")
+    ap.add_argument("--tau-frac", type=float, default=DEFAULT_TAU_FRAC,
+                    help="impedance mode: bound the Cartesian wrench (franky force_constraints) so that no joint is "
+                         "commanded more than this fraction of its FR3 torque limit (87/87/87/87/12/12/12 Nm) in any "
+                         f"configuration (default {DEFAULT_TAU_FRAC:g}; 0 disables)")
+    ap.add_argument("--tau-monitor", action="store_true",
+                    help="impedance mode: record peak |tau_J| per joint via a 1 kHz read-only franky callback "
+                         "(adds Python work to the control thread; debugging only)")
     ap.add_argument("--trigger-on", type=float, default=0.3, help="analog trigger value that closes the gripper")
     ap.add_argument("--trigger-off", type=float, default=0.2, help="analog trigger value that re-opens it")
     ap.add_argument("--collision-nm", type=float, default=DEFAULT_COLLISION_TORQUE_NM,
@@ -1123,11 +1133,13 @@ def main(argv=None) -> int:
     robot.connect(args.ip, relative_dynamics_factor=args.robot_dyn,
                   collision_torque_nm=args.collision_nm, collision_force_n=args.collision_n)
     robot.set_servo_dynamics(args.servo_dyn)
-    robot.configure_servo(args.servo_mode, translational_stiffness=args.stiffness_t, rotational_stiffness=args.stiffness_r,
+    robot.configure_servo(args.servo_mode, translational_stiffness=args.k_trans, rotational_stiffness=args.k_rot,
                           translational_error_clip=args.error_clip_m, rotational_error_clip=math.radians(args.error_clip_deg),
-                          posture_stiffness=args.posture_stiffness)
+                          posture_stiffness=args.posture_stiffness,
+                          tau_frac=args.tau_frac or None, tau_monitor=args.tau_monitor)
     print(f"[teleop] collision thresholds: {args.collision_nm:g} Nm / {args.collision_n:g} N; servo mode: {args.servo_mode}"
-          + (f" (K={args.stiffness_t:g} N/m, {args.stiffness_r:g} Nm/rad, clip {args.error_clip_m:g} m / {args.error_clip_deg:g} deg)"
+          + (f" (K={args.k_trans:g} N/m, {args.k_rot:g} Nm/rad, clip {args.error_clip_m:g} m / {args.error_clip_deg:g} deg, "
+             f"tau_frac={args.tau_frac:g})"
              if args.servo_mode == "impedance" else
              f" (effective dyn capped at {POSE_SERVO_MAX_EFFECTIVE_DYN}, target clamped to the measured pose)"))
 
@@ -1171,6 +1183,10 @@ def main(argv=None) -> int:
 
     print("[teleop] hold side grip to move, trigger = gripper, joystick click = re-zero forward, A/B = stop")
     tp.run(duration=None if args.fake_controller else args.duration)  # yaw is saved per click (on_rezero)
+    if args.tau_monitor and hasattr(robot, "tau_peak"):
+        print(f"[teleop] tau_monitor: peak |tau_J| per joint {np.round(robot.tau_peak, 2).tolist()} Nm = "
+              f"{np.round(robot.tau_peak_frac, 2).tolist()} of the FR3 limits; "
+              f"cycles over the tau_frac budget: {robot.tau_over_budget_cycles}")
     robot.close()
     return 0
 

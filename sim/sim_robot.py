@@ -55,7 +55,8 @@ if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
 from robot import (  # noqa: E402
-    DEFAULT_COLLISION_FORCE_N, DEFAULT_COLLISION_TORQUE_NM, GRIPPER_SPEED, HOME_Q, POSE_SERVO_MAX_EFFECTIVE_DYN,
+    DEFAULT_COLLISION_FORCE_N, DEFAULT_COLLISION_TORQUE_NM, DEFAULT_K_ROT, DEFAULT_K_TRANS, DEFAULT_TAU_FRAC,
+    GRIPPER_SPEED, HOME_Q, POSE_SERVO_MAX_EFFECTIVE_DYN,
     POSE_SERVO_MAX_STEP_M, POSE_SERVO_MAX_STEP_RAD, ROBOT_IP, SERVO_MODES, PoseLike, as_pose_matrix,
     clamp_pose_toward, pose_to_pos_quat, rotvec_to_matrix,
 )
@@ -256,9 +257,10 @@ class SimRobot:
         self._servo_dynamics = 1.0
         self.servo_mode = "impedance"
         self.servo_params: Dict[str, Any] = dict(
-            translational_stiffness=800.0, rotational_stiffness=50.0,
+            translational_stiffness=DEFAULT_K_TRANS, rotational_stiffness=DEFAULT_K_ROT,
             translational_error_clip=0.03, rotational_error_clip=math.radians(10.0),
             max_delta_tau=1.0, posture_stiffness=5.0,
+            tau_frac=DEFAULT_TAU_FRAC, tau_monitor=False,   # accepted for interface parity; not modelled
         )
         self._q_cmd = HOME_Q.copy()
         self._traj: Optional[Dict[str, Any]] = None

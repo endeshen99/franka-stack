@@ -44,9 +44,10 @@ arm.move_ee(pose_4x4, blocking=True)
 
 # 30-60 Hz streaming. Default "impedance" mode: the first servo() starts one franky
 # CartesianImpedanceTrackingMotion, later calls only set_reference() (no re-planning, no
-# motion-generator discontinuity checks; compliant, force bounded by stiffness x error clip).
+# motion-generator discontinuity checks; compliant, wrench bounded by stiffness x error clip and by the
+# per-axis force_constraints derived from tau_frac, see "Commanded-torque budget" below).
 # "pose" mode preempts a CartesianMotion per tick, clamped to the measured pose, effective dyn <= 0.05.
-arm.configure_servo("impedance", translational_stiffness=800, rotational_stiffness=50)
+arm.configure_servo("impedance", translational_stiffness=400, rotational_stiffness=30, tau_frac=0.5)
 target = ee_delta_to_pose(st["ee_pose"], dpos=[0, 0, 0.01], drot=[0, 0, 0])
 arm.servo(target)
 arm.stop()                  # impedance: TorqueStopMotion ramp-down; required before a later JointMotion
@@ -70,7 +71,7 @@ arm.stop(); arm.recover()
 
 Options: `--pos-scale 0.5 --rot-scale 1.0 --alpha 0.3 --max-step-m 0.02 --max-step-deg 5
 --axis-map "x:-z,y:-x,z:y" --servo-hz 30 --input-hz 60 --collision-nm 20 --collision-n 20
---servo-mode impedance|pose --stiffness-t 800 --stiffness-r 50 --error-clip-m 0.03 --error-clip-deg 10
+--servo-mode impedance|pose --k-trans 400 --k-rot 30 --tau-frac 0.5 --error-clip-m 0.03 --error-clip-deg 10
 --posture-stiffness 5 --trigger-on 0.3 --trigger-off 0.2`
 (collision thresholds also on `wrist_wiggle.py`; Franka factory 20/20, franky's own default 20/30).
 After a servo error the clutch drops and the grip is ignored until released and re-pressed. The axis map reads "base x = -headset z,
@@ -268,3 +269,15 @@ Notes:
   80 mm stroke takes on the order of 1 s. Reduce `gripper_open_width` to shorten the stroke.
 * Exceptions from asynchronous motions surface on the next `move()`/`wait()`.
   After a reflex, call `recover()`.
+* Commanded-torque budget (`--tau-frac`, default 0.5; `--k-trans`/`--k-rot` default 400 N/m / 30 Nm/rad):
+  franky's Cartesian impedance controller computes the joint torques inside its C++ control loop and
+  exposes no per-joint clamp; `register_callback` only hands Python a read-only copy of `Torques.tau_J`,
+  `TorqueSafetyParams` holds the torque *rate* limit (`max_delta_tau`) and the soft joint-limit repulsion,
+  and the reaction system has no joint-torque `Measure`. The one amplitude bound the API accepts is
+  `force_constraints`, a per-axis box on the Cartesian wrench. `FrankaArm._start_tracking` converts the
+  fraction into that box with worst-case FR3 lever arms (`FR3_LEVER_TRANS/ROT` in `robot.py`, sampled from
+  the MuJoCo model), so no configuration can demand more than the fraction from any joint. The 12 Nm wrist
+  joints bind: 0.5 gives about 5 N / 2.3 Nm per axis with the default gains, below the spring maxima
+  (K x clip = 12 N / 5.2 Nm), so the bound rather than the spring limits contact forces; raise `--tau-frac`
+  for firmer contact. Not covered: gravity/Coriolis compensation (libfranka adds it after the command) and
+  the nullspace posture torque (`--posture-stiffness`). `--tau-monitor` records the real peak |tau_J|.
