@@ -132,7 +132,15 @@ yourself and start without the flag. Pass the home check and the alignment check
 release. Only then work. Add `--tracking-report` to get the tracking statistics printed at exit. `--check --fake-controller` is the longer offline self-test (grip,
 forward/left/up through the full clutch path, release, re-grip, trigger, A/B) on FakeRobot.
 
-Options: `--pos-scale 0.5 --rot-scale 1.0 --alpha 0.3 --max-step-m 0.02 --max-step-deg 5
+Speed caps: `--max-speed-mps 0.6` and `--max-rot-speed-dps 150` bound how fast the *commanded target* may
+move. They are applied in the **servo loop** (`Teleop._servo_step`, at `--servo-hz`, after the `--alpha`
+smoothing and before the leash), as a per-tick step of speed / servo rate: at the defaults 0.6 m/s / 30 Hz =
+20 mm per tick and 150 deg/s / 30 Hz = 5 deg per tick. The input loop (60 Hz) never caps; the arm itself
+follows the capped target through the impedance spring, so its speed is at most the target's. The legacy
+`--max-step-m` / `--max-step-deg` set the per-tick step directly (same cap, not together with the speed
+flags); the start-up line `[teleop] speed caps: ...` prints both forms.
+
+Options: `--pos-scale 0.5 --rot-scale 1.0 --alpha 0.3 --max-speed-mps 0.6 --max-rot-speed-dps 150
 --axis-map "x:-z,y:-x,z:y" --servo-hz 30 --input-hz 60 --collision-nm 20 --collision-n 20
 --servo-mode impedance|pose --k-trans 600 --k-rot 30 --tau-frac 1.5 --error-clip-m 0.03 --error-clip-deg 10
 --posture-stiffness 2 --trigger-on 0.3 --trigger-off 0.2 --engage-max-m 0.05 --engage-max-deg 30

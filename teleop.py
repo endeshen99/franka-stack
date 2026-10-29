@@ -31,8 +31,11 @@ never read or applied, so no orientation error or jump is possible.
 Orientation, ``--dof 6``: relative-on-engage. R_rel_h = ctrl_rot @ ctrl_rot_at_latch^T (the change since
 the latch), expressed in the base frame as R_fixed R_rel_h R_fixed^T, scaled by ``--rot-scale``. No
 absolute yaw/orientation frame is applied anywhere.
-The target is exponentially smoothed (``--alpha``) and clamped per servo tick (``--max-step-m``,
-``--max-step-deg``); ``robot.servo()`` is called at ``--servo-hz``.
+The target is exponentially smoothed (``--alpha``) and its speed capped: ``--max-speed-mps`` (0.6) and
+``--max-rot-speed-dps`` (150) are converted to a per-servo-tick step (speed / ``--servo-hz``: 20 mm and 5 deg
+per tick at 30 Hz) and applied in the SERVO loop (``_servo_step``, after smoothing, before the leash); the
+input loop never caps. ``--max-step-m`` / ``--max-step-deg`` set the per-tick step directly (legacy aliases;
+not together with the speed flags). ``robot.servo()`` is called at ``--servo-hz``.
 Leash (``--leash-m``, 0.03): the commanded target position may never be more than this far ahead of the
 *measured* EE. Excess is held back, not dropped: the raw (hand) target keeps the full displacement and the
 commanded target advances as the arm catches up, so a stalled loop or a fast hand cannot park the spring
@@ -121,6 +124,8 @@ TRACK_MAX_M = 0.10           # tracking guard: measured EE vs last commanded tar
 TRACK_MAX_DEG = 45.0         # tracking guard [deg]
 HOME_TOL_DEG = 5.0           # --require-home: per-joint tolerance around HOME_Q
 LEASH_M = 0.03               # --leash-m: the commanded target may lead the measured EE by at most this [m]
+MAX_SPEED_MPS = 0.6          # --max-speed-mps: commanded target speed cap, applied per servo tick (20 mm at 30 Hz)
+MAX_ROT_SPEED_DPS = 150.0    # --max-rot-speed-dps: same for orientation (5 deg per tick at 30 Hz)
 CTRL_JUMP_M = 0.05           # --ctrl-jump-m: raw controller displacement between input ticks that means lost tracking
 CTRL_JUMP_DEG = 20.0         # --ctrl-jump-deg: same for the controller rotation
 CTRL_JUMP_MAX_TICKS = 10.0   # the jump thresholds scale with the elapsed input ticks when the input thread was late, up to this
@@ -1362,6 +1367,28 @@ class AlignmentCheck:
         return False
 
 
+def speed_caps(servo_hz: float, max_speed_mps: Optional[float] = None, max_rot_speed_dps: Optional[float] = None,
+               max_step_m: Optional[float] = None, max_step_deg: Optional[float] = None) -> Dict[str, float]:
+    """Resolve the user-facing speed caps into the per-servo-tick steps the servo loop clamps with.
+
+    Precedence per axis group: explicit per-tick step (legacy ``--max-step-*``) > speed flag > default speed.
+    Returns ``step_m``, ``step_deg`` (per tick) and the equivalent ``speed_mps``, ``rot_dps``.
+    """
+    if servo_hz <= 0:
+        raise ValueError(f"servo_hz must be positive, got {servo_hz}")
+    if max_step_m is not None:
+        step_m = float(max_step_m)
+    else:
+        step_m = float(MAX_SPEED_MPS if max_speed_mps is None else max_speed_mps) / servo_hz
+    if max_step_deg is not None:
+        step_deg = float(max_step_deg)
+    else:
+        step_deg = float(MAX_ROT_SPEED_DPS if max_rot_speed_dps is None else max_rot_speed_dps) / servo_hz
+    if step_m <= 0 or step_deg <= 0:
+        raise ValueError("speed caps must be positive")
+    return dict(step_m=step_m, step_deg=step_deg, speed_mps=step_m * servo_hz, rot_dps=step_deg * servo_hz)
+
+
 def home_first(robot, tol_rad: float, dynamics: float = HOME_DYN, robot_dyn: Optional[float] = None,
                ask: Optional[Callable[[str], str]] = None) -> int:
     """``--home-first``: show current vs HOME_Q, ask, then ``robot.home()`` (blocking). MOVES THE ARM.
@@ -1728,8 +1755,15 @@ def main(argv=None) -> int:
     ap.add_argument("--pos-scale", type=float, default=0.5)
     ap.add_argument("--rot-scale", type=float, default=1.0)
     ap.add_argument("--alpha", type=float, default=0.3, help="smoothing weight on new target (1 = none)")
-    ap.add_argument("--max-step-m", type=float, default=0.02)
-    ap.add_argument("--max-step-deg", type=float, default=5.0)
+    ap.add_argument("--max-speed-mps", type=float, default=None,
+                    help=f"cap on the commanded target speed [m/s] (default {MAX_SPEED_MPS:g}); applied in the servo loop as "
+                         "a per-tick step of speed / --servo-hz, after smoothing and before the leash")
+    ap.add_argument("--max-rot-speed-dps", type=float, default=None,
+                    help=f"cap on the commanded orientation speed [deg/s] (default {MAX_ROT_SPEED_DPS:g})")
+    ap.add_argument("--max-step-m", type=float, default=None,
+                    help="legacy alias: per-servo-tick translation step [m] (= --max-speed-mps / --servo-hz)")
+    ap.add_argument("--max-step-deg", type=float, default=None,
+                    help="legacy alias: per-servo-tick rotation step [deg] (= --max-rot-speed-dps / --servo-hz)")
     ap.add_argument("--engage-max-m", type=float, default=ENGAGE_MAX_M,
                     help="engage guard: refuse the clutch if the first-tick translation error exceeds this [m]")
     ap.add_argument("--engage-max-deg", type=float, default=ENGAGE_MAX_DEG,
@@ -1773,6 +1807,15 @@ def main(argv=None) -> int:
     ap.add_argument("--servo-hz", type=float, default=30.0)
     ap.add_argument("--duration", type=float, default=None, help="stop after N seconds (fake controller presses B)")
     args = ap.parse_args(argv)
+
+    # -- speed caps: user-facing m/s and deg/s, applied per servo tick (the aliases set the tick step directly)
+    if args.max_step_m is not None and args.max_speed_mps is not None:
+        ap.error("--max-step-m and --max-speed-mps set the same cap; pass one")
+    if args.max_step_deg is not None and args.max_rot_speed_dps is not None:
+        ap.error("--max-step-deg and --max-rot-speed-dps set the same cap; pass one")
+    caps = speed_caps(args.servo_hz, max_speed_mps=args.max_speed_mps, max_rot_speed_dps=args.max_rot_speed_dps,
+                      max_step_m=args.max_step_m, max_step_deg=args.max_step_deg)
+    args.max_step_m, args.max_step_deg = caps["step_m"], caps["step_deg"]
 
     # -- frame: CLI flag > stance default. The calib file (axis map + yaw) is retired and never applied.
     axis_map = matrix_to_axis_map(axis_map_to_matrix(args.axis_map or DEFAULT_AXIS_MAP))
@@ -1852,6 +1895,8 @@ def main(argv=None) -> int:
                        trigger_on=args.trigger_on, trigger_off=args.trigger_off)
     print(f"[teleop] dof={args.dof} ({'translation + gripper; orientation LOCKED to the latched EE orientation' if args.dof == 4 else 'orientation relative to the controller orientation at the latch'})")
     print(f"[teleop] axis_map={axis_map} (from {src}); R_hb (headset->base) =\n{axis_map_to_matrix(axis_map)}")
+    print(f"[teleop] speed caps: {caps['speed_mps']:.2f} m/s, {caps['rot_dps']:.0f} deg/s = {caps['step_m'] * 1000:.1f} mm / "
+          f"{caps['step_deg']:.2f} deg per servo tick at {args.servo_hz:g} Hz (applied in the servo loop; smoothing alpha {args.alpha:g})")
     print(f"[teleop] guards: engage {args.engage_max_m * 1000:.0f} mm / {args.engage_max_deg:.0f} deg, "
           f"tracking {args.track_max_m * 1000:.0f} mm / {args.track_max_deg:.0f} deg; leash {args.leash_m * 1000:.0f} mm; "
           f"controller jump {args.ctrl_jump_m * 1000:.0f} mm / {args.ctrl_jump_deg:.0f} deg per input tick")

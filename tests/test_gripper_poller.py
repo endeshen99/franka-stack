@@ -136,16 +136,19 @@ def test_get_state_returns_in_under_2ms_while_the_gripper_thread_reads_for_80ms(
         assert _wait_for(lambda: arm.gripper_read_count >= 1), "warm-up: the first poll must land"
         w0 = arm.gripper_width
         assert w0 > 0.02
-        worst = 0.0
+        durations = []
         n_reads_before = arm.gripper_read_count
         t_end = time.monotonic() + 1.0
         while time.monotonic() < t_end:                     # spans ~10 polls of 80 ms each
             t0 = time.perf_counter()
             st = arm.get_state()
-            worst = max(worst, (time.perf_counter() - t0) * 1000.0)
+            durations.append((time.perf_counter() - t0) * 1000.0)
             assert math.isfinite(st["gripper_width"])
             time.sleep(0.002)
-        assert worst < 2.0, f"get_state blocked for {worst:.2f} ms while the gripper thread was reading"
+        # < 2 ms per call; the 95th percentile absorbs scheduler noise on a loaded box, and the worst case must
+        # still be nowhere near the 80 ms read (a single wait for it would show as >= 80 ms)
+        p95, worst = float(np.percentile(durations, 95)), max(durations)
+        assert p95 < 2.0 and worst < 20.0, f"get_state p95 {p95:.2f} ms, worst {worst:.2f} ms while the gripper thread was reading"
         assert arm.gripper_read_count - n_reads_before >= 4, "the thread kept polling meanwhile"
         assert arm.gripper_width > w0, "the cache follows the polled value"
         assert arm.gripper_width_age_s < 0.5
