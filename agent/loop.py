@@ -21,9 +21,13 @@ REPO_ROOT = os.path.dirname(_HERE)
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
+import base64  # noqa: E402
+
+import numpy as np  # noqa: E402
+
 from agent.runner import run_trials, save_results  # noqa: E402
 from agent.skills_api import api_docs  # noqa: E402
-from sim.sim_robot import SimRobot  # noqa: E402
+from sim.sim_robot import SimRobot, write_png  # noqa: E402
 from tasks import make_task  # noqa: E402
 
 PROMPT_DIR = os.path.join(_HERE, "prompts")
@@ -31,6 +35,11 @@ GENERATED_DIR = os.path.join(_HERE, "generated")
 DEFAULT_MODEL = "claude-sonnet-5-5"
 MAX_TOKENS = 16000
 N_EXAMPLES = 3
+REFERENCE_SKILL = os.path.join(_HERE, "skills", "cup_on_scale_sonnet_v2_honest.py")   # implementor reference
+MAX_IMAGES_TO_MODEL = 2
+COST_CAP_PER_ITER_USD = 2.0
+# USD per million tokens (input, output); used for the per-iteration cost cap and the summary
+PRICES = {"claude-sonnet-5-5": (2.0, 10.0), "claude-opus-5-5": (4.0, 20.0), "claude-haiku-5-5": (0.10, 0.50)}
 
 
 # --------------------------------------------------------------------------------------
@@ -77,12 +86,17 @@ class LLM:
         else:
             raise ValueError(f"unknown provider {provider!r}")
 
-    def complete(self, system: str, user: str) -> Dict[str, Any]:
-        """Returns {'text': str, 'usage': {...}}."""
+    def complete(self, system: str, user: str, images: Optional[List[bytes]] = None) -> Dict[str, Any]:
+        """Returns {'text': str, 'usage': {...}}. ``images`` are PNG bytes appended after the text."""
+        images = images or []
         if self.provider == "anthropic":
+            content: List[Dict[str, Any]] = [{"type": "text", "text": user}]
+            for png in images:
+                content.append({"type": "image", "source": {"type": "base64", "media_type": "image/png",
+                                                            "data": base64.standard_b64encode(png).decode("ascii")}})
             resp = self._client.messages.create(
                 model=self.model, max_tokens=MAX_TOKENS, system=system,
-                messages=[{"role": "user", "content": user}],
+                messages=[{"role": "user", "content": content}],
             )
             if resp.stop_reason == "refusal":
                 raise RuntimeError(f"model refused: {getattr(resp, 'stop_details', None)}")
@@ -91,8 +105,9 @@ class LLM:
                      "stop_reason": resp.stop_reason}
             return {"text": text, "usage": usage}
         from google.genai import types
+        parts: List[Any] = [user] + [types.Part.from_bytes(data=png, mime_type="image/png") for png in images]
         resp = self._client.models.generate_content(
-            model=self.model, contents=user,
+            model=self.model, contents=parts,
             config=types.GenerateContentConfig(system_instruction=system),
         )
         um = getattr(resp, "usage_metadata", None)
@@ -152,8 +167,97 @@ def _fmt_args(args: Dict[str, Any]) -> str:
     return ", ".join(f"{k}={v}" for k, v in args.items())
 
 
+def usage_cost_usd(model: str, usage: Dict[str, Any]) -> Optional[float]:
+    price = PRICES.get(model)
+    if not price or usage.get("input_tokens") is None or usage.get("output_tokens") is None:
+        return None
+    return usage["input_tokens"] * price[0] / 1e6 + usage["output_tokens"] * price[1] / 1e6
+
+
+def depth_to_png_array(depth: np.ndarray, max_m: float) -> np.ndarray:
+    """Grey = depth (0 .. max_m), black = NaN."""
+    d = np.nan_to_num(depth, nan=0.0)
+    g = (255 * np.clip(d / max_m, 0, 1)).astype(np.uint8)
+    g[~np.isfinite(depth)] = 0
+    return np.stack([g, g, g], axis=-1)
+
+
+def describe_frame(frame: Dict[str, Any]) -> str:
+    d, rgb = frame["depth"], frame["rgb"].astype(int)
+    valid = np.isfinite(d)
+    red = (rgb[..., 0] > 150) & (rgb[..., 1] < 90) & (rgb[..., 2] < 90)
+    dark = (rgb.max(-1) < 60)
+    parts = [f"valid depth {100 * valid.mean():.0f} %"]
+    if valid.any():
+        parts.append(f"depth 5/50/95 % = {np.nanpercentile(d, 5):.2f}/{np.nanpercentile(d, 50):.2f}/"
+                     f"{np.nanpercentile(d, 95):.2f} m")
+    n_red = int(red.sum())
+    if n_red:
+        vs, us = np.nonzero(red)
+        dr = d[vs, us]
+        parts.append(f"red pixels: {n_red} px, centroid (u={us.mean():.0f}, v={vs.mean():.0f}), bbox u {us.min()}-{us.max()} "
+                     f"v {vs.min()}-{vs.max()}, median depth there {np.nanmedian(dr) if np.isfinite(dr).any() else float('nan'):.3f} m")
+    else:
+        parts.append("no red pixels (cup not visible)")
+    n_dark = int(dark.sum())
+    if n_dark > 50:
+        vs, us = np.nonzero(dark)
+        parts.append(f"dark pixels (scale/robot joints): {n_dark} px, centroid (u={us.mean():.0f}, v={vs.mean():.0f})")
+    return "; ".join(parts)
+
+
+def save_failure_images(results: Dict[str, Any], it_dir: str, max_trials: int = 2) -> tuple:
+    """Write PNGs for failed trials' captures; return (text description, [png bytes to attach])."""
+    img_dir = os.path.join(it_dir, "images")
+    lines: List[str] = []
+    attach: List[bytes] = []
+    n_trials = 0
+    for t in results["trials"]:
+        caps = t.get("captures")
+        if t["success"] or not caps:
+            continue
+        n_trials += 1
+        if n_trials > max_trials:
+            break
+        os.makedirs(img_dir, exist_ok=True)
+        lines.append(f"- seed {t['seed']} ({t['reason']}):")
+        for c in caps:
+            for cam, frame in c["frames"].items():
+                if "rgb" not in frame:
+                    lines.append(f"    {c['moment']} {cam}: capture failed ({frame.get('error')})")
+                    continue
+                stem = f"seed{t['seed']}_{c['moment']}_{cam}"
+                write_png(os.path.join(img_dir, stem + "_rgb.png"), frame["rgb"])
+                write_png(os.path.join(img_dir, stem + "_depth.png"),
+                          depth_to_png_array(frame["depth"], 0.6 if cam == "wrist" else 2.0))
+                lines.append(f"    {c['moment']} (t={c['t']} s, ee_pos={c['ee_pos']}, gripper={c['gripper_width']}) "
+                             f"{cam} [{stem}_rgb.png / _depth.png]: {describe_frame(frame)}")
+                if len(attach) < MAX_IMAGES_TO_MODEL and c["moment"] == "grasp":
+                    with open(os.path.join(img_dir, stem + "_rgb.png"), "rb") as f:
+                        attach.append(f.read())
+        if not attach:   # no grasp happened: attach the first-move frames instead
+            for c in caps:
+                for cam, frame in c["frames"].items():
+                    if "rgb" in frame and len(attach) < MAX_IMAGES_TO_MODEL:
+                        with open(os.path.join(img_dir, f"seed{t['seed']}_{c['moment']}_{cam}_rgb.png"), "rb") as f:
+                            attach.append(f.read())
+    return "\n".join(lines), attach
+
+
+def render_facts(facts: Dict[str, Any], indent: str = "") -> str:
+    out = []
+    for k, v in facts.items():
+        if isinstance(v, dict):
+            out.append(f"{indent}- {k}:")
+            out.append(render_facts(v, indent + "    "))
+        else:
+            out.append(f"{indent}- {k}: {v}")
+    return "\n".join(out)
+
+
 def build_prompt(task, iteration: int, max_iters: int, trials: int, target: float,
-                 prev_skill: Optional[str], prev_results: Optional[Dict[str, Any]], honest_grasp: bool = False) -> str:
+                 prev_skill: Optional[str], prev_results: Optional[Dict[str, Any]], honest_grasp: bool = False,
+                 mode: str = "privileged", image_text: str = "", n_attached: int = 0) -> str:
     prev_section = fail_section = ""
     if prev_skill is not None and prev_results is not None:
         prev_section = fill(read_prompt("previous_skill.md"), prev_iteration=iteration - 1,
@@ -163,7 +267,20 @@ def build_prompt(task, iteration: int, max_iters: int, trials: int, target: floa
         fail_section = fill(read_prompt("failures.md"), prev_successes=prev_results["successes"],
                             prev_trials=prev_results["n"], failure_counts=counts,
                             examples=format_examples(prev_results))
+        if mode == "implementor" and image_text:
+            note = (f"The first {n_attached} of these RGB frames are attached to this message as images."
+                    if n_attached else "")
+            fail_section += "\n\n" + fill(read_prompt("failure_images.md"), image_descriptions=image_text,
+                                            attached_note=note)
     grasp_note = read_prompt("honest_grasp.md") if honest_grasp else ""
+    if mode == "implementor":
+        with open(REFERENCE_SKILL) as f:
+            reference = "\n".join(l for l in f.read().splitlines() if not l.startswith("#")).strip()
+        return fill(read_prompt("implementor.md"), task_name=task.name, description=task.description,
+                    reference_skill=reference, scene_facts=render_facts(task.implementor_facts()),
+                    api_docs=api_docs("implementor"), grasp_note=grasp_note, previous_skill_section=prev_section,
+                    failure_section=fail_section, iteration=iteration, max_iters=max_iters,
+                    target_pct=int(round(target * 100)), trials=trials)
     return fill(read_prompt("iteration.md"), task_name=task.name, description=task.description,
                 scene_facts=task.scene_facts(), api_docs=api_docs(), grasp_note=grasp_note,
                 previous_skill_section=prev_section,
@@ -187,6 +304,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--init-skill", default=None, help="start from this skill file instead of a blank prompt")
     ap.add_argument("--honest-grasp", action="store_true",
                     help="object poses freeze between grasp() and release() (no privileged in-hand tracking)")
+    ap.add_argument("--mode", choices=["privileged", "implementor"], default="privileged",
+                    help="implementor: no get_object_pose; perceive with get_rgbd/pixel_to_base (+cv2)")
+    ap.add_argument("--depth-noise", action="store_true", help="apply the depth sensor noise model in the sim")
+    ap.add_argument("--cost-cap", type=float, default=COST_CAP_PER_ITER_USD,
+                    help="stop the loop if one iteration's model call costs more than this (USD)")
     args = ap.parse_args(argv)
 
     load_dotenv()
@@ -199,13 +321,16 @@ def main(argv: Optional[List[str]] = None) -> int:
     run_dir = args.out or os.path.join(GENERATED_DIR, f"{dt.datetime.now():%Y%m%d_%H%M%S}_{args.task}")
     os.makedirs(run_dir, exist_ok=True)
     print(f"[loop] task={args.task} model={args.model} trials={args.trials} target={args.target} "
-          f"honest_grasp={args.honest_grasp} -> {run_dir}")
+          f"honest_grasp={args.honest_grasp} mode={args.mode} depth_noise={args.depth_noise} -> {run_dir}")
+    run_kw = dict(honest_grasp=args.honest_grasp, mode=args.mode, depth_noise=args.depth_noise)
+    total_cost = 0.0
+    image_text, attach = "", []
 
     prev_skill = open(args.init_skill).read() if args.init_skill else None
     prev_results = None
     if prev_skill is not None:
         print("[loop] scoring --init-skill first")
-        prev_results = run_trials(task, prev_skill, args.trials, args.seed, verbose=False, honest_grasp=args.honest_grasp)
+        prev_results = run_trials(task, prev_skill, args.trials, args.seed, verbose=False, **run_kw)
         print(f"[loop] init skill: {prev_results['successes']}/{args.trials}")
     history: List[Dict[str, Any]] = []
     best: Optional[Dict[str, Any]] = None
@@ -213,10 +338,15 @@ def main(argv: Optional[List[str]] = None) -> int:
         it_dir = os.path.join(run_dir, f"iter_{k}")
         os.makedirs(it_dir, exist_ok=True)
         prompt = build_prompt(task, k, args.max_iters, args.trials, args.target, prev_skill, prev_results,
-                              honest_grasp=args.honest_grasp)
+                              honest_grasp=args.honest_grasp, mode=args.mode, image_text=image_text,
+                              n_attached=len(attach))
         with open(os.path.join(it_dir, "prompt.md"), "w") as f:
             f.write(prompt)
-        reply = llm.complete(system, prompt)
+        reply = llm.complete(system, prompt, images=attach)
+        cost = usage_cost_usd(args.model, reply["usage"])
+        if cost is not None:
+            total_cost += cost
+            reply["usage"]["cost_usd"] = round(cost, 4)
         with open(os.path.join(it_dir, "response.md"), "w") as f:
             f.write(reply["text"])
         try:
@@ -225,13 +355,15 @@ def main(argv: Optional[List[str]] = None) -> int:
             skill = f"# {exc}\ndef run():\n    raise RuntimeError({str(exc)!r})\n"
         with open(os.path.join(it_dir, "skill.py"), "w") as f:
             f.write(skill)
-        results = run_trials(task, skill, args.trials, args.seed, verbose=False, honest_grasp=args.honest_grasp)
+        results = run_trials(task, skill, args.trials, args.seed, verbose=False, **run_kw)
         results["iteration"], results["model"], results["usage"] = k, args.model, reply["usage"]
         save_results(os.path.join(it_dir, "results.json"), results)
+        image_text, attach = ("", []) if args.mode != "implementor" else save_failure_images(results, it_dir)
         modes = ", ".join(f"{m}={c}" for m, c in results["failure_modes"].items()) or "-"
         print(f"[iter {k}/{args.max_iters}] {results['successes']}/{args.trials} "
               f"({100 * results['success_rate']:.0f}%)  failures: {modes}  "
-              f"tokens in/out: {reply['usage'].get('input_tokens')}/{reply['usage'].get('output_tokens')}")
+              f"tokens in/out: {reply['usage'].get('input_tokens')}/{reply['usage'].get('output_tokens')}"
+              + (f"  cost ${cost:.3f} (total ${total_cost:.3f})" if cost is not None else ""))
         history.append({"iteration": k, "successes": results["successes"], "n": args.trials,
                         "success_rate": results["success_rate"], "failure_modes": results["failure_modes"],
                         "skill": os.path.relpath(os.path.join(it_dir, "skill.py"), REPO_ROOT)})
@@ -240,16 +372,21 @@ def main(argv: Optional[List[str]] = None) -> int:
             with open(os.path.join(run_dir, "best_skill.py"), "w") as f:
                 f.write(skill)
         prev_skill, prev_results = skill, results
+        history[-1]["cost_usd"] = round(cost, 4) if cost is not None else None
         if results["success_rate"] >= args.target:
             print(f"[loop] target reached at iteration {k}")
             break
+        if cost is not None and cost > args.cost_cap:
+            print(f"[loop] iteration cost ${cost:.2f} exceeds the cap ${args.cost_cap:.2f}; stopping")
+            break
     summary = {"task": args.task, "model": args.model, "trials": args.trials, "target": args.target,
-               "seed": args.seed, "honest_grasp": args.honest_grasp, "iterations": history, "best": best,
+               "seed": args.seed, "honest_grasp": args.honest_grasp, "mode": args.mode,
+               "depth_noise": args.depth_noise, "total_cost_usd": round(total_cost, 4), "iterations": history, "best": best,
                "reached_target": bool(best and best["success_rate"] >= args.target)}
     with open(os.path.join(run_dir, "summary.json"), "w") as f:
         json.dump(summary, f, indent=1)
-    print(f"[loop] best: {best['successes']}/{args.trials} at iteration {best['iteration']}; summary -> "
-          f"{os.path.join(run_dir, 'summary.json')}")
+    print(f"[loop] best: {best['successes']}/{args.trials} at iteration {best['iteration']}; total cost "
+          f"${total_cost:.3f}; summary -> {os.path.join(run_dir, 'summary.json')}")
     robot.close()
     return 0 if summary["reached_target"] else 1
 

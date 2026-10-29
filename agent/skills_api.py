@@ -21,6 +21,8 @@ import numpy as np
 from robot import ee_delta_to_pose, pos_quat_to_pose, pose_to_pos_quat
 
 ALLOWED_IMPORTS = {"math", "numpy"}
+MODES = ("privileged", "implementor")
+EXTRA_IMPORTS = {"privileged": set(), "implementor": {"cv2"}}    # implementor may write classical perception
 FORBIDDEN_NAMES = {"exec", "eval", "compile", "open", "getattr", "setattr", "delattr", "globals", "locals",
                    "vars", "__import__", "breakpoint", "input", "memoryview", "type", "super", "object",
                    "classmethod", "staticmethod", "property"}
@@ -55,7 +57,13 @@ class SkillAPI:
 
     def __init__(self, robot, task, trace: Optional[List[Dict[str, Any]]] = None,
                  workspace: Optional[Callable[[np.ndarray], None]] = None, check_errors: bool = False,
-                 honest_grasp: bool = False) -> None:
+                 honest_grasp: bool = False, mode: str = "privileged", depth_noise: bool = False) -> None:
+        if mode not in MODES:
+            raise ValueError(f"mode must be one of {MODES}, got {mode!r}")
+        self.mode, self.depth_noise = mode, depth_noise
+        self._frames: Dict[str, Dict[str, Any]] = {}       # implementor: last frame per camera
+        self.captures: List[Dict[str, Any]] = []            # implementor: frames at first move_ee and first grasp
+        self._n_moves = 0
         self.robot, self.task = robot, task
         self.trace: List[Dict[str, Any]] = trace if trace is not None else []
         self._realtime = bool(getattr(robot, "_realtime", True))   # FrankaArm/FakeRobot: wall-clock
@@ -88,7 +96,24 @@ class SkillAPI:
             self.workspace(pos)
 
     def functions(self) -> Dict[str, Callable]:
-        return {n: getattr(self, n) for n in API_NAMES}
+        return {n: getattr(self, n) for n in API_NAMES_BY_MODE[self.mode]}
+
+    def _capture(self, moment: str) -> None:
+        """Implementor feedback: store both cameras' frames at a key moment (first move_ee, first grasp)."""
+        if self.mode != "implementor" or not hasattr(self.robot, "get_rgbd"):
+            return
+        if any(c["moment"] == moment for c in self.captures):
+            return
+        frames = {}
+        for cam in ("shoulder", "wrist"):
+            try:
+                frames[cam] = self.robot.get_rgbd(cam, noise=self.depth_noise)
+            except Exception as exc:  # noqa: BLE001
+                frames[cam] = {"error": str(exc)}
+        st = self.robot.get_state()
+        self.captures.append({"moment": moment, "t": round(self.task.elapsed(), 2), "frames": frames,
+                              "ee_pos": np.round(st["ee_pos"], 4).tolist(),
+                              "gripper_width": round(float(st["gripper_width"]), 4)})
 
     # ---- the API (docstrings are shown to the LLM verbatim) ------------------------
     def get_object_pose(self, name: str) -> Tuple[np.ndarray, np.ndarray]:
@@ -120,6 +145,9 @@ class SkillAPI:
             quat = self.robot.get_state()["ee_quat"]
         T = pos_quat_to_pose(pos, np.asarray(quat, dtype=float).reshape(4))
         self._check_workspace(pos)
+        if self._n_moves == 0:
+            self._capture("first_move")
+        self._n_moves += 1
         self.robot.move_ee(T, blocking=True, dynamics=float(dyn))
         self._record("move_ee", {"pos": pos, "quat": quat, "dyn": dyn}, self.robot.get_state()["ee_pos"])
         self._check_time()
@@ -140,6 +168,7 @@ class SkillAPI:
         wait for it to finish. Returns True if an object was gripped, False if the fingers closed on
         nothing (or the object slipped)."""
         self._check_time()
+        self._capture("grasp")
         if self.honest_grasp and self._frozen is None:
             frozen = {}
             for n in getattr(self.task, "object_names", []):
@@ -181,6 +210,46 @@ class SkillAPI:
         self._record("is_grasped", {}, self._last_grasp)
         return self._last_grasp
 
+    def get_rgbd(self, cam: str) -> Dict[str, Any]:
+        """get_rgbd(cam) -> dict: capture one RGB-D frame from camera 'shoulder' or 'wrist'. Keys: 'rgb'
+        (HxWx3 uint8, RGB order), 'depth' (HxW float32, metres along the optical axis, NaN where invalid),
+        'K' (3x3 pinhole intrinsics), 'T_cam_base' (4x4 camera->base transform, OpenCV convention: camera
+        +z forward, +x right, +y down). Pixel coordinates are (u right, v down), i.e. rgb[v, u]."""
+        self._check_time()
+        if not hasattr(self.robot, "get_rgbd"):
+            raise RuntimeError("this robot backend has no cameras")
+        frame = self.robot.get_rgbd(str(cam), noise=self.depth_noise)
+        self._frames[str(cam)] = frame
+        d = frame["depth"]
+        valid = np.isfinite(d)
+        self._record("get_rgbd", {"cam": cam}, {"shape": list(frame["rgb"].shape[:2]),
+                                                 "valid_depth": round(float(valid.mean()), 3),
+                                                 "depth_range_m": [round(float(np.nanmin(d)), 3), round(float(np.nanmax(d)), 3)]
+                                                 if valid.any() else None})
+        return {"rgb": frame["rgb"], "depth": frame["depth"], "K": frame["K"].copy(),
+                "T_cam_base": frame["T_cam_base"].copy()}
+
+    def pixel_to_base(self, cam: str, u: float, v: float, depth: Optional[float] = None) -> np.ndarray:
+        """pixel_to_base(cam, u, v, depth=None) -> xyz (length-3 array) in the robot base frame for pixel
+        (u, v) of the LAST get_rgbd(cam) frame. depth=None reads the depth at that pixel from that frame
+        (raises ValueError if it is NaN); pass your own depth (metres) to override, e.g. a median over a
+        patch. Uses that frame's K and T_cam_base (camera calibration is assumed known)."""
+        cam = str(cam)
+        frame = self._frames.get(cam)
+        if frame is None:
+            raise RuntimeError(f"pixel_to_base({cam!r}): call get_rgbd({cam!r}) first")
+        if depth is None:
+            h, w = frame["depth"].shape
+            ui, vi = int(round(float(u))), int(round(float(v)))
+            if not (0 <= ui < w and 0 <= vi < h):
+                raise ValueError(f"pixel ({u}, {v}) outside the {w}x{h} image")
+            depth = float(frame["depth"][vi, ui])
+        from sim.sim_robot import unproject   # pure numpy helper; the math is the same on the real cameras
+        p = unproject(frame["K"], frame["T_cam_base"], float(u), float(v), float(depth))
+        self._record("pixel_to_base", {"cam": cam, "u": round(float(u), 1), "v": round(float(v), 1),
+                                       "depth": round(float(depth), 4)}, p)
+        return p
+
     def home(self) -> None:
         """home(): move the arm back to its home configuration (blocking). Does not change the gripper."""
         self._check_time()
@@ -202,11 +271,16 @@ class SkillAPI:
 
 API_NAMES = ["get_object_pose", "get_ee_pose", "move_ee", "move_ee_relative", "grasp", "release",
              "get_gripper_width", "is_grasped", "home", "sleep"]
+API_NAMES_BY_MODE = {
+    "privileged": API_NAMES,
+    "implementor": ["get_rgbd", "pixel_to_base", "get_ee_pose", "move_ee", "move_ee_relative", "grasp", "release",
+                    "get_gripper_width", "is_grasped", "home", "sleep"],
+}
 
 
-def api_docs() -> str:
+def api_docs(mode: str = "privileged") -> str:
     """The API docstrings, as shown to the LLM."""
-    return "\n\n".join(" ".join(getattr(SkillAPI, n).__doc__.split()) for n in API_NAMES)
+    return "\n\n".join(" ".join(getattr(SkillAPI, n).__doc__.split()) for n in API_NAMES_BY_MODE[mode])
 
 
 def _short(v: Any) -> Any:
@@ -226,8 +300,14 @@ def _short(v: Any) -> Any:
 # --------------------------------------------------------------------------------------
 # Sandbox
 # --------------------------------------------------------------------------------------
-def check_source(src: str) -> ast.Module:
+def allowed_imports(mode: str = "privileged") -> set:
+    return ALLOWED_IMPORTS | EXTRA_IMPORTS.get(mode, set())
+
+
+def check_source(src: str, mode: str = "privileged") -> ast.Module:
     """Parse the skill and reject forbidden constructs. Returns the AST."""
+    allowed = allowed_imports(mode)
+    hidden = set(API_NAMES) - set(API_NAMES_BY_MODE[mode])     # e.g. get_object_pose in implementor mode
     try:
         tree = ast.parse(src, filename="skill.py")
     except SyntaxError as exc:
@@ -235,13 +315,15 @@ def check_source(src: str) -> ast.Module:
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
-                if alias.name.split(".")[0] not in ALLOWED_IMPORTS:
-                    raise SkillSourceError(f"forbidden import {alias.name!r} (only {sorted(ALLOWED_IMPORTS)})")
+                if alias.name.split(".")[0] not in allowed:
+                    raise SkillSourceError(f"forbidden import {alias.name!r} (only {sorted(allowed)})")
         elif isinstance(node, ast.ImportFrom):
-            if (node.module or "").split(".")[0] not in ALLOWED_IMPORTS or node.level:
-                raise SkillSourceError(f"forbidden import from {node.module!r} (only {sorted(ALLOWED_IMPORTS)})")
+            if (node.module or "").split(".")[0] not in allowed or node.level:
+                raise SkillSourceError(f"forbidden import from {node.module!r} (only {sorted(allowed)})")
         elif isinstance(node, ast.Attribute) and node.attr.startswith("__"):
             raise SkillSourceError(f"forbidden attribute {node.attr!r}")
+        elif isinstance(node, ast.Name) and node.id in hidden:
+            raise SkillSourceError(f"{node.id}() is not available in {mode} mode (no privileged object poses)")
         elif isinstance(node, ast.Name) and (node.id in FORBIDDEN_NAMES or node.id.startswith("__")):
             raise SkillSourceError(f"forbidden name {node.id!r}")
         elif isinstance(node, (ast.Global, ast.Nonlocal)):
@@ -251,23 +333,34 @@ def check_source(src: str) -> ast.Module:
     return tree
 
 
-def _safe_import(name, globals=None, locals=None, fromlist=(), level=0):
-    if level or name.split(".")[0] not in ALLOWED_IMPORTS:
-        raise SkillSourceError(f"forbidden import {name!r}")
-    return __import__(name, globals, locals, fromlist, level)
+def _make_safe_import(allowed: set):
+    def _safe_import(name, globals=None, locals=None, fromlist=(), level=0):
+        if level or name.split(".")[0] not in allowed:
+            raise SkillSourceError(f"forbidden import {name!r}")
+        return __import__(name, globals, locals, fromlist, level)
+    return _safe_import
+
+
+_safe_import = _make_safe_import(ALLOWED_IMPORTS)   # privileged default (tests reference it)
 
 
 def make_namespace(api: SkillAPI) -> Dict[str, Any]:
     ns: Dict[str, Any] = dict(api.functions())
     ns.update({"math": math, "np": np, "numpy": np})
-    ns["__builtins__"] = dict(SAFE_BUILTINS, __import__=_safe_import)
+    if api.mode == "implementor":
+        try:
+            import cv2
+            ns["cv2"] = cv2
+        except ImportError:
+            pass
+    ns["__builtins__"] = dict(SAFE_BUILTINS, __import__=_make_safe_import(allowed_imports(api.mode)))
     ns["__name__"] = "skill"
     return ns
 
 
 def load_skill(src: str, api: SkillAPI) -> Callable[[], Any]:
     """Validate and execute the skill source; return its run() callable."""
-    tree = check_source(src)
+    tree = check_source(src, api.mode)
     ns = make_namespace(api)
     exec(compile(tree, "skill.py", "exec"), ns)  # noqa: S102 - restricted namespace, validated AST
     run = ns.get("run")

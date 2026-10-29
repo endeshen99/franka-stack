@@ -35,13 +35,15 @@ def _alarm(signum, frame):
 
 
 def run_trial(task: Task, skill_src: str, seed: int, wall_timeout: float = WALL_TIMEOUT_S,
-              honest_grasp: bool = False) -> Dict[str, Any]:
+              honest_grasp: bool = False, mode: str = "privileged", depth_noise: bool = False) -> Dict[str, Any]:
     """One trial: reset with ``seed``, run the skill, stop, settle 1 s, judge."""
     robot = task.robot
     rng = np.random.default_rng(seed)
     task.reset(rng)
+    if hasattr(robot, "get_rgbd"):
+        robot.noise_rng = np.random.default_rng(10_000 + seed)     # reproducible sensor noise per trial
     trace: List[Dict[str, Any]] = []
-    api = SkillAPI(robot, task, trace, honest_grasp=honest_grasp)
+    api = SkillAPI(robot, task, trace, honest_grasp=honest_grasp, mode=mode, depth_noise=depth_noise)
     reason: Optional[str] = None
     t_wall = time.time()
     use_alarm = threading.current_thread() is threading.main_thread() and hasattr(signal, "setitimer")
@@ -88,7 +90,7 @@ def run_trial(task: Task, skill_src: str, seed: int, wall_timeout: float = WALL_
         reason = "" if ok else pred_reason
     else:
         ok = False
-    return {
+    out = {
         "seed": int(seed),
         "success": bool(ok),
         "reason": reason,
@@ -98,6 +100,9 @@ def run_trial(task: Task, skill_src: str, seed: int, wall_timeout: float = WALL_
         "trace": trace[-TRACE_KEEP:],
         "n_calls": len(trace),
     }
+    if not ok and api.captures:
+        out["captures"] = api.captures       # implementor feedback images (kept for failed trials only)
+    return out
 
 
 def failure_mode(reason: str) -> str:
@@ -113,10 +118,10 @@ def failure_mode(reason: str) -> str:
 
 
 def run_trials(task: Task, skill_src: str, n: int, seed0: int = 0, verbose: bool = True,
-               honest_grasp: bool = False) -> Dict[str, Any]:
+               honest_grasp: bool = False, mode: str = "privileged", depth_noise: bool = False) -> Dict[str, Any]:
     trials = []
     for i in range(n):
-        r = run_trial(task, skill_src, seed0 + i, honest_grasp=honest_grasp)
+        r = run_trial(task, skill_src, seed0 + i, honest_grasp=honest_grasp, mode=mode, depth_noise=depth_noise)
         trials.append(r)
         if verbose:
             print(f"  trial {i + 1:2d}/{n} seed={r['seed']:<4d} {'OK  ' if r['success'] else 'FAIL'} "
@@ -126,6 +131,8 @@ def run_trials(task: Task, skill_src: str, n: int, seed0: int = 0, verbose: bool
     return {
         "task": task.name,
         "honest_grasp": honest_grasp,
+        "mode": mode,
+        "depth_noise": depth_noise,
         "n": n,
         "successes": successes,
         "success_rate": successes / n if n else 0.0,
@@ -136,8 +143,10 @@ def run_trials(task: Task, skill_src: str, n: int, seed0: int = 0, verbose: bool
 
 def save_results(path: str, results: Dict[str, Any]) -> None:
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    slim = dict(results)
+    slim["trials"] = [{k: v for k, v in t.items() if k != "captures"} for t in results["trials"]]
     with open(path, "w") as f:
-        json.dump(results, f, indent=1)
+        json.dump(slim, f, indent=1)
 
 
 # --------------------------------------------------------------------------------------
@@ -172,6 +181,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--log-dir", default=os.path.join(REPO_ROOT, "logs"))
     ap.add_argument("--honest-grasp", action="store_true",
                     help="object poses freeze between grasp() and release() (what a camera could have seen)")
+    ap.add_argument("--mode", choices=["privileged", "implementor"], default="privileged",
+                    help="implementor: no get_object_pose; the skill perceives with get_rgbd/pixel_to_base (+cv2)")
+    ap.add_argument("--depth-noise", action="store_true", help="--sim: apply the depth sensor noise model")
     args = ap.parse_args(argv)
 
     if args.real:
@@ -184,7 +196,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         src = f.read()
     robot = SimRobot(verbose=False).connect(relative_dynamics_factor=1.0)
     task = make_task(args.task, robot)
-    res = run_trials(task, src, args.trials, args.seed, verbose=True, honest_grasp=args.honest_grasp)
+    res = run_trials(task, src, args.trials, args.seed, verbose=True, honest_grasp=args.honest_grasp,
+                     mode=args.mode, depth_noise=args.depth_noise)
     print(f"{res['successes']}/{res['n']} succeeded ({100 * res['success_rate']:.0f}%)  "
           f"failure modes: {res['failure_modes'] or '-'}")
     robot.close()

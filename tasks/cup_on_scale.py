@@ -157,6 +157,46 @@ class CupOnScale(Task):
         return False
 
     # ----- prompt facts --------------------------------------------------------------
+    def implementor_facts(self) -> dict:
+        """Scene facts for implementor mode (no object poses; what the cameras see)."""
+        st = self.robot.get_state()
+        return {
+            "frames": "robot base frame = world origin, +x forward (away from the base), +z up; metres, radians",
+            "table": "table top at z = 0.0, light wood texture (beige/tan with grain); objects rest on it",
+            "cup": f"red cylinder (saturated red, RGB about (240, 15, 15)), diameter ~{2 * CUP_R:.2f} m, height "
+                   f"~{CUP_H:.2f} m, upright somewhere in front of the robot (x 0.40-0.55, y -0.15 to -0.05); "
+                   "its exact position is unknown and changes every trial",
+            "scale": f"dark grey box {2 * SCALE_HALF[0]:.2f} x {2 * SCALE_HALF[1]:.2f} x {2 * SCALE_HALF[2]:.2f} m, "
+                     f"top at z = {2 * SCALE_HALF[2]:.2f}; nominally near x = {SCALE_CENTER[0]}, y = {SCALE_CENTER[1]} "
+                     "(to the robot's left); confirm it from the cameras",
+            "cameras": {
+                "shoulder": "ZED 2i on the tabletop, ~1.0 m in front of the base, 0.35 m to the left, 0.6 m up, "
+                            "looking back at the workspace pitched 30 deg down; 640x360, HFOV 110 deg. Sees the "
+                            "whole table, the cup, the scale and the robot behind them. Nominal pose; "
+                            "T_cam_base comes with every frame",
+                "wrist": "RealSense D405 on the hand, ~5 cm behind the flange and 6 cm to the side, looking along "
+                         "the gripper approach axis (down when the hand points down); 640x480, HFOV 87 deg. The "
+                         "hand itself occludes the left ~third of the image; valid depth 0.07-0.50 m (outside that "
+                         "range depth is NaN on the real sensor). At home the table is ~0.64 m away",
+            },
+            "images": "get_rgbd returns rgb[v, u] uint8 RGB and depth[v, u] float32 metres along the optical axis "
+                      "(NaN = invalid); pixel_to_base(cam, u, v) turns a pixel of the last frame into base-frame "
+                      "xyz using the frame's K and T_cam_base. Depth at a surface pixel gives a point ON the surface, "
+                      "not the object centre",
+            "robot": f"starts at home with the EE at {np.round(st['ee_pos'], 3).tolist()} pointing straight down, "
+                     "gripper open. Top-down orientation quat_xyzw = (1, 0, 0, 0); move_ee(pos) with quat=None "
+                     "keeps the current orientation",
+            "gripper": "parallel jaw, max opening 0.080 m, fingers close along the EE y axis. The EE position is "
+                       "between the finger pads; the pads extend ~1 cm above and below it, the palm's lowest point "
+                       "is 3.3 cm above it: to grasp, the EE must be >= 3.3 cm below the object's top and the pads "
+                       ">= 1 cm above the table. grasp() closes until the fingers stall (force limited); release() "
+                       "opens fully (~0.8 s)",
+            "workspace": "targets roughly x in [0.25, 0.70], |y| <= 0.40, z in [0.02, 0.60] with the top-down "
+                         "orientation; unreachable targets raise (fails the trial)",
+            "time": f"{self.time_limit_s:.0f} s of simulated time per trial; dyn=0.2 moves at 20 % of the limits "
+                    "(a 20 cm move takes ~1 s); each get_rgbd costs no sim time",
+        }
+
     def scene_facts(self) -> str:
         st = self.robot.get_state()
         home = np.round(st["ee_pos"], 3).tolist()

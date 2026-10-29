@@ -28,7 +28,11 @@ def main() -> int:
     ap.add_argument("--headless", action="store_true", help="no viewer; write a PNG of the final state")
     ap.add_argument("--out", default=None, help="PNG path (default logs/replay_<skill>_<seed>.png)")
     ap.add_argument("--hold", type=float, default=3.0, help="viewer: seconds to hold after the trial")
+    ap.add_argument("--honest-grasp", action="store_true")
+    ap.add_argument("--mode", choices=["privileged", "implementor"], default="privileged")
+    ap.add_argument("--depth-noise", action="store_true")
     args = ap.parse_args()
+    kw = dict(honest_grasp=args.honest_grasp, mode=args.mode, depth_noise=args.depth_noise)
 
     with open(args.skill) as f:
         src = f.read()
@@ -36,7 +40,7 @@ def main() -> int:
     task = make_task(args.task, robot)
 
     if args.headless:
-        r = run_trial(task, src, args.seed)
+        r = run_trial(task, src, args.seed, **kw)
         out = args.out or os.path.join("logs", f"replay_{os.path.splitext(os.path.basename(args.skill))[0]}_{args.seed}.png")
         write_png(out, robot.render("scene_cam"))
         print(f"seed {r['seed']}: {'SUCCESS' if r['success'] else 'FAIL ' + r['reason']} after {r['sim_time']} s "
@@ -67,7 +71,7 @@ def main() -> int:
 
         robot.step_callback = on_step
         try:
-            r = run_trial(task, src, args.seed)
+            r = run_trial(task, src, args.seed, **kw)
             print(f"seed {r['seed']}: {'SUCCESS' if r['success'] else 'FAIL ' + r['reason']} after {r['sim_time']} s")
             t_end = time.time()
             while viewer.is_running() and time.time() - t_end < args.hold:
