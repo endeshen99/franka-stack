@@ -45,6 +45,10 @@ Guards
   that runs away on its own (as the arm did on 2026-10-28 21:51).
 * ``--require-home`` (default on): refuse to start unless every joint is within ``--home-tol-deg`` of
   HOME_Q; prints current vs expected. ``--no-require-home`` overrides.
+* ``--home-first``: after connecting and before the home check / alignment check, print current vs HOME_Q,
+  ask ("Arm will move to HOME - Enter to continue, q to quit") and run ``robot.home()`` (blocking
+  JointMotion at ``--home-dyn`` x ``--robot-dyn``). The home check that follows is then satisfied.
+  MOVES THE ARM: hand on the E-stop. Exit code 4 if you quit at the prompt.
 * Alignment check (default on with a real controller, ``--no-align`` skips): before the clutch is ever
   allowed, the operator moves the hand forward / left / up ~10 cm with the grip NOT engaged; the mapped
   directions must come out as robot +x / +y / +z (how the operator experiences them from the beside
@@ -57,6 +61,11 @@ trigger, A/B; it prints PASS/FAIL per step and suggests an axis map if the axis 
 ``--log PATH`` (default ``logs/teleop_YYYYmmdd_HHMMSS.csv``) writes one CSV row per servo tick in both
 modes: timestamp, raw controller pos/quat, buttons, clutch, mapped delta, target pose, actual EE pose,
 gripper width and (in check mode) the current step id.
+
+``--tracking-report`` re-reads that log at exit and prints: mean / 95th-percentile / max target-vs-actual
+distance while clutched; the lag after the target stops moving (time until the EE is within 5 mm of it,
+mean over all stop events, including releases while moving); and the settled error 2 s after each
+release (``TrackingReport`` below; also usable offline on any ``logs/teleop_*.csv``).
 
 Nothing talks to 172.16.0.2 or to adb unless the matching flag is passed:
 ``--robot-run`` connects to the arm, ``--fake-controller`` avoids OculusReader entirely.
@@ -94,6 +103,10 @@ ENGAGE_MAX_DEG = 30.0        # engage guard: first-tick orientation error [deg]
 TRACK_MAX_M = 0.10           # tracking guard: measured EE vs last commanded target [m]
 TRACK_MAX_DEG = 45.0         # tracking guard [deg]
 HOME_TOL_DEG = 5.0           # --require-home: per-joint tolerance around HOME_Q
+HOME_DYN = 0.5               # --home-first: per-motion dynamics factor of the homing JointMotion (x --robot-dyn)
+REPORT_SETTLE_M = 0.005      # --tracking-report: "within 5 mm" for the lag measurement
+REPORT_SETTLE_AFTER_S = 2.0  # --tracking-report: settled error is read this long after each release
+REPORT_MOVE_MPS = 0.01       # --tracking-report: target speed below this counts as "stopped"
 PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_LOG_DIR = os.path.join(PROJECT_DIR, "logs")
 AXIS_NAMES = "xyz"
@@ -1224,6 +1237,210 @@ class AlignmentCheck:
         return False
 
 
+def home_first(robot, tol_rad: float, dynamics: float = HOME_DYN, robot_dyn: Optional[float] = None,
+               ask: Optional[Callable[[str], str]] = None) -> int:
+    """``--home-first``: show current vs HOME_Q, ask, then ``robot.home()`` (blocking). MOVES THE ARM.
+
+    Returns 0 when homed, 4 when the operator quit at the prompt (nothing moved), 2 when home() raised.
+    """
+    ok, _ = check_home(robot, tol_rad)
+    if ok:
+        print("[teleop] --home-first: already within tolerance of HOME_Q; homing anyway to the exact pose")
+    eff = f"{dynamics:g}" if robot_dyn is None else f"{dynamics:g} x robot {robot_dyn:g} = {dynamics * robot_dyn:.3f}"
+    print(f"[teleop] Arm will move to HOME \u2014 Enter to continue, q to quit   "
+          f"(blocking JointMotion, relative dynamics {eff}; hand on the E-stop)")
+    try:
+        ans = (ask or input)("> ")        # resolved at call time so tests can patch builtins.input
+    except EOFError:
+        ans = "q"
+    if ans.strip().lower().startswith("q"):
+        print("[teleop] quit at the home prompt; nothing moved")
+        return 4
+    print("[teleop] homing...")
+    t0 = time.time()
+    try:
+        robot.home(blocking=True, dynamics=dynamics)
+    except Exception as exc:  # noqa: BLE001  (a reflex / error state must be reported, not raised through main)
+        print(f"[teleop] home() FAILED after {time.time() - t0:.1f} s: {exc} -- recover in Desk / robot.recover() and retry")
+        return 2
+    print(f"[teleop] home() done in {time.time() - t0:.1f} s")
+    return 0
+
+
+# --------------------------------------------------------------------------------------
+# Tracking report (computed from the servo log CSV)
+# --------------------------------------------------------------------------------------
+def load_servo_log(path: str) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Read a teleop CSV -> (t_rel [s], clutch [bool], target xyz [m], EE xyz [m]); missing cells are NaN."""
+    t, clutch, tgt, ee = [], [], [], []
+
+    def f(v):
+        return float(v) if v not in ("", None) else float("nan")
+
+    with open(path, newline="") as fh:
+        for row in csv.DictReader(fh):
+            t.append(f(row["t_rel"]))
+            clutch.append(row.get("clutch", "") in ("1", "True", "true"))
+            tgt.append([f(row["tgt_x"]), f(row["tgt_y"]), f(row["tgt_z"])])
+            ee.append([f(row["ee_x"]), f(row["ee_y"]), f(row["ee_z"])])
+    return (np.asarray(t, dtype=float), np.asarray(clutch, dtype=bool),
+            np.asarray(tgt, dtype=float).reshape(-1, 3), np.asarray(ee, dtype=float).reshape(-1, 3))
+
+
+@dataclass
+class ReleaseResult:
+    index: int                    # release number (1-based)
+    t_release: float              # t_rel of the first unclutched row
+    err_at_release_m: float       # |target - EE| on the last clutched row
+    err_settled_m: Optional[float]  # |target - EE| settle_after_s later (None = not evaluated)
+    note: str = ""
+
+
+@dataclass
+class TrackingReport:
+    """Target-vs-actual statistics from one servo log. Build with ``from_csv`` or ``compute``."""
+
+    path: str
+    rows: int
+    duration_s: float
+    clutched_s: float
+    segments: int
+    n_err: int
+    err_mean_m: float
+    err_p95_m: float
+    err_max_m: float
+    lags_s: List[float]
+    lag_interrupted: int          # target started moving again before the EE settled
+    lag_unsettled: int            # log ended / new latch before the EE settled
+    releases: List[ReleaseResult]
+    settle_m: float = REPORT_SETTLE_M
+    settle_after_s: float = REPORT_SETTLE_AFTER_S
+    move_mps: float = REPORT_MOVE_MPS
+
+    @property
+    def lag_mean_s(self) -> float:
+        return float(np.mean(self.lags_s)) if self.lags_s else float("nan")
+
+    @classmethod
+    def from_csv(cls, path: str, **kw) -> "TrackingReport":
+        t, clutch, tgt, ee = load_servo_log(path)
+        return cls.compute(t, clutch, tgt, ee, path=path, **kw)
+
+    @classmethod
+    def compute(cls, t, clutch, tgt, ee, path: str = "", settle_m: float = REPORT_SETTLE_M,
+                settle_after_s: float = REPORT_SETTLE_AFTER_S, move_mps: float = REPORT_MOVE_MPS) -> "TrackingReport":
+        t = np.asarray(t, dtype=float)
+        clutch = np.asarray(clutch, dtype=bool)
+        tgt = np.asarray(tgt, dtype=float).reshape(-1, 3)
+        ee = np.asarray(ee, dtype=float).reshape(-1, 3)
+        n = len(t)
+        have = np.all(np.isfinite(tgt), axis=1) & np.all(np.isfinite(ee), axis=1)
+        err = np.full(n, np.nan)
+        err[have] = np.linalg.norm(tgt[have] - ee[have], axis=1)
+
+        # 1. target-vs-actual distance while clutched
+        sel = clutch & have
+        e = err[sel]
+        n_err = int(sel.sum())
+        err_mean = float(e.mean()) if n_err else float("nan")
+        err_p95 = float(np.percentile(e, 95)) if n_err else float("nan")
+        err_max = float(e.max()) if n_err else float("nan")
+
+        # clutched segments
+        starts = [i for i in range(n) if clutch[i] and (i == 0 or not clutch[i - 1])]
+        ends = [i for i in range(n) if clutch[i] and (i == n - 1 or not clutch[i + 1])]
+        clutched_s = float(sum(t[b] - t[a] for a, b in zip(starts, ends)))
+
+        # 2. lag: target "moving" = displacement between consecutive clutched rows faster than move_mps
+        moving = np.zeros(n, dtype=bool)
+        for i in range(1, n):
+            if clutch[i] and clutch[i - 1] and np.all(np.isfinite(tgt[i])) and np.all(np.isfinite(tgt[i - 1])):
+                dt = t[i] - t[i - 1]
+                if dt > 0:
+                    moving[i] = np.linalg.norm(tgt[i] - tgt[i - 1]) / dt > move_mps
+        events = []
+        for i in range(1, n):
+            if not (clutch[i - 1] and moving[i - 1]):
+                continue
+            if (clutch[i] and not moving[i]) or not clutch[i]:   # stopped while clutched, or released while moving
+                events.append(i)
+        lags: List[float] = []
+        interrupted = unsettled = 0
+        for i in events:
+            j = i
+            outcome = "unsettled"
+            while j < n:
+                if j > i and clutch[j] and not clutch[j - 1]:
+                    break                                          # new latch: the target was reset to the EE
+                if j > i and moving[j]:
+                    outcome = "interrupted"
+                    break
+                if have[j] and err[j] <= settle_m:
+                    lags.append(float(t[j] - t[i]))
+                    outcome = "settled"
+                    break
+                j += 1
+            if outcome == "interrupted":
+                interrupted += 1
+            elif outcome == "unsettled":
+                unsettled += 1
+
+        # 3. settled error settle_after_s after each release
+        releases: List[ReleaseResult] = []
+        for i in range(1, n):
+            if not (clutch[i - 1] and not clutch[i]):
+                continue
+            t_r = float(t[i])
+            at_rel = float(err[i - 1]) if have[i - 1] else float("nan")
+            k = next((k for k in range(i, n) if t[k] >= t_r + settle_after_s), None)
+            relatch = next((k2 for k2 in range(i, (k if k is not None else n - 1) + 1) if clutch[k2]), None)
+            if relatch is not None:
+                res = ReleaseResult(len(releases) + 1, t_r, at_rel, None,
+                                    f"not evaluated: re-latched {t[relatch] - t_r:.1f} s after release")
+            elif k is None:
+                res = ReleaseResult(len(releases) + 1, t_r, at_rel, None,
+                                    f"not evaluated: log ended {t[-1] - t_r:.1f} s after release")
+            elif not have[k]:
+                res = ReleaseResult(len(releases) + 1, t_r, at_rel, None, "not evaluated: no pose data")
+            else:
+                res = ReleaseResult(len(releases) + 1, t_r, at_rel, float(err[k]))
+            releases.append(res)
+
+        return cls(path=path, rows=n, duration_s=float(t[-1] - t[0]) if n else 0.0, clutched_s=clutched_s,
+                   segments=len(starts), n_err=n_err, err_mean_m=err_mean, err_p95_m=err_p95, err_max_m=err_max,
+                   lags_s=lags, lag_interrupted=interrupted, lag_unsettled=unsettled, releases=releases,
+                   settle_m=settle_m, settle_after_s=settle_after_s, move_mps=move_mps)
+
+    def format(self) -> str:
+        mm = 1000.0
+        out = [f"[teleop] tracking report: {self.path or '(arrays)'} ({self.rows} rows, {self.duration_s:.1f} s, "
+               f"clutched {self.clutched_s:.1f} s in {self.segments} segment(s))"]
+        if self.n_err:
+            out.append(f"  target-vs-actual distance while clutched: mean {self.err_mean_m * mm:.1f} mm, "
+                       f"p95 {self.err_p95_m * mm:.1f} mm, max {self.err_max_m * mm:.1f} mm ({self.n_err} samples)")
+        else:
+            out.append("  target-vs-actual distance while clutched: no clutched samples")
+        n_ev = len(self.lags_s) + self.lag_interrupted + self.lag_unsettled
+        if self.lags_s:
+            out.append(f"  lag after the target stops (until the EE is within {self.settle_m * mm:.0f} mm): "
+                       f"mean {self.lag_mean_s:.2f} s over {len(self.lags_s)} of {n_ev} stop events "
+                       f"(median {float(np.median(self.lags_s)):.2f}, max {max(self.lags_s):.2f} s); "
+                       f"{self.lag_interrupted} interrupted by new motion, {self.lag_unsettled} never settled")
+        else:
+            out.append(f"  lag after the target stops: no settled stop events ({n_ev} events: "
+                       f"{self.lag_interrupted} interrupted, {self.lag_unsettled} never settled)")
+        out.append(f"  settled error {self.settle_after_s:.1f} s after release:")
+        if not self.releases:
+            out.append("    (no releases)")
+        for r in self.releases:
+            at = f"{r.err_at_release_m * mm:.1f} mm at release" if math.isfinite(r.err_at_release_m) else "n/a at release"
+            if r.err_settled_m is None:
+                out.append(f"    #{r.index} t={r.t_release:.1f} s: {r.note} ({at})")
+            else:
+                out.append(f"    #{r.index} t={r.t_release:.1f} s: {r.err_settled_m * mm:.1f} mm ({at})")
+        return "\n".join(out)
+
+
 # --------------------------------------------------------------------------------------
 # CLI
 # --------------------------------------------------------------------------------------
@@ -1282,6 +1499,17 @@ def main(argv=None) -> int:
     ap.add_argument("--require-home", action=argparse.BooleanOptionalAction, default=True,
                     help="refuse to start unless every joint is within --home-tol-deg of HOME_Q (default on)")
     ap.add_argument("--home-tol-deg", type=float, default=HOME_TOL_DEG)
+    ap.add_argument("--home-first", action="store_true",
+                    help="after connecting and before the home / alignment checks: print current vs HOME_Q, wait for "
+                         "Enter (q quits, exit code 4), then robot.home() as a blocking JointMotion at --home-dyn x "
+                         "--robot-dyn. MOVES THE ARM. The home check is satisfied by it.")
+    ap.add_argument("--home-dyn", type=float, default=HOME_DYN,
+                    help=f"--home-first: per-motion relative dynamics factor of the homing move (default {HOME_DYN:g}, "
+                         "multiplied by --robot-dyn)")
+    ap.add_argument("--tracking-report", action="store_true",
+                    help="at exit, re-read the servo log and print mean/p95 target-vs-actual distance while clutched, "
+                         f"the lag until the EE is within {REPORT_SETTLE_M * 1000:.0f} mm after the target stops, and "
+                         f"the settled error {REPORT_SETTLE_AFTER_S:g} s after each release")
     ap.add_argument("--align", action=argparse.BooleanOptionalAction, default=None,
                     help="run the forward/left/up alignment check before the clutch is allowed (default: on with a "
                          "real controller, off with --fake-controller / --check)")
@@ -1343,7 +1571,12 @@ def main(argv=None) -> int:
              if args.servo_mode == "impedance" else
              f" (effective dyn capped at {POSE_SERVO_MAX_EFFECTIVE_DYN}, target clamped to the measured pose)"))
 
-    # -- known start pose
+    # -- optional homing move, then the known-start-pose check (which --home-first satisfies)
+    if args.home_first:
+        rc = home_first(robot, math.radians(args.home_tol_deg), dynamics=args.home_dyn, robot_dyn=args.robot_dyn)
+        if rc != 0:
+            robot.close()
+            return rc
     if args.require_home:
         ok, _ = check_home(robot, math.radians(args.home_tol_deg))
         if not ok:
@@ -1397,6 +1630,11 @@ def main(argv=None) -> int:
 
     print("[teleop] hold side grip to move, trigger = gripper, A/B = stop (joystick click does nothing)")
     tp.run(duration=None if args.fake_controller else args.duration)
+    if args.tracking_report:
+        try:
+            print(TrackingReport.from_csv(logger.path).format())
+        except Exception as exc:  # noqa: BLE001  (a report failure must not hide a clean run)
+            print(f"[teleop] tracking report failed: {exc}")
     if args.tau_monitor and hasattr(robot, "tau_peak"):
         print(f"[teleop] tau_monitor: peak |tau_J| per joint {np.round(robot.tau_peak, 2).tolist()} Nm = "
               f"{np.round(robot.tau_peak_frac, 2).tolist()} of the FR3 limits; "

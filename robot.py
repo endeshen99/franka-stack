@@ -413,8 +413,9 @@ class FrankaArm:
         motion = fk.CartesianMotion(fk.Affine(T), fk.ReferenceType.Absolute, relative_dynamics_factor=float(dynamics))
         self._require().move(motion, asynchronous=not blocking)
 
-    def home(self, blocking: bool = True) -> None:
-        self.move_joints(HOME_Q, blocking=blocking)
+    def home(self, blocking: bool = True, dynamics: float = 1.0) -> None:
+        """JointMotion to HOME_Q. ``dynamics`` is the per-motion factor (multiplied by the global one)."""
+        self.move_joints(HOME_Q, blocking=blocking, dynamics=dynamics)
 
     def wait(self, timeout: Optional[float] = None) -> bool:
         """Join the running motion. Re-raises errors from async motions (per franky docs)."""
@@ -745,9 +746,9 @@ class FakeRobot:
         self._target_pose = T.copy()
         self._moving = not blocking
 
-    def home(self, blocking: bool = True) -> None:
-        self._say("home()")
-        self.move_joints(HOME_Q, blocking=blocking)
+    def home(self, blocking: bool = True, dynamics: float = 1.0) -> None:
+        self._say(f"home(blocking={blocking}, dynamics={dynamics})")
+        self.move_joints(HOME_Q, blocking=blocking, dynamics=dynamics)
         self._pose = HOME_POSE.copy()
         self._target_pose = HOME_POSE.copy()
 

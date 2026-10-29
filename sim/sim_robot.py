@@ -642,9 +642,9 @@ class SimRobot:
         if blocking:
             self.wait()
 
-    def home(self, blocking: bool = True) -> None:
-        self._say("home()")
-        self.move_joints(HOME_Q, blocking=blocking)
+    def home(self, blocking: bool = True, dynamics: float = 1.0) -> None:
+        self._say(f"home(dynamics={dynamics})")
+        self.move_joints(HOME_Q, blocking=blocking, dynamics=dynamics)
 
     def wait(self, timeout: Optional[float] = None) -> bool:
         return self._run_until(lambda: self._traj is None, timeout)

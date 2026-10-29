@@ -28,6 +28,7 @@ stack on a laptop without franky.
 | `tests/test_sim_robot.py` | `SimRobot`: scene loads, home/move_ee accuracy, grasp lifts the cup, state dict matches `FakeRobot`, servo convergence, realtime mode. |
 | `tests/test_teleop.py` | Offline checks of the teleop frame mapping, clamps and gripper debounce. |
 | `tests/test_teleop_dof.py` | 4/6-DOF convention, relative-on-engage, engage/tracking guards, `--require-home`, alignment check. |
+| `tests/test_teleop_home_report.py` | `--home-first` prompt / blocking slow home / exit codes; `--tracking-report` statistics on synthetic arrays and on a FakeRobot servo log. |
 | `tests/test_check_mode.py` | Axis-map syntax, axis-map suggestion logic, retired calib file is ignored with a warning. |
 | `logs/teleop_*.csv` | One row per servo tick from every teleop run (normal and `--check`): controller pose/buttons, clutch, mapped delta, target, actual EE, gripper width, check step id. |
 
@@ -98,6 +99,10 @@ measured EE pose are latched as a pair; the target is the latched EE pose plus t
   This is the net against a controller that runs away on its own.
 * `--require-home` (default; `--no-require-home` to override): refuse to start unless all joints are
   within `--home-tol-deg 5` of HOME_Q, printing current vs expected joints.
+* `--home-first`: after connecting and before the home / alignment checks, print current vs HOME_Q, wait
+  for Enter ("Arm will move to HOME"; `q` quits with exit code 4, nothing moved), then `robot.home()` as a
+  blocking JointMotion at `--home-dyn 0.5` x `--robot-dyn` (0.05 of full dynamics by default). The home
+  check that follows is satisfied by it. This moves the arm: hand on the E-stop.
 * Alignment check (default with a real controller; `--no-align` skips): before the clutch can ever
   engage, move the hand forward / left / up ~10 cm with the grip *not* held. Each displacement mapped
   through the stance map must be dominated by robot +x / +y / +z, i.e. the directions as you experience
@@ -106,16 +111,17 @@ measured EE pose are latched as a pair; the target is the latched EE pose plus t
   frame is yawed, so recenter the headset (hold the Oculus button) while facing +x and re-run; if up or
   the handedness is wrong the stance map does not match where you stand (`--axis-map`). Exit code 3.
 
-**Session procedure.** Stand beside the robot facing +x. Recenter the headset facing +x. Home the arm.
-Start `teleop.py --robot-run` (4-DOF). Pass the home check and the alignment check. Grip, move a little,
-release. Only then work. `--check --fake-controller` is the longer offline self-test (grip,
+**Session procedure.** Stand beside the robot facing +x. Recenter the headset facing +x. Start
+`teleop.py --robot-run --home-first` (4-DOF); confirm the homing move at the prompt, or home the arm
+yourself and start without the flag. Pass the home check and the alignment check. Grip, move a little,
+release. Only then work. Add `--tracking-report` to get the tracking statistics printed at exit. `--check --fake-controller` is the longer offline self-test (grip,
 forward/left/up through the full clutch path, release, re-grip, trigger, A/B) on FakeRobot.
 
 Options: `--pos-scale 0.5 --rot-scale 1.0 --alpha 0.3 --max-step-m 0.02 --max-step-deg 5
 --axis-map "x:-z,y:-x,z:y" --servo-hz 30 --input-hz 60 --collision-nm 20 --collision-n 20
 --servo-mode impedance|pose --k-trans 400 --k-rot 30 --tau-frac 0.5 --error-clip-m 0.03 --error-clip-deg 10
 --posture-stiffness 5 --trigger-on 0.3 --trigger-off 0.2 --engage-max-m 0.05 --engage-max-deg 30
---track-max-m 0.10 --track-max-deg 45 --home-tol-deg 5`
+--track-max-m 0.10 --track-max-deg 45 --home-tol-deg 5 --home-dyn 0.5`
 (collision thresholds also on `wrist_wiggle.py`; Franka factory 20/20, franky's own default 20/30).
 After a servo error or a guard trip the clutch drops and the grip is ignored until released and re-pressed.
 
@@ -125,7 +131,11 @@ controller position + quaternion (xyzw, headset frame), buttons (`btn_A/B/RJ/RG/
 `grip_analog`, `js_x/y`), `clutch`, `gripper_cmd_closed`, mapped delta in the base frame (`d_x/y/z`,
 `drot_x/y/z` rotvec, raw target minus latched EE), smoothed target pose (`tgt_*`), actual EE pose
 (`ee_*`), `gripper_width`, `rezero_count` (ignored joystick clicks), `latch_count`, `has_errors`,
-`errors` (libfranka error names). A franky exception in the servo loop is printed and releases the
+`errors` (libfranka error names). `--tracking-report` re-reads this log at exit and prints the mean /
+95th-percentile / max target-vs-actual distance while clutched, the lag after the target stops (time until
+the EE is within 5 mm, averaged over all stop events, a release while moving included) and the settled
+error 2 s after each release; `teleop.TrackingReport.from_csv(path).format()` gives the same report for
+any older log. A franky exception in the servo loop is printed and releases the
 clutch; a robot error state prints `[teleop] ROBOT ERROR: ...` once when it appears.
 `FrankaArm.gripper_width` polls the hand at most every 0.5 s.
 
