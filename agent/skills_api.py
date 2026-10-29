@@ -35,7 +35,8 @@ SAFE_BUILTINS = {n: getattr(builtins, n) for n in (
 )}
 GRASP_WAIT_S = 3.0
 OPEN_WIDTH = 0.08
-MAX_MOVE_M = 0.30          # per-move cap: targets farther than this from the current EE are rejected
+MAX_MOVE_M = 0.45          # per-move cap: guards against a runaway single command (a typo'd metre, a bad
+                           # unit), not against a normal home-to-workspace reach (~0.33-0.41 m)
 REACH_TOL_M = 0.01         # after a blocking move the EE must be within this of the target ...
 REACH_TOL_DEG = 5.0        # ... and this in orientation, else the trial ends with move_not_reached_<dist>
 CONTACT_STEP_M = 0.005     # move_down_until_contact increment
@@ -172,9 +173,10 @@ class SkillAPI:
         """move_ee(pos, quat=None, dyn=0.2): move the end-effector in a straight line to pos (length 3, base
         frame) with orientation quat_xyzw, blocking until it arrives. quat=None keeps the current
         orientation. dyn in (0, 1] scales speed (fraction of the robot's velocity limits). Raises if the
-        target is unreachable or farther than 0.30 m from the current position (break long paths into
-        steps). If the arm ends more than 1 cm / 5 deg from the target (blocked by an object), the trial
-        ends with move_not_reached."""
+        target is unreachable or farther than 0.45 m from the current position: that cap catches a runaway
+        single command (wrong units, a typo), not a normal reach from home into the workspace, which is
+        0.33-0.41 m; break genuinely long paths into steps. If the arm ends more than 1 cm / 5 deg from the
+        target (blocked by an object), the trial ends with move_not_reached."""
         self._check_time()
         pos = np.asarray(pos, dtype=float).reshape(3)
         if quat is None:
@@ -193,7 +195,7 @@ class SkillAPI:
     def move_ee_relative(self, dpos: Sequence[float], dyaw_deg: float = 0.0, dyn: float = 0.2) -> None:
         """move_ee_relative(dpos, dyaw_deg=0, dyn=0.2): move the end-effector by dpos (length 3, base frame,
         e.g. [0, 0, 0.1] = 10 cm up) and rotate it by dyaw_deg about the base z axis, blocking. Same
-        0.30 m per-move cap and 1 cm / 5 deg reach check as move_ee."""
+        0.45 m per-move cap and 1 cm / 5 deg reach check as move_ee."""
         self._check_time()
         cur = self.robot.get_state()["ee_pose"]
         T = ee_delta_to_pose(cur, np.asarray(dpos, dtype=float).reshape(3), [0.0, 0.0, math.radians(float(dyaw_deg))])

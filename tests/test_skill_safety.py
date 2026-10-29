@@ -32,13 +32,13 @@ def task(sim):
 def test_move_cap_rejects_long_moves_and_tells_the_agent_to_step(task):
     api = S.SkillAPI(task.robot, task)
     with pytest.raises(ValueError, match="exceeds the per-move cap.*break the path into steps"):
-        api.move_ee([0.45, -0.10, 0.10], (1, 0, 0, 0))      # 0.42 m from home
-    api.move_ee([0.45, -0.10, 0.30], (1, 0, 0, 0))          # 0.26 m: fine
+        api.move_ee([0.60, -0.30, 0.05], (1, 0, 0, 0))      # 0.61 m from home: a runaway command
+    api.move_ee([0.45, -0.10, 0.10], (1, 0, 0, 0))          # 0.42 m: a normal home-to-workspace reach
     with pytest.raises(ValueError, match="per-move cap"):
-        api.move_ee_relative([0.0, 0.35, 0.0])
+        api.move_ee_relative([0.0, 0.50, 0.0])
     loose = S.SkillAPI(task.robot, task, max_move_m=1.0)
-    loose.move_ee([0.45, -0.10, 0.10], (1, 0, 0, 0))        # cap raised: allowed
-    assert "0.30 m" in S.api_docs()
+    loose.move_ee([0.60, -0.30, 0.10], (1, 0, 0, 0))        # cap raised: allowed
+    assert "0.45 m" in S.api_docs() and S.MAX_MOVE_M == 0.45
 
 
 def test_reach_check_ends_trial_when_blocked(task):

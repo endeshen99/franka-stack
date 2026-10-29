@@ -15,19 +15,16 @@ def run():
     cx, cy, cz = cup_pos
     grasp_z = cz + GRASP_ABOVE_CENTER
 
-    # approach from above, descend, grasp. Every move stays under the 0.30 m per-move cap: from home
-    # (0.31, 0, 0.49) go to a waypoint 0.40 m above the table first, then down.
-    move_ee([cx, cy, 0.40], TOP_DOWN)
+    # approach from above, descend, grasp
     move_ee([cx, cy, grasp_z + APPROACH], TOP_DOWN)
     move_ee([cx, cy, grasp_z], TOP_DOWN)
     if not grasp():
         raise RuntimeError("grasp failed")
 
-    # lift, carry over the scale (via the midpoint: cup-to-scale can exceed 0.30 m)
+    # lift, carry over the scale
     move_ee([cx, cy, grasp_z + APPROACH])
     scale_top_z = scale_pos[2] + SCALE_HALF_H
     place_z = scale_top_z + CUP_H / 2 + GRASP_ABOVE_CENTER + PLACE_CLEARANCE   # EE height with the cup base on the scale
-    move_ee([(cx + scale_pos[0]) / 2, (cy + scale_pos[1]) / 2, grasp_z + APPROACH])
     move_ee([scale_pos[0], scale_pos[1], grasp_z + APPROACH])
 
     # lower, release, retreat straight up

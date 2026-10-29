@@ -115,3 +115,14 @@ With `--max-move-m 0.30` on: reference 0/20 (all cap; after adding a waypoint 20
 Every Sonnet skill was practised without the cap and takes one long hop from home to above the object. Either
 the cap is raised for the first run or the skills are re-practised with the cap active; the prompt now states
 the cap and recommends `move_down_until_contact` for placing.
+
+## 2026-10-29 — Cap raised to 0.45 m: all skills back to their pre-cap numbers
+
+Commit: this entry's commit. Command:
+`python agent/runner.py --skill <skill> --sim [--mode implementor] [--honest-grasp|--depth-noise] --trials 20`
+reference (original single move) 20/20, reference stepped 20/20, v2 honest 20/20, implementor clean / noisy /
+jitter 20/20 each. Nothing was rejected: the longest practised move is 0.41 m.
+
+The cap exists to stop a runaway single command (wrong units, a typo'd coordinate), not a normal reach from
+home into the workspace, which is 0.33–0.41 m; 0.30 made the guard indistinguishable from a path-planning
+rule and would have failed every practised skill on the real arm at its first move.

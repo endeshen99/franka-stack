@@ -285,10 +285,13 @@ error, and asks you to score the trial. Logs: `logs/real_<timestamp>_<task>/resu
 (trial, success, reason, duration_s, errors) and `trial_NN_state.csv` (EE pose + gripper width at
 10 Hz, teleop CSV style).
 
-Safety caps (all backends, defaults on; `--max-move-m 0.30 --reach-tol-m 0.01 --reach-tol-deg 5`): a
-`move_ee` target farther than 0.30 m from the current EE is rejected with a message telling the agent to
+Safety caps (all backends, defaults on; `--max-move-m 0.45 --reach-tol-m 0.01 --reach-tol-deg 5`): a
+`move_ee` target farther than 0.45 m from the current EE is rejected with a message telling the agent to
 step, and a blocking move that ends more than 1 cm / 5 deg from its target ends the trial with
-`move_not_reached_<dist>`. `move_down_until_contact(max_dist_m, force_n=5, dyn=0.05)` descends in 5 mm
+`move_not_reached_<dist>`. The cap guards against a runaway single command (wrong units, a typo'd
+coordinate), not against a normal home-to-workspace reach, which is 0.33-0.41 m; at 0.30 it rejected the
+first move of every practised skill. `agent/reference_skill.py` is the original single-move reference;
+`agent/reference_skill_stepped.py` the same skill written for a 0.30 m cap. `move_down_until_contact(max_dist_m, force_n=5, dyn=0.05)` descends in 5 mm
 steps until the external vertical force (zeroed at the call; franky `O_F_ext_hat_K` on the arm,
 `cfrc_ext` on the hand in sim) exceeds `force_n` or the descent is blocked, and is the recommended way to
 place objects. In `--real` mode, pressing Enter during a trial is a **software stop**: `robot.stop()` is
