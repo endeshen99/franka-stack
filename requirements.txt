@@ -8,3 +8,10 @@ pytest
 anthropic          # agent/loop.py (Claude)
 google-genai       # agent/loop.py (Gemini), optional
 opencv-python-headless   # implementor-mode sandbox (classical perception in generated skills)
+
+# real2sim/scan_to_mjcf.py (scan -> MuJoCo asset)
+trimesh
+coacd
+pymeshlab
+manifold3d          # boolean union in the synthetic test scan
+Pillow

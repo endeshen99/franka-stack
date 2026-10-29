@@ -1,0 +1,252 @@
+{
+ "name": "synthetic_cup",
+ "source": "/private/tmp/claude-501/-Users-ende-robo-franka-stack/8a44eb8f-9d51-4c00-a1b6-34c14f5f45ac/scratchpad/scan_smoke/scan.obj",
+ "texture_name": "scan_texture.png",
+ "args": {
+  "name": "synthetic_cup",
+  "height_mm": 90.0,
+  "mass_g": 250.0,
+  "width_mm": 60.0,
+  "remove_floor": true,
+  "visual_faces": 15000,
+  "upright": false,
+  "yaw_deg": null,
+  "coacd_threshold": 0.02,
+  "max_hulls": null,
+  "hollow": false,
+  "collision": null,
+  "shell": false,
+  "material": "ceramic",
+  "friction": null,
+  "grasp_width": 0.06,
+  "body_pos": [
+   0.45,
+   -0.25,
+   0.0
+  ],
+  "out": "/Users/ende/robo/franka-stack/sim/assets",
+  "log_dir": null,
+  "no_validate": false,
+  "dry_run": false
+ },
+ "measurements": {
+  "height_mm": 90.0,
+  "width_mm": 60.0,
+  "mass_g": 250.0
+ },
+ "ingest": {
+  "faces": 47760,
+  "vertices": 23882,
+  "extents": [
+   0.48600002,
+   0.48600002,
+   0.24840000999999998
+  ],
+  "has_uv": true,
+  "watertight": true
+ },
+ "clean": {
+  "faces_in": 47760,
+  "faces_largest_component": 47760,
+  "floor_plane_point": [
+   5.883315421040508e-17,
+   -2.3181803397962397e-17,
+   0.006683261058109221
+  ],
+  "floor_plane_normal": [
+   0.0,
+   -1.4005204583930036e-16,
+   1.0
+  ],
+  "floor_cut_margin_m": 0.007452000299999999,
+  "faces_after_floor_cut": 46032,
+  "decimation": "quadric_with_texture",
+  "watertight_rounds": 3,
+  "watertight": true,
+  "faces_solid": 46606,
+  "faces_visual": 15000,
+  "visual_has_uv": true
+ },
+ "canonical": {
+  "upright": false,
+  "yaw_source": "handle",
+  "handle_yaw_detected_deg": 3.5984012458692717e-09,
+  "yaw_applied_deg": -3.5984012458692717e-09
+ },
+ "canonical_transform": [
+  [
+   1.0,
+   6.28039495482848e-11,
+   0.0,
+   -0.0054818492497241845
+  ],
+  [
+   -6.28039495482848e-11,
+   1.0,
+   0.0,
+   0.0
+  ],
+  [
+   0.0,
+   0.0,
+   1.0,
+   -0.0151875
+  ],
+  [
+   0.0,
+   0.0,
+   0.0,
+   1.0
+  ]
+ ],
+ "scale": {
+  "scale_factor": 0.39506171105353255,
+  "scan_height_units": 0.22781251,
+  "height_m": 0.09,
+  "width_x_m": 0.08639999620740757,
+  "width_y_m": 0.06399999719067227,
+  "bbox_size": [
+   0.08639999620740757,
+   0.06399999719067227,
+   0.09
+  ],
+  "bbox_min": [
+   -0.0341656673396697,
+   -0.031999998595336136,
+   0.0
+  ],
+  "bbox_max": [
+   0.052234328867737864,
+   0.031999998595336136,
+   0.09
+  ],
+  "bbox_center": [
+   0.009034330764034083,
+   0.0,
+   0.045
+  ],
+  "volume_m3": 0.00030436526260884636,
+  "volume_to_bbox": 0.6115879174091927,
+  "width_mm_measured": 60.0,
+  "width_residual_mm": 26.399996207407572
+ },
+ "collision": {
+  "method": "coacd",
+  "threshold": 0.02,
+  "max_hulls": 16,
+  "hollow": false,
+  "volume_ratio": 0.8944763085807711,
+  "coacd_attempts": [
+   {
+    "preprocess_mode": "auto",
+    "ok": true,
+    "n": 11
+   }
+  ],
+  "n_hulls": 11,
+  "hull_faces": [
+   122,
+   92,
+   1960,
+   1118,
+   634,
+   510,
+   784,
+   574,
+   458,
+   84,
+   292
+  ],
+  "hull_vertices_max": 982
+ },
+ "physics": {
+  "mass_kg": 0.25,
+  "volume_m3": 0.00030436526260884636,
+  "density_kg_m3": 821.3815133078651,
+  "com": [
+   1.3914744080747166e-18,
+   2.319124013457861e-19,
+   0.04484918466255458
+  ],
+  "com_minus_bbox_center": [
+   -0.009034330764034081,
+   2.319124013457861e-19,
+   -0.00015081533744541742
+  ],
+  "inertia_full": [
+   [
+    0.00022415177428142876,
+    -2.1741787626167448e-21,
+    1.542597471334544e-06
+   ],
+   [
+    -2.1741787626167448e-21,
+    0.0002466672414821026,
+    6.683975433838392e-17
+   ],
+   [
+    1.542597471334544e-06,
+    6.683975433838392e-17,
+    0.00014423131970266404
+   ]
+  ],
+  "diaginertia": [
+   0.00014420155609460228,
+   0.00022418153788949054,
+   0.0002466672414821026
+  ],
+  "inertia_quat_wxyz": [
+   0.5047996841261405,
+   0.5047996841264923,
+   0.49515379318563235,
+   -0.49515379318533154
+  ],
+  "inertia_source": "watertight_mesh_uniform_density",
+  "friction": [
+   0.8,
+   0.005,
+   0.0001
+  ],
+  "friction_source": "material:ceramic"
+ },
+ "files": [
+  "collision_00.obj",
+  "collision_01.obj",
+  "collision_02.obj",
+  "collision_03.obj",
+  "collision_04.obj",
+  "collision_05.obj",
+  "collision_06.obj",
+  "collision_07.obj",
+  "collision_08.obj",
+  "collision_09.obj",
+  "collision_10.obj",
+  "material.mtl",
+  "scan_texture.png",
+  "synthetic_cup.xml",
+  "visual.obj"
+ ],
+ "generated": "2026-10-29T14:38:17",
+ "validation": {
+  "drop": {
+   "tilt_deg": 0.0007611778710740403,
+   "drift_m": 8.80731799571493e-08,
+   "rest_z": 0.0004898323350934265,
+   "pass": true
+  },
+  "grasp": {
+   "gripped": true,
+   "gripper_width": 0.06178892315027732,
+   "expected_width": 0.06,
+   "width_ok": true,
+   "lift_m": 0.0936887192647376,
+   "tilt_deg": 0.8845498639631508,
+   "pass": true
+  },
+  "pngs": [
+   "01_after_drop.png",
+   "02_lifted.png"
+  ],
+  "pass": true
+ }
+}

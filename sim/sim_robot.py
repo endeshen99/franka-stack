@@ -100,8 +100,13 @@ SETTLE_TIMEOUT = 1.0     # s of sim time after the profile ends before giving up
 # --------------------------------------------------------------------------------------
 # Model
 # --------------------------------------------------------------------------------------
-def build_model(scene_path: str = SCENE_PATH, with_hand: bool = True) -> mujoco.MjModel:
+def build_model(scene_path: str = SCENE_PATH, with_hand: bool = True, extra_assets: Optional[Sequence[str]] = None,
+                extra_bodies: Optional[Sequence[tuple]] = None) -> mujoco.MjModel:
     """Load the scene XML, attach the Panda hand at the FR3 flange and add the EE site.
+
+    ``extra_assets``: MJCF fragments (real2sim/scan_to_mjcf.py output) attached at the world frame with the
+    prefix ``<model>/``; their mesh/texture paths resolve relative to the fragment, unlike ``<include>``.
+    ``extra_bodies``: ("sphere", radius, mass) probes for validation, named ``probe_sphere``.
 
     Menagerie's ``franka_fr3`` has no gripper, and ``<include>`` cannot add children to a body
     of the included file, so the hand (``franka_emika_panda/hand.xml``) is attached here with
@@ -140,6 +145,18 @@ def build_model(scene_path: str = SCENE_PATH, with_hand: bool = True) -> mujoco.
         cam.resolution = list(WRIST_CAM_RES)
     for key in list(spec.keys):   # Menagerie's 7-dof keyframe no longer matches nq
         spec.delete(key)
+    for path in extra_assets or []:
+        asset = mujoco.MjSpec.from_file(os.path.abspath(path))
+        frame = spec.worldbody.add_frame()
+        spec.attach(asset, prefix=f"{asset.modelname}/", frame=frame)
+    for i, (kind, radius, mass) in enumerate(extra_bodies or []):
+        if kind != "sphere":
+            raise ValueError(f"unsupported probe body {kind!r}")
+        b = spec.worldbody.add_body(name="probe_sphere" if i == 0 else f"probe_sphere{i}", pos=[0.8, -0.4, 0.3])
+        b.add_freejoint(name=("probe_sphere" if i == 0 else f"probe_sphere{i}") + "_free")
+        g = b.add_geom(name=f"probe_sphere_geom{i}", type=mujoco.mjtGeom.mjGEOM_SPHERE, size=[radius, 0, 0],
+                       rgba=[0.2, 0.9, 0.2, 1], friction=[0.8, 0.005, 0.0001])
+        g.mass = float(mass)
     spec.option.timestep = PHYSICS_DT
     return spec.compile()
 
@@ -238,9 +255,10 @@ class SimRobot:
 
     def __init__(self, scene_path: str = SCENE_PATH, realtime: bool = False, verbose: bool = True,
                  servo_dt: float = 1.0 / 30.0, step_callback: Optional[Callable[["SimRobot"], None]] = None,
-                 control_dt: float = 1.0 / 60.0) -> None:
+                 control_dt: float = 1.0 / 60.0, extra_assets: Optional[Sequence[str]] = None,
+                 extra_bodies: Optional[Sequence[tuple]] = None) -> None:
         self.verbose = verbose
-        self.model = build_model(scene_path)
+        self.model = build_model(scene_path, extra_assets=extra_assets, extra_bodies=extra_bodies)
         self.data = mujoco.MjData(self.model)
         self._ik_data = mujoco.MjData(self.model)
         self._lock = threading.RLock()

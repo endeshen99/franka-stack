@@ -74,6 +74,16 @@
         friction="0.8 0.005 0.0001" condim="4" solref="0.01 1" solimp="0.95 0.99 0.001"/>
     </body>
 
+    <!-- To use a scanned object from real2sim/scan_to_mjcf.py instead of the placeholder cylinder above:
+         comment out the cup body and either
+           (a) attach the asset programmatically (recommended with this scene, because the <compiler meshdir>
+               override for the Menagerie robot would redirect the fragment's relative mesh paths):
+                 SimRobot(extra_assets=["sim/assets/cup_blue/cup_blue.xml"])
+               -> body "cup_blue/cup_blue", free joint "cup_blue/cup_blue_free"; or
+           (b) include it, from a scene WITHOUT a meshdir override:
+                 <include file="../assets/cup_blue/cup_blue.xml"/>
+         The fragment carries its own <asset> entries, freejoint, <inertial> and collision geoms. -->
+
     <!-- "scale": a flat 10 x 10 x 2 cm box target, fixed to the table -->
     <body name="scale" pos="0.45 0.15 0.01">
       <geom name="scale_geom" type="box" size="0.05 0.05 0.01" material="scale_mat" friction="0.8 0.005 0.0001"/>
