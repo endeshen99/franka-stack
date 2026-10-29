@@ -10,6 +10,8 @@
 
 {api_docs}
 
+{grasp_note}
+
 {previous_skill_section}
 
 {failure_section}

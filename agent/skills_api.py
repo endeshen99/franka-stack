@@ -54,12 +54,18 @@ class SkillAPI:
     """Bound API functions for one trial. Records every call in ``trace``."""
 
     def __init__(self, robot, task, trace: Optional[List[Dict[str, Any]]] = None,
-                 workspace: Optional[Callable[[np.ndarray], None]] = None, check_errors: bool = False) -> None:
+                 workspace: Optional[Callable[[np.ndarray], None]] = None, check_errors: bool = False,
+                 honest_grasp: bool = False) -> None:
         self.robot, self.task = robot, task
         self.trace: List[Dict[str, Any]] = trace if trace is not None else []
         self._realtime = bool(getattr(robot, "_realtime", True))   # FrankaArm/FakeRobot: wall-clock
         self.workspace = workspace          # real mode: raises ValueError for targets outside the allowed workspace
         self.check_errors = check_errors    # real mode: raise RobotError when get_state()['errors'] is non-empty
+        # honest_grasp: from grasp() until release(), get_object_pose() returns the poses captured at the
+        # moment grasp() was called (the last thing a camera could have seen), not the live sim pose.
+        self.honest_grasp = honest_grasp
+        self._frozen: Optional[Dict[str, Tuple[np.ndarray, np.ndarray]]] = None
+        self._last_grasp = False
 
     # ---- helpers -----------------------------------------------------------------
     def _record(self, name: str, args: Dict[str, Any], result: Any = None) -> None:
@@ -85,7 +91,12 @@ class SkillAPI:
     def get_object_pose(self, name: str) -> Tuple[np.ndarray, np.ndarray]:
         """get_object_pose(name) -> (pos, quat_xyzw): pose of an object ('cup', 'scale') in the robot base
         frame. pos is the object's CENTER as a length-3 array; quat_xyzw a unit quaternion (x, y, z, w)."""
-        pos, quat = self.task.get_object_pose(str(name))
+        name = str(name)
+        if self._frozen is not None and name in self._frozen:
+            pos, quat = self._frozen[name]
+            pos, quat = pos.copy(), quat.copy()
+        else:
+            pos, quat = self.task.get_object_pose(name)
         self._record("get_object_pose", {"name": name}, pos)
         return pos, quat
 
@@ -126,8 +137,18 @@ class SkillAPI:
         wait for it to finish. Returns True if an object was gripped, False if the fingers closed on
         nothing (or the object slipped)."""
         self._check_time()
+        if self.honest_grasp and self._frozen is None:
+            frozen = {}
+            for n in getattr(self.task, "object_names", []):
+                try:
+                    p, q = self.task.get_object_pose(n)
+                    frozen[n] = (np.array(p, dtype=float), np.array(q, dtype=float))
+                except Exception:  # noqa: BLE001 - an object without a pose simply stays unfrozen
+                    pass
+            self._frozen = frozen
         fut = self.robot.gripper_grasp(width=0.0, force=float(force))
         ok = bool(fut.wait(GRASP_WAIT_S)) and bool(fut.get())
+        self._last_grasp = ok
         self._record("grasp", {"force": force}, {"gripped": ok, "width": round(float(self.robot.gripper_width), 4)})
         self._check_time()
         return ok
@@ -136,8 +157,23 @@ class SkillAPI:
         """release(): open the gripper fully and wait for it to finish."""
         self._check_time()
         self.robot.gripper_move(OPEN_WIDTH).wait(GRASP_WAIT_S)
+        self._frozen = None
+        self._last_grasp = False
         self._record("release", {}, round(float(self.robot.gripper_width), 4))
         self._check_time()
+
+    def get_gripper_width(self) -> float:
+        """get_gripper_width() -> float: current finger opening in meters (0.0 closed .. 0.08 fully open).
+        After a grasp this is the width of whatever is between the fingers."""
+        w = float(self.robot.gripper_width)
+        self._record("get_gripper_width", {}, round(w, 4))
+        return w
+
+    def is_grasped(self) -> bool:
+        """is_grasped() -> bool: result of the last grasp() (True = the fingers closed on an object), reset to
+        False by release(). Does not re-check the gripper; combine with get_gripper_width() to detect a drop."""
+        self._record("is_grasped", {}, self._last_grasp)
+        return self._last_grasp
 
     def home(self) -> None:
         """home(): move the arm back to its home configuration (blocking). Does not change the gripper."""
@@ -158,7 +194,8 @@ class SkillAPI:
         self._check_time()
 
 
-API_NAMES = ["get_object_pose", "get_ee_pose", "move_ee", "move_ee_relative", "grasp", "release", "home", "sleep"]
+API_NAMES = ["get_object_pose", "get_ee_pose", "move_ee", "move_ee_relative", "grasp", "release",
+             "get_gripper_width", "is_grasped", "home", "sleep"]
 
 
 def api_docs() -> str:

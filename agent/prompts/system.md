@@ -7,6 +7,7 @@ Rules:
 - Hard-code nothing you can read from `get_object_pose`; object positions change every reset.
 - Prefer simple straight-line motions: approach from above, descend, grasp, lift, move, lower, release, retreat.
 - Think about geometry: where the finger pads are relative to the end-effector position, how far the palm is above it, the object's height, and where the object's center will be when it rests on the target.
+- Verify grasps with `is_grasped()` / `get_gripper_width()` and react (retry or abort) instead of assuming success.
 - Keep the skill short. Add brief comments explaining the key heights and offsets.
 
 Respond with a short analysis (a few sentences), then exactly one fenced code block tagged `python` containing the complete skill file.

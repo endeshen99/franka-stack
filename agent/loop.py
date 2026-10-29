@@ -153,7 +153,7 @@ def _fmt_args(args: Dict[str, Any]) -> str:
 
 
 def build_prompt(task, iteration: int, max_iters: int, trials: int, target: float,
-                 prev_skill: Optional[str], prev_results: Optional[Dict[str, Any]]) -> str:
+                 prev_skill: Optional[str], prev_results: Optional[Dict[str, Any]], honest_grasp: bool = False) -> str:
     prev_section = fail_section = ""
     if prev_skill is not None and prev_results is not None:
         prev_section = fill(read_prompt("previous_skill.md"), prev_iteration=iteration - 1,
@@ -163,8 +163,10 @@ def build_prompt(task, iteration: int, max_iters: int, trials: int, target: floa
         fail_section = fill(read_prompt("failures.md"), prev_successes=prev_results["successes"],
                             prev_trials=prev_results["n"], failure_counts=counts,
                             examples=format_examples(prev_results))
+    grasp_note = read_prompt("honest_grasp.md") if honest_grasp else ""
     return fill(read_prompt("iteration.md"), task_name=task.name, description=task.description,
-                scene_facts=task.scene_facts(), api_docs=api_docs(), previous_skill_section=prev_section,
+                scene_facts=task.scene_facts(), api_docs=api_docs(), grasp_note=grasp_note,
+                previous_skill_section=prev_section,
                 failure_section=fail_section, iteration=iteration, max_iters=max_iters,
                 target_pct=int(round(target * 100)), trials=trials)
 
@@ -183,6 +185,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--seed", type=int, default=0, help="first reset seed (the same seeds are used every iteration)")
     ap.add_argument("--out", default=None, help="run directory (default agent/generated/<timestamp>_<task>)")
     ap.add_argument("--init-skill", default=None, help="start from this skill file instead of a blank prompt")
+    ap.add_argument("--honest-grasp", action="store_true",
+                    help="object poses freeze between grasp() and release() (no privileged in-hand tracking)")
     args = ap.parse_args(argv)
 
     load_dotenv()
@@ -194,20 +198,22 @@ def main(argv: Optional[List[str]] = None) -> int:
     task = make_task(args.task, robot)
     run_dir = args.out or os.path.join(GENERATED_DIR, f"{dt.datetime.now():%Y%m%d_%H%M%S}_{args.task}")
     os.makedirs(run_dir, exist_ok=True)
-    print(f"[loop] task={args.task} model={args.model} trials={args.trials} target={args.target} -> {run_dir}")
+    print(f"[loop] task={args.task} model={args.model} trials={args.trials} target={args.target} "
+          f"honest_grasp={args.honest_grasp} -> {run_dir}")
 
     prev_skill = open(args.init_skill).read() if args.init_skill else None
     prev_results = None
     if prev_skill is not None:
         print("[loop] scoring --init-skill first")
-        prev_results = run_trials(task, prev_skill, args.trials, args.seed, verbose=False)
+        prev_results = run_trials(task, prev_skill, args.trials, args.seed, verbose=False, honest_grasp=args.honest_grasp)
         print(f"[loop] init skill: {prev_results['successes']}/{args.trials}")
     history: List[Dict[str, Any]] = []
     best: Optional[Dict[str, Any]] = None
     for k in range(1, args.max_iters + 1):
         it_dir = os.path.join(run_dir, f"iter_{k}")
         os.makedirs(it_dir, exist_ok=True)
-        prompt = build_prompt(task, k, args.max_iters, args.trials, args.target, prev_skill, prev_results)
+        prompt = build_prompt(task, k, args.max_iters, args.trials, args.target, prev_skill, prev_results,
+                              honest_grasp=args.honest_grasp)
         with open(os.path.join(it_dir, "prompt.md"), "w") as f:
             f.write(prompt)
         reply = llm.complete(system, prompt)
@@ -219,7 +225,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             skill = f"# {exc}\ndef run():\n    raise RuntimeError({str(exc)!r})\n"
         with open(os.path.join(it_dir, "skill.py"), "w") as f:
             f.write(skill)
-        results = run_trials(task, skill, args.trials, args.seed, verbose=False)
+        results = run_trials(task, skill, args.trials, args.seed, verbose=False, honest_grasp=args.honest_grasp)
         results["iteration"], results["model"], results["usage"] = k, args.model, reply["usage"]
         save_results(os.path.join(it_dir, "results.json"), results)
         modes = ", ".join(f"{m}={c}" for m, c in results["failure_modes"].items()) or "-"
@@ -238,7 +244,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(f"[loop] target reached at iteration {k}")
             break
     summary = {"task": args.task, "model": args.model, "trials": args.trials, "target": args.target,
-               "seed": args.seed, "iterations": history, "best": best,
+               "seed": args.seed, "honest_grasp": args.honest_grasp, "iterations": history, "best": best,
                "reached_target": bool(best and best["success_rate"] >= args.target)}
     with open(os.path.join(run_dir, "summary.json"), "w") as f:
         json.dump(summary, f, indent=1)

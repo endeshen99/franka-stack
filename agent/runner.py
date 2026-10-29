@@ -34,13 +34,14 @@ def _alarm(signum, frame):
     raise WallTimeout()
 
 
-def run_trial(task: Task, skill_src: str, seed: int, wall_timeout: float = WALL_TIMEOUT_S) -> Dict[str, Any]:
+def run_trial(task: Task, skill_src: str, seed: int, wall_timeout: float = WALL_TIMEOUT_S,
+              honest_grasp: bool = False) -> Dict[str, Any]:
     """One trial: reset with ``seed``, run the skill, stop, settle 1 s, judge."""
     robot = task.robot
     rng = np.random.default_rng(seed)
     task.reset(rng)
     trace: List[Dict[str, Any]] = []
-    api = SkillAPI(robot, task, trace)
+    api = SkillAPI(robot, task, trace, honest_grasp=honest_grasp)
     reason: Optional[str] = None
     t_wall = time.time()
     use_alarm = threading.current_thread() is threading.main_thread() and hasattr(signal, "setitimer")
@@ -102,10 +103,11 @@ def failure_mode(reason: str) -> str:
     return re.sub(r"_[-+]?\d.*$", "", reason)
 
 
-def run_trials(task: Task, skill_src: str, n: int, seed0: int = 0, verbose: bool = True) -> Dict[str, Any]:
+def run_trials(task: Task, skill_src: str, n: int, seed0: int = 0, verbose: bool = True,
+               honest_grasp: bool = False) -> Dict[str, Any]:
     trials = []
     for i in range(n):
-        r = run_trial(task, skill_src, seed0 + i)
+        r = run_trial(task, skill_src, seed0 + i, honest_grasp=honest_grasp)
         trials.append(r)
         if verbose:
             print(f"  trial {i + 1:2d}/{n} seed={r['seed']:<4d} {'OK  ' if r['success'] else 'FAIL'} "
@@ -114,6 +116,7 @@ def run_trials(task: Task, skill_src: str, n: int, seed0: int = 0, verbose: bool
     modes = collections.Counter(failure_mode(t["reason"]) for t in trials if not t["success"])
     return {
         "task": task.name,
+        "honest_grasp": honest_grasp,
         "n": n,
         "successes": successes,
         "success_rate": successes / n if n else 0.0,
@@ -158,6 +161,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--auto-score", choices=["s", "f"], default=None,
                     help="--real: answer every prompt automatically and score all trials s/f (non-interactive)")
     ap.add_argument("--log-dir", default=os.path.join(REPO_ROOT, "logs"))
+    ap.add_argument("--honest-grasp", action="store_true",
+                    help="object poses freeze between grasp() and release() (what a camera could have seen)")
     args = ap.parse_args(argv)
 
     if args.real:
@@ -170,7 +175,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         src = f.read()
     robot = SimRobot(verbose=False).connect(relative_dynamics_factor=1.0)
     task = make_task(args.task, robot)
-    res = run_trials(task, src, args.trials, args.seed, verbose=True)
+    res = run_trials(task, src, args.trials, args.seed, verbose=True, honest_grasp=args.honest_grasp)
     print(f"{res['successes']}/{res['n']} succeeded ({100 * res['success_rate']:.0f}%)  "
           f"failure modes: {res['failure_modes'] or '-'}")
     robot.close()

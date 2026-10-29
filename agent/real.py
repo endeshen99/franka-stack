@@ -272,7 +272,7 @@ def run_real(args, robot=None, prompter: Optional[Prompter] = None) -> int:
             if not prompter.enter(f"Place {cup_hint or 'the objects'} and press Enter to start trial {n}"):
                 print("[real] quit before trial")
                 break
-            r = _run_one(robot, task, skill_src, n, run_dir)
+            r = _run_one(robot, task, skill_src, n, run_dir, honest_grasp=getattr(args, "honest_grasp", False))
             if r["reason"] == "aborted":
                 aborted = True
             if r["success"] is None:          # the skill returned: ask the operator
@@ -312,9 +312,10 @@ def run_real(args, robot=None, prompter: Optional[Prompter] = None) -> int:
     return 0 if n_done and successes == n_done and not aborted else 1
 
 
-def _run_one(robot, task: ManualTask, skill_src: str, n: int, run_dir: str) -> Dict[str, Any]:
+def _run_one(robot, task: ManualTask, skill_src: str, n: int, run_dir: str,
+             honest_grasp: bool = False) -> Dict[str, Any]:
     trace: List[Dict[str, Any]] = []
-    api = SkillAPI(robot, task, trace, workspace=check_workspace, check_errors=True)
+    api = SkillAPI(robot, task, trace, workspace=check_workspace, check_errors=True, honest_grasp=honest_grasp)
     logger = StateLogger(os.path.join(run_dir, f"trial_{n:02d}_state.csv"), robot, n).start()
     task.reset()
     t0 = time.time()

@@ -187,7 +187,11 @@ example traces back until the target success rate is reached. Generated code run
 Outputs land in `agent/generated/<timestamp>_<task>/iter_<k>/{prompt.md, response.md, skill.py,
 results.json}` plus `summary.json` and `best_skill.py` (gitignored). `agent/reference_skill.py` is a
 hand-written skill that the tests require to pass >= 18/20, so the loop can succeed before any LLM
-is involved. The loop connects `SimRobot` with a global dynamics factor of 1.0, so the API's `dyn`
+is involved. `--honest-grasp` (loop and runner, default off) freezes `get_object_pose()` between
+`grasp()` and `release()` at the pose seen when the grasp was commanded, i.e. no privileged in-hand
+tracking; `get_gripper_width()` and `is_grasped()` give the skill real gripper feedback instead.
+Committed skills: `agent/skills/cup_on_scale_sonnet_v1.py` (privileged run) and
+`cup_on_scale_sonnet_v2_honest.py` (honest run). The loop connects `SimRobot` with a global dynamics factor of 1.0, so the API's `dyn`
 argument is the full fraction of the robot's limits; on the real arm the global factor (0.1) applies
 on top.
 
