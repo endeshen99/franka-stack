@@ -85,9 +85,12 @@ POSE_SERVO_MAX_STEP_RAD = math.radians(5.0)
 SERVO_MODES = ("impedance", "pose")
 
 # ---- impedance servo gains and the commanded-torque budget ------------------------------------
-DEFAULT_K_TRANS = 400.0   # N/m    (franky's own default is 500; this stack used 800 until 2026-10-28)
+# 4-DOF teleop defaults proven on the arm 2026-10-29 (logs/teleop_dof4_tau10_k600_1554.csv): 400 N/m / 0.5 felt
+# sluggish (the clipped spring force saturated at ~4 N), 600 N/m with the full budget tracks without lunging.
+DEFAULT_K_TRANS = 600.0   # N/m    (franky's own default is 500; this stack used 800 until 2026-10-28, 400 on 10-28)
 DEFAULT_K_ROT = 30.0      # Nm/rad (franky's own default is 50; this stack used 50)
-DEFAULT_TAU_FRAC = 0.5    # the impedance wrench may demand at most this fraction of FR3_TAU_MAX from any joint
+DEFAULT_TAU_FRAC = 1.0    # the impedance wrench may demand at most this fraction of FR3_TAU_MAX from any joint
+DEFAULT_POSTURE_STIFFNESS = 2.0  # nullspace posture task gain toward the start posture (0 = off); was 5
 POSTURE_TORQUE_SHARE = 0.2  # part of the budget reserved for the nullspace posture task (PostureTask.max_torque)
 
 #: FR3 joint torque limits [Nm] (Franka datasheet: 87 Nm on joints 1-4, 12 Nm on joints 5-7). The robot
@@ -265,6 +268,8 @@ class FrankaArm:
         self._gripper_width_cache: float = float("nan")
         self._gripper_width_t: float = 0.0
         self.gripper_poll_s: float = GRIPPER_POLL_S
+        self.gripper_read_count: int = 0          # network reads of the Hand width so far (teleop logs their timing)
+        self.gripper_read_ms_last: float = 0.0    # duration of the most recent one [ms]
         self._servo_dynamics: float = 1.0
         self._robot_dynamics: float = 1.0
         # servo streaming (see servo()): "impedance" = franky CartesianImpedanceTrackingMotion with
@@ -274,7 +279,7 @@ class FrankaArm:
         self.servo_params: Dict[str, Any] = dict(
             translational_stiffness=DEFAULT_K_TRANS, rotational_stiffness=DEFAULT_K_ROT,
             translational_error_clip=0.03, rotational_error_clip=math.radians(10.0),
-            max_delta_tau=1.0, posture_stiffness=5.0,
+            max_delta_tau=1.0, posture_stiffness=DEFAULT_POSTURE_STIFFNESS,
             tau_frac=DEFAULT_TAU_FRAC,   # None / 0 disables the wrench bound (franky then only has the error clips)
             tau_monitor=False,           # 1 kHz read-only callback recording peak |tau_J| per joint (debug aid)
         )
@@ -390,10 +395,15 @@ class FrankaArm:
             if now - self._gripper_width_t < self.gripper_poll_s:
                 return self._gripper_width_cache
             self._gripper_width_t = now
+        t0 = time.perf_counter()
         try:
             self._gripper_width_cache = float(self._gripper.width)
         except Exception as exc:
             print(f"[FrankaArm] gripper width read failed: {exc}")
+        # the read blocks the calling thread (and the GIL) for tens of ms; teleop's per-tick timing columns
+        # record it so a stalled servo loop can be attributed
+        self.gripper_read_ms_last = (time.perf_counter() - t0) * 1000.0
+        self.gripper_read_count += 1
         return self._gripper_width_cache
 
     # ----- blocking motions -----------------------------------------------------------

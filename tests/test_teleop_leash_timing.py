@@ -1,0 +1,324 @@
+"""Offline tests (2026-10-29): baked impedance defaults, --leash-m, per-tick timing columns + stall attribution,
+scripts/quest_awake.sh against a fake adb. FakeRobot and scripted controllers only."""
+from __future__ import annotations
+
+import contextlib
+import io
+import math
+import os
+import stat
+import subprocess
+import sys
+import time
+
+import numpy as np
+import pytest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+import robot as R  # noqa: E402
+import teleop as T  # noqa: E402
+from robot import FakeRobot  # noqa: E402
+
+DT = 1.0 / 30.0
+
+
+class Ctrl:
+    def __init__(self):
+        self.pose = np.eye(4)
+        self.pose[:3, 3] = [0.1, 1.2, -0.4]
+        self.buttons = T._buttons()
+
+    def get(self):
+        return self.pose.copy(), dict(self.buttons)
+
+    def close(self):
+        pass
+
+
+def make(robot=None, **cfg):
+    robot = robot or FakeRobot(verbose=False).connect()
+    ctrl = Ctrl()
+    cfg.setdefault("alpha", 1.0)
+    cfg.setdefault("controller_timeout_s", 10.0)
+    tp = T.Teleop(robot, ctrl, T.TeleopConfig(**cfg), verbose=False)
+    return robot, ctrl, tp
+
+
+def engage(ctrl, tp):
+    ctrl.buttons["RG"] = True
+    tp._input_step(time.time())
+    assert tp._servo_step() is not None and tp.s.clutch
+
+
+# --------------------------------------------------------------------------------------------
+# defaults
+# --------------------------------------------------------------------------------------------
+def test_proven_4dof_defaults_are_baked_in(monkeypatch, tmp_path):
+    assert (R.DEFAULT_K_TRANS, R.DEFAULT_K_ROT, R.DEFAULT_TAU_FRAC, R.DEFAULT_POSTURE_STIFFNESS) == (600.0, 30.0, 1.0, 2.0)
+    arm = R.FrankaArm()                                   # constructs without connecting
+    p = arm.servo_params
+    assert (p["translational_stiffness"], p["rotational_stiffness"], p["tau_frac"], p["posture_stiffness"]) == (600.0, 30.0, 1.0, 2.0)
+    assert arm.gripper_read_count == 0 and arm.gripper_read_ms_last == 0.0
+    # the CLI passes the same defaults through configure_servo
+    seen = []
+
+    class Rec(FakeRobot):
+        def configure_servo(self, mode="impedance", **params):
+            seen.append((mode, dict(params)))
+            super().configure_servo(mode, **params)
+
+    monkeypatch.setattr(T, "FakeRobot", Rec)
+    with contextlib.redirect_stdout(io.StringIO()) as buf:
+        rc = T.main(["--dry-run", "--fake-controller", "--duration", "0.2", "--log", str(tmp_path / "d.csv")])
+    assert rc == 0 and len(seen) == 1
+    mode, params = seen[0]
+    assert mode == "impedance" and params["translational_stiffness"] == 600.0 and params["rotational_stiffness"] == 30.0
+    assert params["tau_frac"] == 1.0 and params["posture_stiffness"] == 2.0
+    assert "K=600 N/m, 30 Nm/rad" in buf.getvalue() and "tau_frac=1" in buf.getvalue() and "leash 30 mm" in buf.getvalue()
+    # the wrist joints bind: with the defaults the spring saturates at 10.6 N / 3.1 Nm (clips 17.7 mm / 5.9 deg)
+    f, m, j = R.wrench_bounds_for_torque_fraction(1.0, 600.0, 30.0, 0.03, math.radians(10), R.POSTURE_TORQUE_SHARE)
+    assert j == 4 and 10.5 < f < 10.7 and 3.0 < m < 3.2
+    assert abs(f / 600.0 - 0.0177) < 5e-4 and abs(math.degrees(m / 30.0) - 5.9) < 0.1
+
+
+# --------------------------------------------------------------------------------------------
+# --leash-m
+# --------------------------------------------------------------------------------------------
+def test_leash_bounds_the_commanded_target_and_holds_the_excess_back():
+    robot, ctrl, tp = make(FakeRobot(verbose=False, servo_alpha=0.1).connect(), pos_scale=1.0, leash_m=0.03, max_step_m=1.0)
+    engage(ctrl, tp)
+    ee0 = tp.s.ref_ee[:3, 3].copy()
+    ctrl.pose[:3, 3] += [0, 0, -0.10]                     # hand 10 cm forward in one go -> raw target +10 cm x
+    tp._input_step(time.time())
+    assert np.allclose(tp.s.raw_target[:3, 3] - ee0, [0.10, 0, 0])
+    actual = robot.get_state()["ee_pose"][:3, 3].copy()
+    new = tp._servo_step()
+    assert np.isclose(np.linalg.norm(new[:3, 3] - actual), 0.03), "first command exactly leash_m ahead of the measured EE"
+    assert np.allclose(new[:3, 3] - actual, [0.03, 0, 0]), "along the hand direction"
+    assert np.isclose(tp.s.leash_held_m, 0.07)
+    assert np.allclose(tp.s.raw_target[:3, 3] - ee0, [0.10, 0, 0]), "the excess is held back, not dropped"
+    # every later tick: still within the leash of the EE measured at that tick, and the target keeps advancing
+    xs = []
+    for _ in range(300):
+        tp._input_step(time.time())
+        actual = robot.get_state()["ee_pose"][:3, 3].copy()
+        new = tp._servo_step()
+        assert np.linalg.norm(new[:3, 3] - actual) <= 0.03 + 1e-9
+        xs.append(new[0, 3])
+    assert all(b >= a - 1e-12 for a, b in zip(xs, xs[1:])), "monotone advance toward the raw target"
+    assert np.allclose(tp.s.target[:3, 3], tp.s.raw_target[:3, 3], atol=1e-6), "full displacement reached"
+    assert np.linalg.norm(robot.get_state()["ee_pose"][:3, 3] - (ee0 + [0.10, 0, 0])) < 1e-3
+    assert tp.s.leash_held_m == 0.0
+
+
+def test_leash_zero_disables_and_leash_is_logged(tmp_path):
+    robot, ctrl, tp = make(FakeRobot(verbose=False, servo_alpha=0.1).connect(), pos_scale=1.0, leash_m=0.0, max_step_m=1.0)
+    engage(ctrl, tp)
+    ctrl.pose[:3, 3] += [0, 0, -0.10]
+    tp._input_step(time.time())
+    new = tp._servo_step()
+    assert np.allclose(new[:3, 3], tp.s.raw_target[:3, 3]), "no leash: the 10 cm target is commanded at once"
+    assert tp.s.leash_held_m == 0.0
+    # CLI plumbing
+    with contextlib.redirect_stdout(io.StringIO()) as buf:
+        rc = T.main(["--dry-run", "--fake-controller", "--duration", "0.2", "--leash-m", "0.012", "--log", str(tmp_path / "l.csv")])
+    assert rc == 0 and "leash 12 mm" in buf.getvalue()
+
+
+def test_leash_does_not_break_engage_and_tracking_guards():
+    robot, ctrl, tp = make(pos_scale=1.0, leash_m=0.03, track_max_m=0.10)
+    stops = []
+    robot.stop = lambda: stops.append(True)
+    engage(ctrl, tp)
+    tp._servo_step()
+    robot._pose[:3, 3] += [0, 0, 0.15]                    # the arm runs away on its own
+    with contextlib.redirect_stdout(io.StringIO()):
+        assert tp._servo_step() is None
+    assert stops == [True] and tp.s.guard_trips == 1
+
+
+# --------------------------------------------------------------------------------------------
+# per-tick timing columns
+# --------------------------------------------------------------------------------------------
+class TimedFake(FakeRobot):
+    """FakeRobot whose get_state / servo take a known time, plus FrankaArm-style gripper read counters."""
+
+    def __init__(self, state_s=0.0, servo_s=0.0, **k):
+        super().__init__(**k)
+        self.state_s, self.servo_s = state_s, servo_s
+        self.gripper_read_count = 0
+        self.gripper_read_ms_last = 0.0
+
+    def get_state(self):
+        if self.state_s:
+            time.sleep(self.state_s)
+        return super().get_state()
+
+    def servo(self, pose, dynamics=None):
+        if self.servo_s:
+            time.sleep(self.servo_s)
+        super().servo(pose, dynamics)
+
+    def fake_gripper_read(self, ms):
+        self.gripper_read_count += 1
+        self.gripper_read_ms_last = ms
+
+
+def _drive(robot, tmp_path, ticks_idle=3, ticks_clutched=6):
+    path = str(tmp_path / "timing.csv")
+    ctrl = Ctrl()
+    logger = T.TeleopLogger(path)
+    tp = T.Teleop(robot, ctrl, T.TeleopConfig(alpha=1.0, controller_timeout_s=10.0), verbose=False, logger=logger)
+    for _ in range(ticks_idle):
+        tp._input_step(time.time())
+        tp._servo_tick()
+    ctrl.buttons["RG"] = True
+    tp._input_step(time.time())
+    for i in range(ticks_clutched):
+        if i == 2:
+            robot.fake_gripper_read(42.0)
+        ctrl.pose[:3, 3] += [0, 0, -0.002]
+        tp._input_step(time.time())
+        tp._servo_tick()
+    logger.close()
+    return path, tp
+
+
+def test_timing_columns_are_written_per_tick(tmp_path):
+    import csv
+    robot = TimedFake(state_s=0.004, servo_s=0.006, verbose=False).connect()
+    path, tp = _drive(robot, tmp_path)
+    rows = list(csv.DictReader(open(path)))
+    assert rows and all(c in rows[0] for c in T.TeleopLogger.TIMING_COLUMNS + ("leash_held_mm",))
+    assert rows[0]["dt_ms"] == "" and rows[0]["log_ms"] == "", "no previous tick / previous write on the first row"
+    for r in rows[1:]:
+        assert float(r["dt_ms"]) > 0 and float(r["tick_ms"]) > 0 and float(r["log_ms"]) >= 0
+    # two get_state calls per clutched tick at >= 4 ms each; one per idle tick
+    idle, clutched = rows[:3], rows[3:]
+    assert all(4.0 <= float(r["state_read_ms"]) < 60 for r in idle) and all(r["servo_ms"] == "" for r in idle)
+    assert all(8.0 <= float(r["state_read_ms"]) < 80 for r in clutched)
+    assert all(6.0 <= float(r["servo_ms"]) < 60 for r in clutched)
+    assert all(float(r["ctrl_read_ms"]) >= 0 for r in rows)
+    assert all(float(r["tick_ms"]) >= float(r["state_read_ms"]) for r in rows)
+    grip = [r["grip_read_ms"] for r in rows if r["grip_read_ms"] != ""]
+    assert grip == ["42.000000"], "the one gripper read shows up once, on the tick it fell into"
+    assert all(r["leash_held_mm"] == "" for r in idle) and all(float(r["leash_held_mm"]) >= 0 for r in clutched)
+    rep = T.TrackingReport.from_csv(path)
+    assert rep.timing is not None and rep.timing["rows"] == len(rows) - 1
+    assert set(rep.timing["calls"]) >= {"state read", "set_reference", "log write", "controller read", "gripper read"}
+    assert "loop timing: tick spacing median" in rep.format()
+
+
+def test_stall_attribution_names_the_slow_call():
+    n = 40
+    dt = np.full(n, 33.3); dt[0] = np.nan
+    cols = {c: np.zeros(n) for c in ("tick_ms", "ctrl_read_ms", "state_read_ms", "servo_ms", "log_ms")}
+    cols["grip_read_ms"] = np.full(n, np.nan)
+    cols["state_read_ms"][:] = 0.3
+    cols["servo_ms"][:] = 0.2
+    cols["log_ms"][:] = 0.1
+    # stall 1: the previous tick's state read took 120 ms (reported on row 9, stall visible as dt on row 10)
+    dt[10] = 130.0; cols["state_read_ms"][9] = 120.0
+    # stall 2: a gripper read of 90 ms during the previous tick
+    dt[20] = 100.0; cols["grip_read_ms"][19] = 90.0; cols["state_read_ms"][19] = 91.0   # the read is inside get_state
+    # stall 3: the previous row's CSV write was slow (reported on the stall row itself)
+    dt[30] = 80.0; cols["log_ms"][30] = 60.0
+    # stall 4: nothing explains it (GIL held elsewhere / scheduler)
+    dt[35] = 95.0
+    tm = T.summarize_timing(dict(dt_ms=dt, **cols))
+    assert tm["stalls"] == 4
+    assert tm["attribution"] == {"state read": 1, "gripper read": 1, "log write": 1, "unattributed": 1}
+    assert tm["dt"]["max"] == 130.0 and tm["calls"]["gripper read"]["n"] == 1
+    assert T.summarize_timing(None) is None
+    # a log without timing columns -> report says so
+    t = np.arange(20) * DT
+    rep = T.TrackingReport.compute(t, np.zeros(20, bool), np.full((20, 3), np.nan), np.zeros((20, 3)))
+    assert rep.timing is None and "no timing columns" in rep.format()
+
+
+# --------------------------------------------------------------------------------------------
+# scripts/quest_awake.sh against a fake adb
+# --------------------------------------------------------------------------------------------
+FAKE_ADB = r'''#!/usr/bin/env bash
+# fake adb for tests: behaviour from $FAKE_ADB_MODE, every invocation appended to $FAKE_ADB_LOG
+echo "$*" >> "$FAKE_ADB_LOG"
+case "$1" in
+  devices)
+    echo "List of devices attached"
+    case "$FAKE_ADB_MODE" in
+      none) ;;
+      unauth) printf '1WMHH8123\tunauthorized\n' ;;
+      two) printf 'AAA\tdevice\nBBB\tdevice\n' ;;
+      *) printf '1WMHH8123\tdevice\n' ;;
+    esac
+    exit 0 ;;
+esac
+# "-s SERIAL shell ..."
+shift 2
+if [ "$1 $2" = "shell dumpsys" ]; then
+  echo "POWER MANAGER (dumpsys power)"
+  if [ "$FAKE_ADB_MODE" = "asleep" ]; then echo "  mWakefulness=Asleep"; else echo "  mWakefulness=Awake"; fi
+  echo "  mWakefulnessRaw=Awake"
+  exit 0
+fi
+if [ "$FAKE_ADB_MODE" = "cmdfail" ] && [ "$3" = "put" ] && [ "$5" = "sleep_timeout" ]; then
+  echo "Security exception: fake"; exit 255
+fi
+[ "$2" = "am" ] && echo "Broadcast completed: result=0"
+exit 0
+'''
+
+
+def _run_quest(tmp_path, mode, *args):
+    bin_dir = tmp_path / f"bin_{mode}"
+    bin_dir.mkdir()
+    adb = bin_dir / "adb"
+    adb.write_text(FAKE_ADB)
+    adb.chmod(adb.stat().st_mode | stat.S_IXUSR)
+    log = tmp_path / f"adb_{mode}.log"
+    env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", FAKE_ADB_MODE=mode, FAKE_ADB_LOG=str(log))
+    env.pop("ADB", None)
+    r = subprocess.run(["bash", os.path.join(ROOT, "scripts", "quest_awake.sh"), *args], env=env,
+                       capture_output=True, text=True, timeout=30)
+    calls = log.read_text().splitlines() if log.exists() else []
+    return r.returncode, r.stdout, r.stderr, calls
+
+
+def test_quest_awake_script_syntax_and_executable():
+    path = os.path.join(ROOT, "scripts", "quest_awake.sh")
+    assert os.stat(path).st_mode & stat.S_IXUSR
+    assert subprocess.run(["bash", "-n", path], capture_output=True).returncode == 0
+
+
+def test_quest_awake_fails_clearly_without_a_device(tmp_path):
+    rc, out, err, calls = _run_quest(tmp_path, "none")
+    assert rc == 1 and "no device in state 'device'" in err and calls == ["devices"], "stops right after adb devices"
+    rc, out, err, calls = _run_quest(tmp_path, "unauth")
+    assert rc == 1 and "unauthorized" in err and "USB-debugging prompt" in err and calls == ["devices"]
+    rc, out, err, calls = _run_quest(tmp_path, "two")
+    assert rc == 1 and "several devices" in err and calls == ["devices"]
+
+
+def test_quest_awake_sends_the_four_commands_then_checks_wakefulness(tmp_path):
+    rc, out, err, calls = _run_quest(tmp_path, "ok")
+    assert rc == 0, (out, err)
+    assert calls == [
+        "devices",
+        "-s 1WMHH8123 shell settings put system screen_off_timeout 1800000",
+        "-s 1WMHH8123 shell settings put global sleep_timeout -1",
+        "-s 1WMHH8123 shell settings put global stay_on_while_plugged_in 3",
+        "-s 1WMHH8123 shell am broadcast -a com.oculus.vrpowermanager.prox_close",
+        "-s 1WMHH8123 shell dumpsys power",
+    ]
+    assert "mWakefulness=Awake" in out and "OK - headset is Awake" in out
+    # explicit serial among two ready devices
+    rc, out, err, calls = _run_quest(tmp_path, "two", "-s", "BBB")
+    assert rc == 0 and all(c.startswith("-s BBB ") for c in calls[1:])
+
+
+def test_quest_awake_reports_not_awake_and_failed_commands(tmp_path):
+    rc, out, err, calls = _run_quest(tmp_path, "asleep")
+    assert rc == 2 and "mWakefulness=Asleep" in out and "not Awake" in err and len(calls) == 6
+    rc, out, err, calls = _run_quest(tmp_path, "cmdfail")
+    assert rc == 1 and "adb exited 255" in err and len(calls) == 3, "stops at the failing command"

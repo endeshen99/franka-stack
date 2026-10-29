@@ -251,7 +251,9 @@ def test_report_from_a_fakerobot_servo_log(tmp_path):
     ctrl = Ctrl()
     logger = T.TeleopLogger(path)
     # controller_timeout_s: a perfectly still fake hand would otherwise trip the stale-pose watchdog
-    tp = T.Teleop(robot, ctrl, T.TeleopConfig(alpha=1.0, pos_scale=1.0, controller_timeout_s=10.0),
+    # leash_m=0: this test measures the FakeRobot's own first-order lag (3 cm steady state at 1 cm/tick),
+    # which the default 3 cm leash would otherwise cap
+    tp = T.Teleop(robot, ctrl, T.TeleopConfig(alpha=1.0, pos_scale=1.0, controller_timeout_s=10.0, leash_m=0.0),
                   verbose=False, logger=logger)
     now = [1000.0]
     tp.t_start = now[0]

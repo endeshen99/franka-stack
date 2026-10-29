@@ -33,6 +33,10 @@ the latch), expressed in the base frame as R_fixed R_rel_h R_fixed^T, scaled by 
 absolute yaw/orientation frame is applied anywhere.
 The target is exponentially smoothed (``--alpha``) and clamped per servo tick (``--max-step-m``,
 ``--max-step-deg``); ``robot.servo()`` is called at ``--servo-hz``.
+Leash (``--leash-m``, 0.03): the commanded target position may never be more than this far ahead of the
+*measured* EE. Excess is held back, not dropped: the raw (hand) target keeps the full displacement and the
+commanded target advances as the arm catches up, so a stalled loop or a fast hand cannot park the spring
+reference far from the arm (the spring is then at its clip anyway, pulling with its maximum force).
 
 Guards
 ------
@@ -60,12 +64,17 @@ trigger, A/B; it prints PASS/FAIL per step and suggests an axis map if the axis 
 
 ``--log PATH`` (default ``logs/teleop_YYYYmmdd_HHMMSS.csv``) writes one CSV row per servo tick in both
 modes: timestamp, raw controller pos/quat, buttons, clutch, mapped delta, target pose, actual EE pose,
-gripper width and (in check mode) the current step id.
+gripper width, (in check mode) the current step id, and per-tick timing: ``dt_ms`` (this tick's start minus
+the previous one's), ``tick_ms`` (work before the CSV write), ``ctrl_read_ms`` (slowest controller read in
+the input thread since the previous row), ``state_read_ms`` (robot.get_state calls in this tick),
+``servo_ms`` (robot.servo = set_reference), ``log_ms`` (the PREVIOUS row's CSV write), ``grip_read_ms``
+(a Franka Hand width read that happened in this tick, FrankaArm only), ``leash_held_mm``.
 
 ``--tracking-report`` re-reads that log at exit and prints: mean / 95th-percentile / max target-vs-actual
 distance while clutched; the lag after the target stops moving (time until the EE is within 5 mm of it,
-mean over all stop events, including releases while moving); and the settled error 2 s after each
-release (``TrackingReport`` below; also usable offline on any ``logs/teleop_*.csv``).
+mean over all stop events, including releases while moving); the settled error 2 s after each release;
+and, when the timing columns exist, loop stalls (``dt_ms`` > 60) attributed to the call that took the
+time (``TrackingReport`` below; also usable offline on any ``logs/teleop_*.csv``).
 
 Nothing talks to 172.16.0.2 or to adb unless the matching flag is passed:
 ``--robot-run`` connects to the arm, ``--fake-controller`` avoids OculusReader entirely.
@@ -86,8 +95,8 @@ from typing import Callable, Dict, List, Optional, Tuple
 
 import numpy as np
 
-from robot import (DEFAULT_COLLISION_FORCE_N, DEFAULT_COLLISION_TORQUE_NM, DEFAULT_K_ROT, DEFAULT_K_TRANS, DEFAULT_TAU_FRAC,
-                   HOME_Q, POSE_SERVO_MAX_EFFECTIVE_DYN, ROBOT_IP,
+from robot import (DEFAULT_COLLISION_FORCE_N, DEFAULT_COLLISION_TORQUE_NM, DEFAULT_K_ROT, DEFAULT_K_TRANS,
+                   DEFAULT_POSTURE_STIFFNESS, DEFAULT_TAU_FRAC, HOME_Q, POSE_SERVO_MAX_EFFECTIVE_DYN, ROBOT_IP,
                    SERVO_MODES, FakeRobot, FrankaArm, ee_delta_to_pose, matrix_to_quat, rotvec_to_matrix)
 
 RIGHT = "r"
@@ -103,6 +112,8 @@ ENGAGE_MAX_DEG = 30.0        # engage guard: first-tick orientation error [deg]
 TRACK_MAX_M = 0.10           # tracking guard: measured EE vs last commanded target [m]
 TRACK_MAX_DEG = 45.0         # tracking guard [deg]
 HOME_TOL_DEG = 5.0           # --require-home: per-joint tolerance around HOME_Q
+LEASH_M = 0.03               # --leash-m: the commanded target may lead the measured EE by at most this [m]
+STALL_MS = 60.0              # tracking report: a servo tick spaced more than this from the previous one is a stall
 HOME_DYN = 0.5               # --home-first: per-motion dynamics factor of the homing JointMotion (x --robot-dyn)
 REPORT_SETTLE_M = 0.005      # --tracking-report: "within 5 mm" for the lag measurement
 REPORT_SETTLE_AFTER_S = 2.0  # --tracking-report: settled error is read this long after each release
@@ -369,7 +380,10 @@ class TeleopLogger:
         "tgt_x", "tgt_y", "tgt_z", "tgt_qx", "tgt_qy", "tgt_qz", "tgt_qw",
         "ee_x", "ee_y", "ee_z", "ee_qx", "ee_qy", "ee_qz", "ee_qw",
         "gripper_width", "rezero_count", "latch_count", "has_errors", "errors",
+        # per-tick timing (see the module docstring); log_ms is the previous row's write
+        "dt_ms", "tick_ms", "ctrl_read_ms", "state_read_ms", "servo_ms", "log_ms", "grip_read_ms", "leash_held_mm",
     ]
+    TIMING_COLUMNS = ("dt_ms", "tick_ms", "ctrl_read_ms", "state_read_ms", "servo_ms", "log_ms", "grip_read_ms")
 
     def __init__(self, path: str) -> None:
         self.path = os.path.abspath(path)
@@ -425,6 +439,7 @@ class TeleopConfig:
     engage_max_deg: float = ENGAGE_MAX_DEG
     track_max_m: float = TRACK_MAX_M
     track_max_deg: float = TRACK_MAX_DEG
+    leash_m: float = LEASH_M           # commanded target may lead the measured EE by at most this (0 = off)
     input_hz: float = 60.0
     servo_hz: float = 30.0
     gripper_force: float = 20.0
@@ -461,6 +476,9 @@ class TeleopState:
     rezero_count: int = 0
     latch_count: int = 0
     last_latch_jump_m: float = 0.0                # |target before latch - actual EE| at last latch
+    ctrl_read_ms_max: float = 0.0                 # slowest controller read since the last log row
+    ctrl_read_ms_last: float = 0.0
+    leash_held_m: float = 0.0                     # how much of the target the leash held back on the last tick
 
 
 class Teleop:
@@ -482,6 +500,12 @@ class Teleop:
         self._threads: List[threading.Thread] = []
         self._rj_was_down = False
         self.verbose = verbose
+        # per-tick timing scratch (servo thread): filled by _servo_tick/_servo_step, written by _log_row
+        self._tm: Dict[str, Optional[float]] = dict(state_ms=0.0, servo_ms=None)
+        self._tick_t0: Optional[float] = None     # perf_counter at the start of the current tick
+        self._prev_tick_t0: Optional[float] = None
+        self._log_ms_prev: Optional[float] = None  # duration of the previous CSV write
+        self._grip_reads_seen = 0
 
     # ---- frame handling -----------------------------------------------------------------
     @property
@@ -517,8 +541,11 @@ class Teleop:
 
     # ---- input thread (~60 Hz) ------------------------------------------------------------
     def _input_step(self, now: float) -> None:
+        t0 = time.perf_counter()
         pose, buttons = self.ctrl.get()
         s = self.s
+        s.ctrl_read_ms_last = (time.perf_counter() - t0) * 1000.0
+        s.ctrl_read_ms_max = max(s.ctrl_read_ms_max, s.ctrl_read_ms_last)
         if pose is None or not buttons:
             if s.clutch and now - s.last_pose_change_t > self.cfg.controller_timeout_s:
                 s.clutch = False
@@ -630,7 +657,11 @@ class Teleop:
                 return None
             raw, prev = s.raw_target.copy(), s.target.copy()
             engaging = s.engage_pending
-        actual = np.asarray((st or self.robot.get_state())["ee_pose"], dtype=float)
+        if st is None:
+            t0 = time.perf_counter()
+            st = self.robot.get_state()
+            self._tm["state_ms"] = (self._tm.get("state_ms") or 0.0) + (time.perf_counter() - t0) * 1000.0
+        actual = np.asarray(st["ee_pose"], dtype=float)
         if engaging:
             # engage guard: the very first command after a latch must start where the arm is
             dp, da = self._pose_error(raw, actual)
@@ -671,10 +702,23 @@ class Teleop:
         new = np.eye(4)
         new[:3, :3] = R
         new[:3, 3] = prev[:3, 3] + dp
+        # leash: never command a position more than leash_m ahead of the measured EE. The excess is held
+        # back, not dropped: raw_target keeps the full hand displacement, so the commanded target keeps
+        # advancing as the arm catches up.
+        held = 0.0
+        if cfg.leash_m > 0:
+            ahead = new[:3, 3] - actual[:3, 3]
+            dist = float(np.linalg.norm(ahead))
+            if dist > cfg.leash_m:
+                held = dist - cfg.leash_m
+                new[:3, 3] = actual[:3, 3] + ahead * (cfg.leash_m / dist)
         with self._lock:
             s.target = new
             s.servo_count += 1
+            s.leash_held_m = held
+        t0 = time.perf_counter()
         self.robot.servo(new)
+        self._tm["servo_ms"] = (time.perf_counter() - t0) * 1000.0
         return new
 
     def _servo_loop(self) -> None:
@@ -690,7 +734,9 @@ class Teleop:
                 next_t = time.perf_counter()
 
     def _servo_tick(self) -> None:
-        """One servo-loop iteration: command, read state once, report errors, log."""
+        """One servo-loop iteration: command, read state once, report errors, log (with per-call timing)."""
+        self._prev_tick_t0, self._tick_t0 = self._tick_t0, time.perf_counter()
+        self._tm = dict(state_ms=0.0, servo_ms=None)
         try:
             self._servo_step()
         except Exception as exc:
@@ -703,7 +749,9 @@ class Teleop:
             print(f"[teleop] servo error: {exc}" + (" -> clutch released; release and re-press the grip to continue"
                                                      if was_clutched else ""))
         try:
+            t0 = time.perf_counter()
             st = self.robot.get_state()
+            self._tm["state_ms"] = (self._tm.get("state_ms") or 0.0) + (time.perf_counter() - t0) * 1000.0
         except Exception as exc:
             print(f"[teleop] get_state failed: {exc}")
             return
@@ -735,6 +783,17 @@ class Teleop:
             tgt = None if s.target is None else s.target.copy()
             clutch, closed = s.clutch, s.gripper_closed
             counts = (s.input_count, s.servo_count, s.rezero_count, s.latch_count)
+            ctrl_ms = s.ctrl_read_ms_max if s.input_count else None
+            s.ctrl_read_ms_max = 0.0
+            leash_mm = s.leash_held_m * 1000.0 if clutch else None
+        tnow = time.perf_counter()
+        dt_ms = None if self._tick_t0 is None or self._prev_tick_t0 is None else (self._tick_t0 - self._prev_tick_t0) * 1000.0
+        tick_ms = None if self._tick_t0 is None else (tnow - self._tick_t0) * 1000.0
+        grip_ms = None
+        n_reads = getattr(self.robot, "gripper_read_count", None)
+        if n_reads is not None and n_reads != self._grip_reads_seen:
+            grip_ms = float(getattr(self.robot, "gripper_read_ms_last", 0.0))
+            self._grip_reads_seen = n_reads
 
         def pq(T):
             return [None] * 7 if T is None else [*T[:3, 3], *matrix_to_quat(T[:3, :3])]
@@ -759,8 +818,12 @@ class Teleop:
                *pq(tgt),
                *pq(np.asarray(st["ee_pose"], dtype=float)),
                st.get("gripper_width"), counts[2], counts[3],
-               bool(st.get("has_errors", False)), st.get("errors", "")]
+               bool(st.get("has_errors", False)), st.get("errors", ""),
+               dt_ms, tick_ms, ctrl_ms, self._tm.get("state_ms"), self._tm.get("servo_ms"), self._log_ms_prev,
+               grip_ms, leash_mm]
+        t0 = time.perf_counter()
         self.logger.write(row)
+        self._log_ms_prev = (time.perf_counter() - t0) * 1000.0
 
     def _status(self, t_loop: float, hz_in: float, hz_servo: float) -> str:
         s = self.s
@@ -775,7 +838,8 @@ class Teleop:
         return (f"t={t_loop:5.1f}s clutch={'ON ' if s.clutch else 'off'}{'(blocked)' if s.grip_blocked else ''} "
                 f"target={tgt} actual={act} "
                 f"rot_err_deg={trv} gripper={'CLOSE' if s.gripper_closed else 'open '} w={gw:.3f} "
-                f"in={hz_in:.0f}Hz servo={hz_servo:.0f}Hz dof={self.cfg.dof} guard_trips={s.guard_trips}")
+                f"in={hz_in:.0f}Hz servo={hz_servo:.0f}Hz dof={self.cfg.dof} guard_trips={s.guard_trips} "
+                f"leash_held={s.leash_held_m * 1000:.0f}mm")
 
     # ---- lifecycle ------------------------------------------------------------------------
     def start(self) -> None:
@@ -1270,21 +1334,78 @@ def home_first(robot, tol_rad: float, dynamics: float = HOME_DYN, robot_dyn: Opt
 # --------------------------------------------------------------------------------------
 # Tracking report (computed from the servo log CSV)
 # --------------------------------------------------------------------------------------
-def load_servo_log(path: str) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Read a teleop CSV -> (t_rel [s], clutch [bool], target xyz [m], EE xyz [m]); missing cells are NaN."""
+def load_servo_log(path: str, with_timing: bool = False):
+    """Read a teleop CSV -> (t_rel [s], clutch [bool], target xyz [m], EE xyz [m]); missing cells are NaN.
+
+    With ``with_timing`` a fifth element is returned: {column: array} for the timing columns present in the
+    file (None for logs written before they existed).
+    """
     t, clutch, tgt, ee = [], [], [], []
+    timing: Dict[str, list] = {}
 
     def f(v):
         return float(v) if v not in ("", None) else float("nan")
 
     with open(path, newline="") as fh:
-        for row in csv.DictReader(fh):
+        rd = csv.DictReader(fh)
+        tcols = [c for c in TeleopLogger.TIMING_COLUMNS if c in (rd.fieldnames or [])]
+        for row in rd:
             t.append(f(row["t_rel"]))
             clutch.append(row.get("clutch", "") in ("1", "True", "true"))
             tgt.append([f(row["tgt_x"]), f(row["tgt_y"]), f(row["tgt_z"])])
             ee.append([f(row["ee_x"]), f(row["ee_y"]), f(row["ee_z"])])
-    return (np.asarray(t, dtype=float), np.asarray(clutch, dtype=bool),
-            np.asarray(tgt, dtype=float).reshape(-1, 3), np.asarray(ee, dtype=float).reshape(-1, 3))
+            for c in tcols:
+                timing.setdefault(c, []).append(f(row[c]))
+    out = (np.asarray(t, dtype=float), np.asarray(clutch, dtype=bool),
+           np.asarray(tgt, dtype=float).reshape(-1, 3), np.asarray(ee, dtype=float).reshape(-1, 3))
+    if not with_timing:
+        return out
+    return out + ({c: np.asarray(v, dtype=float) for c, v in timing.items()} if timing else None,)
+
+
+#: tracking-report stall attribution: which timing column explains a slow tick, and on which row relative
+#: to the stall row (dt_ms at row i spans the PREVIOUS tick, whose calls were logged on row i-1; log_ms on
+#: row i is that previous tick's CSV write).
+STALL_SOURCES = (("gripper read", "grip_read_ms", -1), ("state read", "state_read_ms", -1),
+                 ("set_reference", "servo_ms", -1), ("log write", "log_ms", 0), ("controller read", "ctrl_read_ms", -1))
+
+
+def summarize_timing(timing: Optional[Dict[str, np.ndarray]], stall_ms: float = STALL_MS) -> Optional[Dict]:
+    """Per-call timing statistics and stall attribution from the log's timing columns (None if absent)."""
+    if not timing or "dt_ms" not in timing:
+        return None
+    dt = timing["dt_ms"]
+    ok = np.isfinite(dt)
+    out: Dict = {"rows": int(ok.sum()), "stall_ms": stall_ms}
+    out["dt"] = dict(median=float(np.nanmedian(dt)) if ok.any() else float("nan"),
+                     p95=float(np.nanpercentile(dt, 95)) if ok.any() else float("nan"),
+                     max=float(np.nanmax(dt)) if ok.any() else float("nan"))
+    out["calls"] = {}
+    for label, col, _ in STALL_SOURCES:
+        v = timing.get(col)
+        if v is None or not np.isfinite(v).any():
+            continue
+        out["calls"][label] = dict(n=int(np.isfinite(v).sum()), mean=float(np.nanmean(v)), max=float(np.nanmax(v)))
+    stalls = np.where(ok & (dt > stall_ms))[0]
+    attrib: Dict[str, int] = {}
+    nominal = float(np.nanmedian(dt)) if ok.any() else 33.0
+    for i in stalls:
+        # first source (in STALL_SOURCES order: most specific first, the gripper read is nested inside the
+        # state read) that explains at least half of the excess over the nominal tick spacing
+        best = "unattributed"
+        need = 0.5 * (dt[i] - nominal)
+        for label, col, off in STALL_SOURCES:
+            v = timing.get(col)
+            j = i + off
+            if v is None or j < 0 or j >= len(v) or not np.isfinite(v[j]):
+                continue
+            if v[j] >= need:
+                best = label
+                break
+        attrib[best] = attrib.get(best, 0) + 1
+    out["stalls"] = int(len(stalls))
+    out["attribution"] = dict(sorted(attrib.items(), key=lambda kv: -kv[1]))
+    return out
 
 
 @dataclass
@@ -1316,6 +1437,7 @@ class TrackingReport:
     settle_m: float = REPORT_SETTLE_M
     settle_after_s: float = REPORT_SETTLE_AFTER_S
     move_mps: float = REPORT_MOVE_MPS
+    timing: Optional[Dict] = None     # summarize_timing() output, when the log has timing columns
 
     @property
     def lag_mean_s(self) -> float:
@@ -1323,12 +1445,13 @@ class TrackingReport:
 
     @classmethod
     def from_csv(cls, path: str, **kw) -> "TrackingReport":
-        t, clutch, tgt, ee = load_servo_log(path)
-        return cls.compute(t, clutch, tgt, ee, path=path, **kw)
+        t, clutch, tgt, ee, timing = load_servo_log(path, with_timing=True)
+        return cls.compute(t, clutch, tgt, ee, path=path, timing=timing, **kw)
 
     @classmethod
     def compute(cls, t, clutch, tgt, ee, path: str = "", settle_m: float = REPORT_SETTLE_M,
-                settle_after_s: float = REPORT_SETTLE_AFTER_S, move_mps: float = REPORT_MOVE_MPS) -> "TrackingReport":
+                settle_after_s: float = REPORT_SETTLE_AFTER_S, move_mps: float = REPORT_MOVE_MPS,
+                timing: Optional[Dict[str, np.ndarray]] = None) -> "TrackingReport":
         t = np.asarray(t, dtype=float)
         clutch = np.asarray(clutch, dtype=bool)
         tgt = np.asarray(tgt, dtype=float).reshape(-1, 3)
@@ -1409,7 +1532,8 @@ class TrackingReport:
         return cls(path=path, rows=n, duration_s=float(t[-1] - t[0]) if n else 0.0, clutched_s=clutched_s,
                    segments=len(starts), n_err=n_err, err_mean_m=err_mean, err_p95_m=err_p95, err_max_m=err_max,
                    lags_s=lags, lag_interrupted=interrupted, lag_unsettled=unsettled, releases=releases,
-                   settle_m=settle_m, settle_after_s=settle_after_s, move_mps=move_mps)
+                   settle_m=settle_m, settle_after_s=settle_after_s, move_mps=move_mps,
+                   timing=summarize_timing(timing))
 
     def format(self) -> str:
         mm = 1000.0
@@ -1438,6 +1562,18 @@ class TrackingReport:
                 out.append(f"    #{r.index} t={r.t_release:.1f} s: {r.note} ({at})")
             else:
                 out.append(f"    #{r.index} t={r.t_release:.1f} s: {r.err_settled_m * mm:.1f} mm ({at})")
+        tm = self.timing
+        if tm is None:
+            out.append("  loop timing: no timing columns in this log")
+        else:
+            d = tm["dt"]
+            out.append(f"  loop timing: tick spacing median {d['median']:.1f} ms, p95 {d['p95']:.1f} ms, max {d['max']:.1f} ms; "
+                       f"{tm['stalls']} stalls > {tm['stall_ms']:.0f} ms")
+            if tm["stalls"]:
+                out.append("    stalled in: " + ", ".join(f"{k} {v}" for k, v in tm["attribution"].items()))
+            if tm["calls"]:
+                out.append("    per-call max (mean) ms: " + ", ".join(
+                    f"{k} {v['max']:.1f} ({v['mean']:.2f})" for k, v in tm["calls"].items()))
         return "\n".join(out)
 
 
@@ -1469,7 +1605,7 @@ def main(argv=None) -> int:
                     help=f"impedance mode: rotational stiffness [Nm/rad] (default {DEFAULT_K_ROT:g}; --stiffness-r is an alias)")
     ap.add_argument("--error-clip-m", type=float, default=0.03, help="impedance mode: clip pose error fed to the spring [m]")
     ap.add_argument("--error-clip-deg", type=float, default=10.0, help="impedance mode: rotational error clip [deg]")
-    ap.add_argument("--posture-stiffness", type=float, default=5.0,
+    ap.add_argument("--posture-stiffness", type=float, default=DEFAULT_POSTURE_STIFFNESS,
                     help="impedance mode: nullspace posture task stiffness toward the start posture (0 = off)")
     ap.add_argument("--tau-frac", type=float, default=DEFAULT_TAU_FRAC,
                     help="impedance mode: bound the spring wrench (through the error clips) so that no joint is "
@@ -1496,6 +1632,9 @@ def main(argv=None) -> int:
     ap.add_argument("--track-max-m", type=float, default=TRACK_MAX_M,
                     help="tracking guard: stop the controller if the EE is further than this from the last target [m]")
     ap.add_argument("--track-max-deg", type=float, default=TRACK_MAX_DEG, help="tracking guard, orientation [deg]")
+    ap.add_argument("--leash-m", type=float, default=LEASH_M,
+                    help="the commanded target may never be more than this far ahead of the measured EE [m]; the "
+                         "excess is held back (not dropped) and released as the arm catches up (0 disables)")
     ap.add_argument("--require-home", action=argparse.BooleanOptionalAction, default=True,
                     help="refuse to start unless every joint is within --home-tol-deg of HOME_Q (default on)")
     ap.add_argument("--home-tol-deg", type=float, default=HOME_TOL_DEG)
@@ -1598,13 +1737,13 @@ def main(argv=None) -> int:
     cfg = TeleopConfig(pos_scale=args.pos_scale, rot_scale=args.rot_scale, alpha=args.alpha,
                        max_step_m=args.max_step_m, max_step_deg=args.max_step_deg, axis_map=axis_map, dof=args.dof,
                        engage_max_m=args.engage_max_m, engage_max_deg=args.engage_max_deg,
-                       track_max_m=args.track_max_m, track_max_deg=args.track_max_deg,
+                       track_max_m=args.track_max_m, track_max_deg=args.track_max_deg, leash_m=args.leash_m,
                        input_hz=args.input_hz, servo_hz=args.servo_hz,
                        trigger_on=args.trigger_on, trigger_off=args.trigger_off)
     print(f"[teleop] dof={args.dof} ({'translation + gripper; orientation LOCKED to the latched EE orientation' if args.dof == 4 else 'orientation relative to the controller orientation at the latch'})")
     print(f"[teleop] axis_map={axis_map} (from {src}); R_hb (headset->base) =\n{axis_map_to_matrix(axis_map)}")
     print(f"[teleop] guards: engage {args.engage_max_m * 1000:.0f} mm / {args.engage_max_deg:.0f} deg, "
-          f"tracking {args.track_max_m * 1000:.0f} mm / {args.track_max_deg:.0f} deg")
+          f"tracking {args.track_max_m * 1000:.0f} mm / {args.track_max_deg:.0f} deg; leash {args.leash_m * 1000:.0f} mm")
     logger = TeleopLogger(args.log or default_log_path())
     print(f"[teleop] logging servo ticks -> {logger.path}")
 
