@@ -15,7 +15,11 @@ REPO_ROOT = os.path.dirname(_HERE)
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
-from agent.runner import run_trial  # noqa: E402
+import datetime as dt  # noqa: E402
+
+import numpy as np  # noqa: E402
+
+from agent.runner import pair_assets, run_trial  # noqa: E402
 from sim.sim_robot import SimRobot, write_png  # noqa: E402
 from tasks import make_task  # noqa: E402
 
@@ -29,15 +33,41 @@ def main() -> int:
     ap.add_argument("--out", default=None, help="PNG path (default logs/replay_<skill>_<seed>.png)")
     ap.add_argument("--hold", type=float, default=3.0, help="viewer: seconds to hold after the trial")
     ap.add_argument("--honest-grasp", action="store_true")
-    ap.add_argument("--mode", choices=["privileged", "implementor"], default="privileged")
+    ap.add_argument("--mode", choices=["privileged", "implementor"], default=None,
+                    help="default: implementor if the skill calls get_rgbd, else privileged")
     ap.add_argument("--depth-noise", action="store_true")
+    ap.add_argument("--camera-jitter", default=None, metavar="DPOS_M,DDEG")
+    ap.add_argument("--asset", action="append", default=None, metavar="XML", help="attach sim/assets/<name>/<name>.xml (repeatable)")
+    ap.add_argument("--asset-pos", action="append", default=None, metavar="x,y,z|BODY+dx,dy,dz",
+                    help="where to put the matching --asset at reset (e.g. cup+0,0.12,0)")
+    ap.add_argument("--save-frames", action="store_true",
+                    help="write shoulder/wrist RGB + depth PNGs at every get_rgbd call to logs/replay_<ts>/")
     args = ap.parse_args()
-    kw = dict(honest_grasp=args.honest_grasp, mode=args.mode, depth_noise=args.depth_noise)
+    mode = args.mode or ("implementor" if "get_rgbd" in open(args.skill).read() else "privileged")
+    jitter = None if args.camera_jitter is None else tuple(float(x) for x in args.camera_jitter.split(","))
+    frame_dir = os.path.join("logs", f"replay_{dt.datetime.now():%Y%m%d_%H%M%S}") if args.save_frames else None
+    counter = {"n": 0}
+
+    def frame_sink(cam, frame, t):
+        os.makedirs(frame_dir, exist_ok=True)
+        counter["n"] += 1
+        stem = os.path.join(frame_dir, f"{counter['n']:02d}_{cam}_t{t:05.2f}")
+        write_png(stem + "_rgb.png", frame["rgb"])
+        d = frame["depth"]
+        g = np.nan_to_num(d, nan=0.0)
+        g = (255 * np.clip(g / (0.6 if cam == "wrist" else 2.0), 0, 1)).astype(np.uint8)
+        g[~np.isfinite(d)] = 0
+        write_png(stem + "_depth.png", np.stack([g, g, g], -1))
+
+    kw = dict(honest_grasp=args.honest_grasp, mode=mode, depth_noise=args.depth_noise, camera_jitter=jitter,
+              asset_positions=pair_assets(args.asset, args.asset_pos), frame_sink=frame_sink if args.save_frames else None)
 
     with open(args.skill) as f:
         src = f.read()
-    robot = SimRobot(verbose=False).connect(relative_dynamics_factor=1.0)
+    robot = SimRobot(verbose=False, extra_assets=args.asset).connect(relative_dynamics_factor=1.0)
     task = make_task(args.task, robot)
+    print(f"[replay] mode={mode}" + (f" assets={args.asset} at {args.asset_pos}" if args.asset else "")
+          + (f" frames -> {frame_dir}" if frame_dir else ""))
 
     if args.headless:
         r = run_trial(task, src, args.seed, **kw)

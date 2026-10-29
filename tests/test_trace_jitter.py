@@ -75,3 +75,28 @@ def test_trace_and_audit(sim, tmp_path):
     res2 = run_trials(task, lit, 1, 0, verbose=False, mode="implementor", full_trace=True)
     fb = A.fallback_hits(res2["trials"], A.numeric_literals(lit))
     assert fb["n_hits"] == 1 and fb["trials_with_hits"] == [0]
+
+
+def test_asset_placement_and_frame_sink(tmp_path):
+    from agent.runner import pair_assets, resolve_position, run_trial
+    xml = os.path.join(os.path.dirname(SKILL), "..", "..", "sim", "assets", "red_cube", "red_cube.xml")
+    r = SimRobot(verbose=False, extra_assets=[xml]).connect(relative_dynamics_factor=1.0)
+    try:
+        task = make_task("cup_on_scale", r)
+        placements = pair_assets([xml], ["cup+0,0.12,0"])
+        assert placements == [("red_cube", "cup+0,0.12,0")]
+        frames = []
+        src = "def run():\n    get_rgbd('shoulder')\n    get_rgbd('wrist')\n"
+        res = run_trial(task, src, seed=1, mode="implementor", asset_positions=placements,
+                        frame_sink=lambda cam, f, t: frames.append((cam, f["rgb"].shape, t)))
+        cup, cube = r.body_pos("cup"), r.body_pos("red_cube/red_cube")
+        assert abs(np.linalg.norm(cube[:2] - cup[:2]) - 0.12) < 0.01, "cube placed 12 cm from the (randomised) cup"
+        assert abs(cube[2]) < 0.005, "resting on the table"
+        assert [c for c, _, _ in frames] == ["shoulder", "wrist"] and frames[0][1] == (360, 640, 3)
+        # a second reset with another seed moves the cup and the cube follows
+        run_trial(task, src, seed=2, mode="implementor", asset_positions=placements)
+        cup2, cube2 = r.body_pos("cup"), r.body_pos("red_cube/red_cube")
+        assert np.linalg.norm(cup2[:2] - cup[:2]) > 0.01 and abs(np.linalg.norm(cube2[:2] - cup2[:2]) - 0.12) < 0.01
+        assert np.allclose(resolve_position(r, "0.5,0.1,0.0"), [0.5, 0.1, 0.0])
+    finally:
+        r.close()

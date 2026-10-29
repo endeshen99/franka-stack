@@ -36,14 +36,24 @@ def _alarm(signum, frame):
 
 def run_trial(task: Task, skill_src: str, seed: int, wall_timeout: float = WALL_TIMEOUT_S,
               honest_grasp: bool = False, mode: str = "privileged", depth_noise: bool = False,
-              camera_jitter: Optional[Tuple[float, float]] = None, full_trace: bool = False) -> Dict[str, Any]:
+              camera_jitter: Optional[Tuple[float, float]] = None, full_trace: bool = False,
+              asset_positions: Optional[Sequence[Tuple[str, str]]] = None,
+              frame_sink=None) -> Dict[str, Any]:
     """One trial: reset with ``seed``, run the skill, stop, settle 1 s, judge.
 
     camera_jitter=(dpos_m, ddeg): perturb the true camera poses at reset (SimRobot.set_camera_jitter);
-    full_trace: keep every API call in the result (else the last TRACE_KEEP)."""
+    full_trace: keep every API call in the result (else the last TRACE_KEEP);
+    asset_positions: [(asset_name, "x,y,z" | "<body>+dx,dy,dz")] applied after the reset (relative specs
+    resolve against that body's post-reset position, e.g. "cup+0,0.12,0");
+    frame_sink: callback(cam, frame, t) for every get_rgbd (replay --save-frames)."""
     robot = task.robot
     rng = np.random.default_rng(seed)
     task.reset(rng)
+    for name, spec in asset_positions or []:
+        robot.place_asset(name, resolve_position(robot, spec))
+    if asset_positions:
+        robot.step(0.2)       # let placed objects settle before the skill starts
+        task._t0 = robot.sim_time
     jitter = None
     if hasattr(robot, "get_rgbd"):
         robot.noise_rng = np.random.default_rng(10_000 + seed)     # reproducible sensor noise per trial
@@ -51,6 +61,7 @@ def run_trial(task: Task, skill_src: str, seed: int, wall_timeout: float = WALL_
             jitter = robot.set_camera_jitter(camera_jitter[0], camera_jitter[1], np.random.default_rng(20_000 + seed))
     trace: List[Dict[str, Any]] = []
     api = SkillAPI(robot, task, trace, honest_grasp=honest_grasp, mode=mode, depth_noise=depth_noise)
+    api.frame_sink = frame_sink
     reason: Optional[str] = None
     t_wall = time.time()
     use_alarm = threading.current_thread() is threading.main_thread() and hasattr(signal, "setitimer")
@@ -114,6 +125,29 @@ def run_trial(task: Task, skill_src: str, seed: int, wall_timeout: float = WALL_
     return out
 
 
+def resolve_position(robot, spec: str) -> np.ndarray:
+    """'x,y,z' absolute, or '<body>+dx,dy,dz' relative to that body's current position."""
+    if "+" in spec and not spec.lstrip().startswith(("-", "+")) and spec.split("+", 1)[0].strip()[:1].isalpha():
+        body, rest = spec.split("+", 1)
+        base = np.asarray(robot.body_pos(body.strip()), dtype=float)
+        return base + np.array([float(x) for x in rest.split(",")])
+    return np.array([float(x) for x in spec.split(",")])
+
+
+def asset_name(xml_path: str) -> str:
+    import mujoco
+    return mujoco.MjSpec.from_file(os.path.abspath(xml_path)).modelname
+
+
+def pair_assets(assets: Optional[Sequence[str]], positions: Optional[Sequence[str]]) -> List[Tuple[str, str]]:
+    """Pair --asset files with --asset-pos specs by order; unspecified positions keep the fragment's body pos."""
+    out = []
+    for i, a in enumerate(assets or []):
+        if positions and i < len(positions):
+            out.append((asset_name(a), positions[i]))
+    return out
+
+
 def parse_jitter(spec: str) -> Tuple[float, float]:
     """'0.01,1' -> (0.01 m, 1 deg)."""
     parts = [float(x) for x in spec.split(",")]
@@ -136,11 +170,12 @@ def failure_mode(reason: str) -> str:
 
 def run_trials(task: Task, skill_src: str, n: int, seed0: int = 0, verbose: bool = True,
                honest_grasp: bool = False, mode: str = "privileged", depth_noise: bool = False,
-               camera_jitter: Optional[Tuple[float, float]] = None, full_trace: bool = False) -> Dict[str, Any]:
+               camera_jitter: Optional[Tuple[float, float]] = None, full_trace: bool = False,
+               asset_positions: Optional[Sequence[Tuple[str, str]]] = None) -> Dict[str, Any]:
     trials = []
     for i in range(n):
         r = run_trial(task, skill_src, seed0 + i, honest_grasp=honest_grasp, mode=mode, depth_noise=depth_noise,
-                      camera_jitter=camera_jitter, full_trace=full_trace)
+                      camera_jitter=camera_jitter, full_trace=full_trace, asset_positions=asset_positions)
         trials.append(r)
         if verbose:
             print(f"  trial {i + 1:2d}/{n} seed={r['seed']:<4d} {'OK  ' if r['success'] else 'FAIL'} "
@@ -153,6 +188,7 @@ def run_trials(task: Task, skill_src: str, n: int, seed0: int = 0, verbose: bool
         "mode": mode,
         "depth_noise": depth_noise,
         "camera_jitter": None if camera_jitter is None else {"dpos_m": camera_jitter[0], "ddeg": camera_jitter[1]},
+        "asset_positions": [list(a) for a in asset_positions] if asset_positions else None,
         "n": n,
         "successes": successes,
         "success_rate": successes / n if n else 0.0,
@@ -208,6 +244,10 @@ def main(argv: Optional[List[str]] = None) -> int:
                     help="--sim: perturb the true camera poses per trial by up to these bounds; reported calibration stays nominal")
     ap.add_argument("--trace-api", action="store_true",
                     help="--sim: write every API call of every trial to logs/run_<ts>_<task>/trace_seedNN.json + audit.md")
+    ap.add_argument("--asset", action="append", default=None, metavar="XML",
+                    help="--sim: attach sim/assets/<name>/<name>.xml (repeatable)")
+    ap.add_argument("--asset-pos", action="append", default=None, metavar="x,y,z|BODY+dx,dy,dz",
+                    help="--sim: where to put the matching --asset at every reset (e.g. cup+0,0.12,0)")
     args = ap.parse_args(argv)
 
     if args.real:
@@ -218,11 +258,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     from tasks import make_task
     with open(args.skill) as f:
         src = f.read()
-    robot = SimRobot(verbose=False).connect(relative_dynamics_factor=1.0)
+    robot = SimRobot(verbose=False, extra_assets=args.asset).connect(relative_dynamics_factor=1.0)
     task = make_task(args.task, robot)
+    placements = pair_assets(args.asset, args.asset_pos)
     res = run_trials(task, src, args.trials, args.seed, verbose=True, honest_grasp=args.honest_grasp,
                      mode=args.mode, depth_noise=args.depth_noise, camera_jitter=args.camera_jitter,
-                     full_trace=args.trace_api)
+                     full_trace=args.trace_api, asset_positions=placements)
     print(f"{res['successes']}/{res['n']} succeeded ({100 * res['success_rate']:.0f}%)  "
           f"failure modes: {res['failure_modes'] or '-'}")
     if args.trace_api:

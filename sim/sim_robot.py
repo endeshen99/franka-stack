@@ -308,6 +308,9 @@ class SimRobot:
         # nominal camera poses (what get_rgbd reports); set_camera_jitter() moves the TRUE cameras away from them
         self._cam_nominal = {m.camera(i).name: (m.cam_pos[i].copy(), m.cam_quat[i].copy()) for i in range(m.ncam)}
         self.camera_jitter: Dict[str, Dict[str, float]] = {}
+        self.extra_assets = [os.path.abspath(a) for a in (extra_assets or [])]
+        self.asset_names = [mujoco.MjSpec.from_file(a).modelname for a in self.extra_assets]
+        self.asset_positions: Dict[str, np.ndarray] = {}    # name -> base-frame pos applied in reset()
         self.reset()
 
     # ----- helpers --------------------------------------------------------------------
@@ -326,6 +329,22 @@ class SimRobot:
             self._w_cmd = float(gripper_width)
             self._traj = self._servo_ref = self._gripper = None
             self._apply_ctrl()
+            for name, pos in getattr(self, "asset_positions", {}).items():
+                self._place_body(f"{name}/{name}_free", pos)
+            mujoco.mj_forward(self.model, self.data)
+
+    def _place_body(self, joint_name: str, pos: Sequence[float], quat_wxyz: Sequence[float] = (1, 0, 0, 0)) -> None:
+        j = self.model.joint(joint_name)
+        a, da = self.model.jnt_qposadr[j.id], self.model.jnt_dofadr[j.id]
+        self.data.qpos[a:a + 3] = np.asarray(pos, dtype=float).reshape(3)
+        self.data.qpos[a + 3:a + 7] = quat_wxyz
+        self.data.qvel[da:da + 6] = 0.0
+
+    def place_asset(self, name: str, pos: Sequence[float], quat_wxyz: Sequence[float] = (1, 0, 0, 0)) -> None:
+        """Put an attached asset (its origin = base) at ``pos`` now; remembered and re-applied on reset()."""
+        with self._lock:
+            self.asset_positions[name] = np.asarray(pos, dtype=float).reshape(3)
+            self._place_body(f"{name}/{name}_free", pos, quat_wxyz)
             mujoco.mj_forward(self.model, self.data)
 
     @property

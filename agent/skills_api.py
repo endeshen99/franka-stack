@@ -61,6 +61,7 @@ class SkillAPI:
         if mode not in MODES:
             raise ValueError(f"mode must be one of {MODES}, got {mode!r}")
         self.mode, self.depth_noise = mode, depth_noise
+        self.frame_sink: Optional[Callable[[str, Dict[str, Any], float], None]] = None   # replay --save-frames
         self._frames: Dict[str, Dict[str, Any]] = {}       # implementor: last frame per camera
         self.captures: List[Dict[str, Any]] = []            # implementor: frames at first move_ee and first grasp
         self._n_moves = 0
@@ -220,6 +221,8 @@ class SkillAPI:
             raise RuntimeError("this robot backend has no cameras")
         frame = self.robot.get_rgbd(str(cam), noise=self.depth_noise)
         self._frames[str(cam)] = frame
+        if self.frame_sink is not None:
+            self.frame_sink(str(cam), frame, self.task.elapsed())
         d = frame["depth"]
         valid = np.isfinite(d)
         self._record("get_rgbd", {"cam": cam}, {"shape": list(frame["rgb"].shape[:2]),

@@ -221,7 +221,11 @@ hands the model `cup_on_scale_sonnet_v2_honest.py` as the privileged reference
 (`agent/prompts/implementor.md`), and attaches camera frames from failed trials to the feedback.
 `--camera-jitter DPOS_M,DDEG` (runner, loop) perturbs the true shoulder and wrist camera poses at every
 reset by up to those bounds while `get_rgbd` keeps reporting the nominal `T_cam_base`, i.e. the skill's
-calibration belief is wrong by that much. `--trace-api` writes every API call of every trial to
+calibration belief is wrong by that much. `--asset <name>.xml` (repeatable) attaches scanned assets to the scene in runner and replay, and
+`--asset-pos x,y,z` or `--asset-pos cup+0,0.12,0` (relative to a body after the reset) places each one at
+every reset, e.g. as a distractor. `agent/replay.py` infers `--mode implementor` when the skill calls
+`get_rgbd`, and `--save-frames` writes the shoulder and wrist RGB + depth PNGs of every `get_rgbd`
+call to `logs/replay_<ts>/`. `--trace-api` writes every API call of every trial to
 `traces/trace_seedNN.json` and an `audit.md` per run (API call counts, the exact scene-facts text the
 agent saw, whether a hard-coded fallback target was executed, which camera was read when, the jitter
 applied) under `logs/run_<ts>_<task>/` (runner) or the iteration folder (loop). The loop connects `SimRobot` with a global dynamics factor of 1.0, so the API's `dyn`
