@@ -98,6 +98,13 @@ measured EE pose are latched as a pair; the target is the latched EE pose plus t
 * Engage guard: on the first servo tick after a latch the target is compared with the measured EE; more
   than `--engage-max-m 0.05` / `--engage-max-deg 30` of error refuses the clutch, prints the errors and
   commands nothing (release and re-press to try again).
+* Controller-jump guard: if the raw controller pose moves more than `--ctrl-jump-m 0.05` / `--ctrl-jump-deg 20`
+  between consecutive input ticks (60 Hz, so 5 cm per tick is 3 m/s, unphysical for a hand), Quest tracking
+  is treated as lost: the target is frozen where it is, the clutch dropped, the jump printed, and the grip
+  must be released and re-pressed (fresh latch at the new pose). The thresholds scale with the elapsed
+  input ticks when the input thread was late, so a stalled loop does not look like a glitch. Jumps while
+  unclutched are only counted. `ctrl_jump_count` is logged; the tracking report lists every jump. Seen
+  2026-10-29 16:40: a 135 mm step between two input ticks mid-clutch (`logs/teleop_dof6_s05_1640.csv`).
 * Tracking guard: every tick, if the measured EE is more than `--track-max-m 0.10` / `--track-max-deg 45`
   from the last commanded target, `robot.stop()` is called, the clutch dropped and the grip blocked.
   This is the net against a controller that runs away on its own.
@@ -129,7 +136,8 @@ Options: `--pos-scale 0.5 --rot-scale 1.0 --alpha 0.3 --max-step-m 0.02 --max-st
 --axis-map "x:-z,y:-x,z:y" --servo-hz 30 --input-hz 60 --collision-nm 20 --collision-n 20
 --servo-mode impedance|pose --k-trans 600 --k-rot 30 --tau-frac 1.5 --error-clip-m 0.03 --error-clip-deg 10
 --posture-stiffness 2 --trigger-on 0.3 --trigger-off 0.2 --engage-max-m 0.05 --engage-max-deg 30
---track-max-m 0.10 --track-max-deg 45 --leash-m 0.03 --home-tol-deg 5 --home-dyn 0.5`
+--track-max-m 0.10 --track-max-deg 45 --leash-m 0.03 --ctrl-jump-m 0.05 --ctrl-jump-deg 20 --home-tol-deg 5
+--home-dyn 0.5`
 (600/30 and posture 2 are the 4-DOF settings proven on the arm 2026-10-29, `logs/teleop_dof4_tau10_k600_1554.csv`,
 at tau_frac 1.0; the default was raised to 1.5 the same evening, see "Commanded-torque budget")
 (collision thresholds also on `wrist_wiggle.py`; Franka factory 20/20, franky's own default 20/30).
@@ -145,10 +153,12 @@ controller position + quaternion (xyzw, headset frame), buttons (`btn_A/B/RJ/RG/
 start; > 60 ms is a stall), `tick_ms` (work before the CSV write), `ctrl_read_ms` (slowest controller
 read in the input thread since the previous row), `state_read_ms` (`get_state` calls in the tick),
 `servo_ms` (`servo()` = `set_reference`), `log_ms` (the previous row's CSV write), `grip_read_ms` (a Franka
-Hand width read that completed during this tick on `FrankaArm`'s gripper thread), `leash_held_mm`. `--tracking-report` re-reads this log at exit and prints the mean /
+Hand width read that completed during this tick on `FrankaArm`'s gripper thread), `leash_held_mm`,
+`ctrl_jump_count` (cumulative controller-jump guard trips). `--tracking-report` re-reads this log at exit and prints the mean /
 95th-percentile / max target-vs-actual distance while clutched, the lag after the target stops (time until
 the EE is within 5 mm, averaged over all stop events, a release while moving included) and the settled
-error 2 s after each release; `teleop.TrackingReport.from_csv(path).format()` gives the same report for
+error 2 s after each release, and every controller-jump guard trip with its time and whether it dropped the
+clutch; `teleop.TrackingReport.from_csv(path).format()` gives the same report for
 any older log, plus tick-spacing statistics and each stall attributed to the call that took the time
 (gripper read / state read / set_reference / log write / controller read / unattributed); a stall attributed
 to the gripper read is printed as a REGRESSION, because that read no longer runs on the servo path. A franky

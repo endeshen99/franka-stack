@@ -31,6 +31,8 @@ def make(cfg=None):
     robot = FakeRobot(verbose=False).connect()
     ctrl = ScriptedController()
     tp = T.Teleop(robot, ctrl, cfg or T.TeleopConfig(alpha=1.0), verbose=False)
+    # these tests teleport the scripted controller on purpose; the controller-jump guard has its own tests
+    tp.cfg.ctrl_jump_m = tp.cfg.ctrl_jump_deg = 0.0
     return robot, ctrl, tp
 
 

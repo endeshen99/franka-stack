@@ -43,6 +43,13 @@ Guards
 * Engage guard: on the first servo tick after a latch the mapped target is compared with the measured
   EE pose; if the translation error exceeds ``--engage-max-m`` (0.05) or the orientation error
   ``--engage-max-deg`` (30), the clutch is refused, the errors are printed and nothing is commanded.
+* Controller-jump guard: if the raw controller pose moves more than ``--ctrl-jump-m`` (0.05) or
+  ``--ctrl-jump-deg`` (20) between consecutive input ticks (60 Hz: 5 cm per tick is 3 m/s, unphysical for a
+  hand), Quest tracking is treated as lost: the target is frozen where it is, the clutch dropped, the jump
+  printed, and the grip must be released and re-pressed (which latches fresh at the new pose). The
+  thresholds scale with the elapsed ticks when the input thread itself was late (a stalled loop must not
+  look like a glitch). Jumps are counted in the log (``ctrl_jump_count``) and the tracking report. Seen on
+  2026-10-29 16:40: a 135 mm step between two input ticks mid-clutch (``logs/teleop_dof6_s05_1640.csv``).
 * Tracking guard: on every servo tick, if the measured EE pose deviates from the last commanded target
   by more than ``--track-max-m`` (0.10) / ``--track-max-deg`` (45), the controller is stopped
   (``robot.stop()``), the clutch dropped and the grip blocked until released. This catches a controller
@@ -114,6 +121,9 @@ TRACK_MAX_M = 0.10           # tracking guard: measured EE vs last commanded tar
 TRACK_MAX_DEG = 45.0         # tracking guard [deg]
 HOME_TOL_DEG = 5.0           # --require-home: per-joint tolerance around HOME_Q
 LEASH_M = 0.03               # --leash-m: the commanded target may lead the measured EE by at most this [m]
+CTRL_JUMP_M = 0.05           # --ctrl-jump-m: raw controller displacement between input ticks that means lost tracking
+CTRL_JUMP_DEG = 20.0         # --ctrl-jump-deg: same for the controller rotation
+CTRL_JUMP_MAX_TICKS = 10.0   # the jump thresholds scale with the elapsed input ticks when the input thread was late, up to this
 STALL_MS = 60.0              # tracking report: a servo tick spaced more than this from the previous one is a stall
 HOME_DYN = 0.5               # --home-first: per-motion dynamics factor of the homing JointMotion (x --robot-dyn)
 REPORT_SETTLE_M = 0.005      # --tracking-report: "within 5 mm" for the lag measurement
@@ -383,6 +393,7 @@ class TeleopLogger:
         "gripper_width", "rezero_count", "latch_count", "has_errors", "errors",
         # per-tick timing (see the module docstring); log_ms is the previous row's write
         "dt_ms", "tick_ms", "ctrl_read_ms", "state_read_ms", "servo_ms", "log_ms", "grip_read_ms", "leash_held_mm",
+        "ctrl_jump_count",
     ]
     TIMING_COLUMNS = ("dt_ms", "tick_ms", "ctrl_read_ms", "state_read_ms", "servo_ms", "log_ms", "grip_read_ms")
 
@@ -441,6 +452,8 @@ class TeleopConfig:
     track_max_m: float = TRACK_MAX_M
     track_max_deg: float = TRACK_MAX_DEG
     leash_m: float = LEASH_M           # commanded target may lead the measured EE by at most this (0 = off)
+    ctrl_jump_m: float = CTRL_JUMP_M   # controller-jump guard thresholds between consecutive input ticks (0 = off)
+    ctrl_jump_deg: float = CTRL_JUMP_DEG
     input_hz: float = 60.0
     servo_hz: float = 30.0
     gripper_force: float = 20.0
@@ -478,6 +491,8 @@ class TeleopState:
     latch_count: int = 0
     last_latch_jump_m: float = 0.0                # |target before latch - actual EE| at last latch
     ctrl_read_ms_max: float = 0.0                 # slowest controller read since the last log row
+    ctrl_jump_count: int = 0                      # controller-jump guard: raw pose jumps seen (clutched or not)
+    last_ctrl_jump: Tuple[float, float] = (0.0, 0.0)   # (m, deg) of the last one
     ctrl_read_ms_last: float = 0.0
     leash_held_m: float = 0.0                     # how much of the target the leash held back on the last tick
 
@@ -507,6 +522,7 @@ class Teleop:
         self._prev_tick_t0: Optional[float] = None
         self._log_ms_prev: Optional[float] = None  # duration of the previous CSV write
         self._grip_reads_seen = 0
+        self._ctrl_jump_last_print_t = 0.0
 
     # ---- frame handling -----------------------------------------------------------------
     @property
@@ -553,9 +569,13 @@ class Teleop:
             return
         s.input_count += 1
         s.last_buttons = buttons
+        jumped = self._controller_jumped(pose, now)
         if s.last_pose is None or not np.array_equal(pose, s.last_pose):
             s.last_pose, s.last_pose_change_t = pose.copy(), now
+        self._last_input_t = now
         stale = now - s.last_pose_change_t > self.cfg.controller_timeout_s
+        if jumped:
+            return                                  # lost tracking: nothing else from this tick is applied
 
         if buttons.get("A") or buttons.get("B"):
             s.stop_requested, s.clutch = True, False  # clutch off: no further servo targets before robot.stop()
@@ -611,6 +631,39 @@ class Teleop:
                     self.robot.gripper_move(self.cfg.gripper_open_width)
             except Exception as exc:  # gripper errors must not kill teleop
                 print(f"[teleop] gripper command failed: {exc}")
+
+    def _controller_jumped(self, pose: np.ndarray, now: float) -> bool:
+        """Controller-jump guard. Compares the raw pose with the previous input tick's; a step beyond
+        ``ctrl_jump_m`` / ``ctrl_jump_deg`` (scaled by the elapsed input ticks, up to CTRL_JUMP_MAX_TICKS, so a
+        late input thread is not mistaken for a glitch) is lost tracking: count it, print it and, if
+        clutched, freeze the target and refuse the clutch until the grip is released and re-pressed."""
+        s, cfg = self.s, self.cfg
+        if cfg.ctrl_jump_m <= 0 and cfg.ctrl_jump_deg <= 0:
+            return False
+        prev = s.last_pose
+        if prev is None:
+            return False
+        dp, da = self._pose_error(pose, prev)
+        last_t = getattr(self, "_last_input_t", None)
+        ticks = 1.0 if last_t is None else min(max((now - last_t) * cfg.input_hz, 1.0), CTRL_JUMP_MAX_TICKS)
+        lim_m, lim_deg = cfg.ctrl_jump_m * ticks, cfg.ctrl_jump_deg * ticks
+        over_m = cfg.ctrl_jump_m > 0 and dp > lim_m
+        over_r = cfg.ctrl_jump_deg > 0 and da > math.radians(lim_deg)
+        if not (over_m or over_r):
+            return False
+        s.ctrl_jump_count += 1
+        s.last_ctrl_jump = (dp, math.degrees(da))
+        msg = (f"raw controller pose jumped {dp * 1000:.0f} mm / {math.degrees(da):.0f} deg in one input tick "
+               f"({ticks:.1f} ticks elapsed; limits {lim_m * 1000:.0f} mm / {lim_deg:.0f} deg): Quest tracking lost; "
+               f"{np.round(prev[:3, 3], 3).tolist()} -> {np.round(pose[:3, 3], 3).tolist()}")
+        if s.clutch:
+            # target frozen: raw_target is cleared and the clutch dropped, so the servo loop sends nothing and
+            # the arm holds the last commanded reference; the held grip never re-latches onto the glitch
+            self._refuse("ctrl_jump", msg, stop_robot=False)
+        elif now - self._ctrl_jump_last_print_t > 0.5:
+            print(f"[teleop] controller jump (unclutched, counted only): {msg}")
+            self._ctrl_jump_last_print_t = now
+        return True
 
     def _input_loop(self) -> None:
         dt = 1.0 / self.cfg.input_hz
@@ -787,6 +840,7 @@ class Teleop:
             ctrl_ms = s.ctrl_read_ms_max if s.input_count else None
             s.ctrl_read_ms_max = 0.0
             leash_mm = s.leash_held_m * 1000.0 if clutch else None
+            jumps = s.ctrl_jump_count
         tnow = time.perf_counter()
         dt_ms = None if self._tick_t0 is None or self._prev_tick_t0 is None else (self._tick_t0 - self._prev_tick_t0) * 1000.0
         tick_ms = None if self._tick_t0 is None else (tnow - self._tick_t0) * 1000.0
@@ -821,7 +875,7 @@ class Teleop:
                st.get("gripper_width"), counts[2], counts[3],
                bool(st.get("has_errors", False)), st.get("errors", ""),
                dt_ms, tick_ms, ctrl_ms, self._tm.get("state_ms"), self._tm.get("servo_ms"), self._log_ms_prev,
-               grip_ms, leash_mm]
+               grip_ms, leash_mm, jumps]
         t0 = time.perf_counter()
         self.logger.write(row)
         self._log_ms_prev = (time.perf_counter() - t0) * 1000.0
@@ -840,7 +894,7 @@ class Teleop:
                 f"target={tgt} actual={act} "
                 f"rot_err_deg={trv} gripper={'CLOSE' if s.gripper_closed else 'open '} w={gw:.3f} "
                 f"in={hz_in:.0f}Hz servo={hz_servo:.0f}Hz dof={self.cfg.dof} guard_trips={s.guard_trips} "
-                f"leash_held={s.leash_held_m * 1000:.0f}mm")
+                f"leash_held={s.leash_held_m * 1000:.0f}mm ctrl_jumps={s.ctrl_jump_count}")
 
     # ---- lifecycle ------------------------------------------------------------------------
     def start(self) -> None:
@@ -1349,6 +1403,7 @@ def load_servo_log(path: str, with_timing: bool = False):
     """
     t, clutch, tgt, ee = [], [], [], []
     timing: Dict[str, list] = {}
+    jumps: list = []
 
     def f(v):
         return float(v) if v not in ("", None) else float("nan")
@@ -1363,11 +1418,35 @@ def load_servo_log(path: str, with_timing: bool = False):
             ee.append([f(row["ee_x"]), f(row["ee_y"]), f(row["ee_z"])])
             for c in tcols:
                 timing.setdefault(c, []).append(f(row[c]))
+            if "ctrl_jump_count" in row:
+                jumps.append(f(row["ctrl_jump_count"]))
     out = (np.asarray(t, dtype=float), np.asarray(clutch, dtype=bool),
            np.asarray(tgt, dtype=float).reshape(-1, 3), np.asarray(ee, dtype=float).reshape(-1, 3))
     if not with_timing:
         return out
-    return out + ({c: np.asarray(v, dtype=float) for c, v in timing.items()} if timing else None,)
+    tm = {c: np.asarray(v, dtype=float) for c, v in timing.items()} if timing else None
+    if jumps:
+        tm = dict(tm or {})
+        tm["ctrl_jump_count"] = np.asarray(jumps, dtype=float)
+    return out + (tm,)
+
+
+def controller_jumps(t: np.ndarray, clutch: np.ndarray, timing: Optional[Dict[str, np.ndarray]]) -> Optional[List[Tuple[float, bool]]]:
+    """(t_rel, was_clutched) of every controller-jump guard trip, from the cumulative ``ctrl_jump_count`` column
+    (None for logs written before the column existed). A jump is attributed to the row where the count rose; the
+    clutch flag is that of the previous row (the guard drops the clutch on the jump itself)."""
+    if not timing or "ctrl_jump_count" not in timing:
+        return None
+    c = timing["ctrl_jump_count"]
+    out: List[Tuple[float, bool]] = []
+    prev = 0.0
+    for i in range(len(c)):
+        if not np.isfinite(c[i]):
+            continue
+        if c[i] > prev:
+            out.extend((float(t[i]), bool(clutch[i - 1]) if i > 0 else bool(clutch[i])) for _ in range(int(round(c[i] - prev))))
+        prev = c[i]
+    return out
 
 
 #: tracking-report stall attribution: which timing column explains a slow tick, and on which row relative
@@ -1453,6 +1532,7 @@ class TrackingReport:
     settle_after_s: float = REPORT_SETTLE_AFTER_S
     move_mps: float = REPORT_MOVE_MPS
     timing: Optional[Dict] = None     # summarize_timing() output, when the log has timing columns
+    ctrl_jumps: Optional[List[Tuple[float, bool]]] = None   # controller-jump guard trips (t_rel, was clutched)
 
     @property
     def lag_mean_s(self) -> float:
@@ -1548,7 +1628,7 @@ class TrackingReport:
                    segments=len(starts), n_err=n_err, err_mean_m=err_mean, err_p95_m=err_p95, err_max_m=err_max,
                    lags_s=lags, lag_interrupted=interrupted, lag_unsettled=unsettled, releases=releases,
                    settle_m=settle_m, settle_after_s=settle_after_s, move_mps=move_mps,
-                   timing=summarize_timing(timing))
+                   timing=summarize_timing(timing), ctrl_jumps=controller_jumps(t, clutch, timing))
 
     def format(self) -> str:
         mm = 1000.0
@@ -1577,6 +1657,14 @@ class TrackingReport:
                 out.append(f"    #{r.index} t={r.t_release:.1f} s: {r.note} ({at})")
             else:
                 out.append(f"    #{r.index} t={r.t_release:.1f} s: {r.err_settled_m * mm:.1f} mm ({at})")
+        if self.ctrl_jumps is None:
+            out.append("  controller jumps (lost tracking): no ctrl_jump_count column in this log")
+        elif not self.ctrl_jumps:
+            out.append("  controller jumps (lost tracking): 0")
+        else:
+            n_cl = sum(1 for _, c in self.ctrl_jumps if c)
+            out.append(f"  controller jumps (lost tracking): {len(self.ctrl_jumps)} ({n_cl} while clutched -> clutch dropped, "
+                       f"target frozen) at t=" + ", ".join(f"{tj:.1f}{'*' if c else ''}" for tj, c in self.ctrl_jumps) + " s")
         tm = self.timing
         if tm is None:
             out.append("  loop timing: no timing columns in this log")
@@ -1649,6 +1737,10 @@ def main(argv=None) -> int:
     ap.add_argument("--track-max-m", type=float, default=TRACK_MAX_M,
                     help="tracking guard: stop the controller if the EE is further than this from the last target [m]")
     ap.add_argument("--track-max-deg", type=float, default=TRACK_MAX_DEG, help="tracking guard, orientation [deg]")
+    ap.add_argument("--ctrl-jump-m", type=float, default=CTRL_JUMP_M,
+                    help="controller-jump guard: a raw controller displacement above this between consecutive input "
+                         "ticks is lost tracking -> target frozen, clutch dropped, release + re-grip required (0 disables)")
+    ap.add_argument("--ctrl-jump-deg", type=float, default=CTRL_JUMP_DEG, help="controller-jump guard, rotation [deg]")
     ap.add_argument("--leash-m", type=float, default=LEASH_M,
                     help="the commanded target may never be more than this far ahead of the measured EE [m]; the "
                          "excess is held back (not dropped) and released as the arm catches up (0 disables)")
@@ -1755,12 +1847,14 @@ def main(argv=None) -> int:
                        max_step_m=args.max_step_m, max_step_deg=args.max_step_deg, axis_map=axis_map, dof=args.dof,
                        engage_max_m=args.engage_max_m, engage_max_deg=args.engage_max_deg,
                        track_max_m=args.track_max_m, track_max_deg=args.track_max_deg, leash_m=args.leash_m,
+                       ctrl_jump_m=args.ctrl_jump_m, ctrl_jump_deg=args.ctrl_jump_deg,
                        input_hz=args.input_hz, servo_hz=args.servo_hz,
                        trigger_on=args.trigger_on, trigger_off=args.trigger_off)
     print(f"[teleop] dof={args.dof} ({'translation + gripper; orientation LOCKED to the latched EE orientation' if args.dof == 4 else 'orientation relative to the controller orientation at the latch'})")
     print(f"[teleop] axis_map={axis_map} (from {src}); R_hb (headset->base) =\n{axis_map_to_matrix(axis_map)}")
     print(f"[teleop] guards: engage {args.engage_max_m * 1000:.0f} mm / {args.engage_max_deg:.0f} deg, "
-          f"tracking {args.track_max_m * 1000:.0f} mm / {args.track_max_deg:.0f} deg; leash {args.leash_m * 1000:.0f} mm")
+          f"tracking {args.track_max_m * 1000:.0f} mm / {args.track_max_deg:.0f} deg; leash {args.leash_m * 1000:.0f} mm; "
+          f"controller jump {args.ctrl_jump_m * 1000:.0f} mm / {args.ctrl_jump_deg:.0f} deg per input tick")
     logger = TeleopLogger(args.log or default_log_path())
     print(f"[teleop] logging servo ticks -> {logger.path}")
 
