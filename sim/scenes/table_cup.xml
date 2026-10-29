@@ -33,9 +33,11 @@
     <texture type="2d" name="groundplane" builtin="checker" mark="edge" rgb1="0.2 0.3 0.4" rgb2="0.1 0.2 0.3"
       markrgb="0.8 0.8 0.8" width="300" height="300"/>
     <material name="groundplane" texture="groundplane" texuniform="true" texrepeat="5 5" reflectance="0.2"/>
-    <material name="table_mat" rgba="0.55 0.42 0.28 1"/>
-    <material name="cup_placeholder_mat" rgba="0.85 0.25 0.2 1"/>
-    <material name="scale_mat" rgba="0.2 0.2 0.22 1"/>
+    <!-- perception-relevant appearance: saturated red cup, dark grey scale, light wood table -->
+    <texture type="2d" name="wood" file="assets/wood.png"/>
+    <material name="table_mat" texture="wood" texrepeat="4 3" texuniform="false" rgba="1 1 1 1" specular="0.1" shininess="0.2"/>
+    <material name="cup_placeholder_mat" rgba="0.95 0.05 0.05 1" specular="0.3" shininess="0.3"/>
+    <material name="scale_mat" rgba="0.15 0.15 0.16 1" specular="0.2" shininess="0.1"/>
   </asset>
 
   <worldbody>
@@ -43,8 +45,17 @@
     <light pos="1.0 -0.8 1.2" dir="-0.5 0.4 -0.8" diffuse="0.5 0.5 0.5"/>
     <geom name="floor" pos="0 0 -0.75" size="0 0 0.05" type="plane" material="groundplane"/>
 
-    <!-- scene camera: ~1.15 m in front of and ~0.65 m above the base, looking at the workspace -->
+    <!-- scene camera (demo/replay renders only): ~1.15 m in front of and ~0.65 m above the base -->
     <camera name="scene_cam" pos="1.15 0.0 0.65" xyaxes="0 1 0 -0.588 0 0.809" fovy="45"/>
+
+    <!-- SHOULDER camera: Stereolabs ZED 2i (left eye) on the tabletop. UNCALIBRATED-NOMINAL pose: 1.0 m in
+         front of the base (+x), 0.35 m to the left (+y), 0.60 m up, yawed at the workspace centre (0.45, 0)
+         and pitched down 30 deg. HFOV 110 deg at 640x360 -> fovy 77.6 deg. Replace pos/xyaxes with
+         the hand-eye result once the cell is calibrated (real2sim/cameras.md). -->
+    <camera name="shoulder" pos="1.0 0.35 0.6" xyaxes="-0.5369 0.8437 0.0000 -0.4218 -0.2684 0.8660" fovy="77.55"
+      resolution="640 360"/>
+    <!-- WRIST camera (RealSense D405) is attached to the hand body by sim/sim_robot.py:build_model(), because
+         the hand itself is attached there (Menagerie's FR3 has no gripper). Nominal pose, also uncalibrated. -->
 
     <!-- table: top surface at z = 0, the arm's mounting plate sits on it at the origin -->
     <body name="table" pos="0.35 0 -0.025">

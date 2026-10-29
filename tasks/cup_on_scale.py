@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import math
-from typing import Tuple
+from typing import Optional, Tuple
 
 import numpy as np
 
@@ -18,6 +18,8 @@ TILT_MAX_DEG = 10.0
 XY_TOL = 0.03
 Z_TOL = 0.005
 RELEASED_WIDTH = 0.06
+DROP_SPEED_MAX = 0.3        # m/s downward, cup not grasped  (TASKS.md trajectory criterion a)
+RELEASE_H_MAX = 0.015       # m, cup base above the scale top when release() is called (criterion b)
 TABLE_X = (-0.30, 1.00)      # table_top geom extent (see sim/scenes/table_cup.xml)
 TABLE_Y = (-0.45, 0.45)
 GRIPPER_MAX_WIDTH = 0.08
@@ -32,8 +34,10 @@ class CupOnScale(Task):
         "Success is checked 1 s after your skill returns, with the robot stopped: the cup must be upright "
         "(tilt from vertical < 10 deg), its base center within 3 cm (xy) of the scale's top center, resting on "
         "the scale (base z within 5 mm of the scale top), not held by the gripper (gripper width > 6 cm), and "
-        "nothing may have fallen off the table. The skill must finish within 60 s of simulated time and must "
-        "not raise."
+        "nothing may have fallen off the table. Two things are also checked during the trial: the cup must "
+        "never fall freely (downward speed above 0.3 m/s while not held fails the trial), and when release() "
+        "is called the cup base must be within 1.5 cm of the scale top. The skill must finish within 60 s of "
+        "simulated time and must not raise."
     )
 
     def __init__(self, robot) -> None:
@@ -46,6 +50,10 @@ class CupOnScale(Task):
         self._cup_geom = m.geom("cup_geom").id
         self._finger_geoms = {i for i in range(m.ngeom)
                               if m.body(m.geom_bodyid[i]).name in ("hand/left_finger", "hand/right_finger")}
+        self._traj_fail: str = ""        # first trajectory criterion violated during the trial
+        self._was_grasped = False
+        self._h_free: Optional[float] = None   # cup base height above the scale top when it last became free
+        self.peak_fall_speed = 0.0
 
     # ----- episode -------------------------------------------------------------------
     def reset(self, rng: np.random.Generator) -> None:
@@ -63,6 +71,7 @@ class CupOnScale(Task):
         mujoco.mj_forward(m, d)
         r.step(0.1)                                             # let contacts settle
         self._t0 = r.sim_time
+        self._traj_fail, self._was_grasped, self._h_free, self.peak_fall_speed = "", False, None, 0.0
 
     # ----- privileged state ----------------------------------------------------------
     def get_object_pose(self, name: str) -> Tuple[np.ndarray, np.ndarray]:
@@ -77,8 +86,43 @@ class CupOnScale(Task):
     def scale_top_center(self) -> np.ndarray:
         return self.robot.data.xpos[self._scale_body] + np.array([0.0, 0.0, SCALE_HALF[2]])
 
+    def _cup_base_height_above_scale(self) -> float:
+        d = self.robot.data
+        z_axis = d.xmat[self._cup_body].reshape(3, 3)[:, 2]
+        base = d.xpos[self._cup_body] - z_axis * (CUP_H / 2)
+        return float(base[2] - self.scale_top_center()[2])
+
+    def _cup_grasped(self) -> bool:
+        return self._cup_touches_fingers() and float(self.robot.gripper_width) < RELEASED_WIDTH
+
+    # ----- trajectory criteria -------------------------------------------------------
+    def observe(self, sim) -> None:
+        """(a) while the cup is free its downward speed must stay below DROP_SPEED_MAX."""
+        if self._traj_fail:
+            return
+        grasped = self._cup_grasped()
+        if self._was_grasped and not grasped:
+            self._h_free = self._cup_base_height_above_scale()
+        self._was_grasped = grasped
+        if not grasped:
+            vz = float(self.robot.data.qvel[self._cup_dadr + 2])
+            self.peak_fall_speed = max(self.peak_fall_speed, -vz)
+            if -vz > DROP_SPEED_MAX:
+                h = self._h_free if self._h_free is not None else self._cup_base_height_above_scale()
+                self._traj_fail = f"dropped_from_{h:.2f}m"
+
+    def on_release(self) -> None:
+        """(b) when release() is called with the cup in hand, its base must be within RELEASE_H_MAX of the scale top."""
+        if self._traj_fail or not self._cup_grasped():
+            return
+        h = self._cup_base_height_above_scale()
+        if abs(h) > RELEASE_H_MAX:
+            self._traj_fail = f"released_{h:.2f}m_above_scale"
+
     # ----- predicate -----------------------------------------------------------------
     def success(self) -> Tuple[bool, str]:
+        if self._traj_fail:
+            return False, self._traj_fail
         d = self.robot.data
         cup = d.xpos[self._cup_body]
         R = d.xmat[self._cup_body].reshape(3, 3)
@@ -113,6 +157,46 @@ class CupOnScale(Task):
         return False
 
     # ----- prompt facts --------------------------------------------------------------
+    def implementor_facts(self) -> dict:
+        """Scene facts for implementor mode (no object poses; what the cameras see)."""
+        st = self.robot.get_state()
+        return {
+            "frames": "robot base frame = world origin, +x forward (away from the base), +z up; metres, radians",
+            "table": "table top at z = 0.0, light wood texture (beige/tan with grain); objects rest on it",
+            "cup": f"red cylinder (saturated red, RGB about (240, 15, 15)), diameter ~{2 * CUP_R:.2f} m, height "
+                   f"~{CUP_H:.2f} m, upright somewhere in front of the robot (x 0.40-0.55, y -0.15 to -0.05); "
+                   "its exact position is unknown and changes every trial",
+            "scale": f"dark grey box {2 * SCALE_HALF[0]:.2f} x {2 * SCALE_HALF[1]:.2f} x {2 * SCALE_HALF[2]:.2f} m, "
+                     f"top at z = {2 * SCALE_HALF[2]:.2f}; nominally near x = {SCALE_CENTER[0]}, y = {SCALE_CENTER[1]} "
+                     "(to the robot's left); confirm it from the cameras",
+            "cameras": {
+                "shoulder": "ZED 2i on the tabletop, ~1.0 m in front of the base, 0.35 m to the left, 0.6 m up, "
+                            "looking back at the workspace pitched 30 deg down; 640x360, HFOV 110 deg. Sees the "
+                            "whole table, the cup, the scale and the robot behind them. Nominal pose; "
+                            "T_cam_base comes with every frame",
+                "wrist": "RealSense D405 on the hand, ~5 cm behind the flange and 6 cm to the side, looking along "
+                         "the gripper approach axis (down when the hand points down); 640x480, HFOV 87 deg. The "
+                         "hand itself occludes the left ~third of the image; valid depth 0.07-0.50 m (outside that "
+                         "range depth is NaN on the real sensor). At home the table is ~0.64 m away",
+            },
+            "images": "get_rgbd returns rgb[v, u] uint8 RGB and depth[v, u] float32 metres along the optical axis "
+                      "(NaN = invalid); pixel_to_base(cam, u, v) turns a pixel of the last frame into base-frame "
+                      "xyz using the frame's K and T_cam_base. Depth at a surface pixel gives a point ON the surface, "
+                      "not the object centre",
+            "robot": f"starts at home with the EE at {np.round(st['ee_pos'], 3).tolist()} pointing straight down, "
+                     "gripper open. Top-down orientation quat_xyzw = (1, 0, 0, 0); move_ee(pos) with quat=None "
+                     "keeps the current orientation",
+            "gripper": "parallel jaw, max opening 0.080 m, fingers close along the EE y axis. The EE position is "
+                       "between the finger pads; the pads extend ~1 cm above and below it, the palm's lowest point "
+                       "is 3.3 cm above it: to grasp, the EE must be >= 3.3 cm below the object's top and the pads "
+                       ">= 1 cm above the table. grasp() closes until the fingers stall (force limited); release() "
+                       "opens fully (~0.8 s)",
+            "workspace": "targets roughly x in [0.25, 0.70], |y| <= 0.40, z in [0.02, 0.60] with the top-down "
+                         "orientation; unreachable targets raise (fails the trial)",
+            "time": f"{self.time_limit_s:.0f} s of simulated time per trial; dyn=0.2 moves at 20 % of the limits "
+                    "(a 20 cm move takes ~1 s); each get_rgbd costs no sim time",
+        }
+
     def scene_facts(self) -> str:
         st = self.robot.get_state()
         home = np.round(st["ee_pos"], 3).tolist()

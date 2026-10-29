@@ -75,6 +75,16 @@ GRIPPER_KP = 2000.0          # finger position stiffness [N/m] (Menagerie's 100 
 GRIPPER_KV = 40.0
 GRIPPER_MAX_FORCE = 70.0     # Franka Hand continuous force [N]
 
+# Wrist camera: Intel RealSense D405 on the hand. UNCALIBRATED-NOMINAL: 5 cm behind the flange along the
+# hand's -z, 6 cm to the camera side (+x of the hand), looking along the gripper approach axis (+z of the
+# hand). HFOV 87 deg at 640x480 -> fovy 70.9 deg; valid depth 0.07-0.50 m (enforced by sim/depth_noise.py).
+WRIST_CAM_POS = (0.06, 0.0, -0.05)
+WRIST_CAM_QUAT = (0.0, 1.0, 0.0, 0.0)     # wxyz: 180 deg about x -> camera -z (its view axis) = hand +z
+WRIST_CAM_FOVY = 70.9
+WRIST_CAM_RES = (640, 480)
+WRIST_DEPTH_RANGE = (0.07, 0.50)
+CAMERAS = {"shoulder": "ZED 2i, tabletop, nominal pose", "wrist": "RealSense D405 on the hand, nominal pose"}
+
 # FR3 joint limits (libfranka rate_limiting.h / Franka datasheet).  Jerk is not modelled.
 Q_DOT_MAX = np.array([2.0, 1.0, 1.5, 1.25, 3.0, 1.5, 3.0])
 Q_DDOT_MAX = np.array([10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0])
@@ -124,6 +134,10 @@ def build_model(scene_path: str = SCENE_PATH, with_hand: bool = True) -> mujoco.
         spec.site("attachment_site").attach_body(hand_body, "hand/", "")
     link7.add_site(name="ee_site", pos=[0.0, 0.0, FLANGE_OFFSET + EE_OFFSET], quat=HAND_MOUNT_QUAT,
                    size=[0.005, 0.005, 0.005], rgba=[0, 1, 0, 0.5], group=4)
+    if with_hand:
+        cam = spec.body("hand/hand").add_camera(name="wrist", pos=list(WRIST_CAM_POS), quat=list(WRIST_CAM_QUAT),
+                                                fovy=WRIST_CAM_FOVY)
+        cam.resolution = list(WRIST_CAM_RES)
     for key in list(spec.keys):   # Menagerie's 7-dof keyframe no longer matches nq
         spec.delete(key)
     spec.option.timestep = PHYSICS_DT
@@ -420,13 +434,22 @@ class SimRobot:
 
     # ----- stepping -------------------------------------------------------------------
     def step(self, dt: float) -> None:
-        """Advance the physics by ``dt`` seconds (rounded to whole 2 ms substeps)."""
+        """Advance the physics by ``dt`` seconds (rounded to whole 2 ms substeps).
+
+        ``step_callback`` is invoked after every ``control_dt`` of simulated time (and at the end), so
+        observers run at the control rate even when a caller asks for a long step (sleep, settle).
+        """
         n = max(1, int(round(dt / PHYSICS_DT)))
-        with self._lock:
-            for _ in range(n):
-                self._substep()
-        if self.step_callback is not None:
-            self.step_callback(self)
+        chunk = max(1, int(round(self.control_dt / PHYSICS_DT)))
+        done = 0
+        while done < n:
+            k = min(chunk, n - done)
+            with self._lock:
+                for _ in range(k):
+                    self._substep()
+            done += k
+            if self.step_callback is not None:
+                self.step_callback(self)
 
     def _apply_ctrl(self) -> None:
         self.data.ctrl[self.arm_act] = self._q_cmd
@@ -670,15 +693,80 @@ class SimRobot:
         return True
 
     # ----- rendering ------------------------------------------------------------------
+    def _renderer(self, width: int, height: int) -> "mujoco.Renderer":
+        key = (width, height)
+        if not hasattr(self, "_renderers"):
+            self._renderers: Dict[tuple, mujoco.Renderer] = {}
+        if key not in self._renderers:
+            self._renderers[key] = mujoco.Renderer(self.model, height=height, width=width)
+        return self._renderers[key]
+
     def render(self, camera: str = "scene_cam", width: int = 1280, height: int = 720) -> np.ndarray:
         """Offscreen RGB render (H x W x 3 uint8) from a named scene camera via mujoco.Renderer."""
         with self._lock:
-            renderer = mujoco.Renderer(self.model, height=height, width=width)
-            try:
-                renderer.update_scene(self.data, camera=camera)
-                return renderer.render().copy()
-            finally:
-                renderer.close()
+            r = self._renderer(width, height)
+            r.disable_depth_rendering()
+            r.update_scene(self.data, camera=camera)
+            return r.render().copy()
+
+    def camera_resolution(self, camera: str) -> tuple:
+        cid = self.model.camera(camera).id
+        w, h = (int(v) for v in self.model.cam_resolution[cid])
+        return (w, h) if w > 0 and h > 0 else (640, 480)
+
+    def camera_intrinsics(self, camera: str) -> np.ndarray:
+        """3x3 pinhole K for the camera's resolution (square pixels, principal point at the centre)."""
+        w, h = self.camera_resolution(camera)
+        fovy = math.radians(float(self.model.cam_fovy[self.model.camera(camera).id]))
+        f = (h / 2.0) / math.tan(fovy / 2.0)
+        return np.array([[f, 0.0, w / 2.0], [0.0, f, h / 2.0], [0.0, 0.0, 1.0]])
+
+    def camera_extrinsics(self, camera: str) -> np.ndarray:
+        """4x4 T_cam_base (OpenCV convention: camera +z forward, +y down) mapping camera -> base frame."""
+        with self._lock:
+            cid = self.model.camera(camera).id
+            R_mj = self.data.cam_xmat[cid].reshape(3, 3)      # MuJoCo camera: +x right, +y up, -z forward
+            T = np.eye(4)
+            T[:3, :3] = R_mj @ np.diag([1.0, -1.0, -1.0])
+            T[:3, 3] = self.data.cam_xpos[cid]
+            return T
+
+    def get_rgbd(self, camera: str = "shoulder", noise: bool = False) -> Dict[str, Any]:
+        """RGB-D frame: rgb HxWx3 uint8, depth HxW float32 metres (NaN = invalid), K 3x3, T_cam_base 4x4.
+
+        Depth is the z-distance along the optical axis from the depth buffer.  With ``noise=True`` the
+        sensor model in sim/depth_noise.py is applied (seeded by ``self.noise_rng``).
+        """
+        w, h = self.camera_resolution(camera)
+        with self._lock:
+            r = self._renderer(w, h)
+            r.disable_depth_rendering()
+            r.update_scene(self.data, camera=camera)
+            rgb = r.render().copy()
+            r.enable_depth_rendering()
+            r.update_scene(self.data, camera=camera)
+            depth = r.render().astype(np.float32).copy()
+            r.disable_depth_rendering()
+        zfar = float(self.model.vis.map.zfar * self.model.stat.extent)
+        depth[~np.isfinite(depth) | (depth >= 0.99 * zfar) | (depth <= 0.0)] = np.nan
+        if noise:
+            from sim.depth_noise import add_depth_noise
+            rng = getattr(self, "noise_rng", None)
+            if rng is None:
+                self.noise_rng = rng = np.random.default_rng(0)
+            depth = add_depth_noise(depth, camera, rng)
+        return {"rgb": rgb, "depth": depth, "K": self.camera_intrinsics(camera),
+                "T_cam_base": self.camera_extrinsics(camera), "camera": camera}
+
+
+def unproject(K: np.ndarray, T_cam_base: np.ndarray, u: float, v: float, depth: float) -> np.ndarray:
+    """Pixel (u right, v down) + z-depth [m] -> xyz in the base frame."""
+    if not np.isfinite(depth) or depth <= 0:
+        raise ValueError(f"invalid depth {depth!r} at pixel ({u}, {v})")
+    x = (float(u) - K[0, 2]) / K[0, 0] * depth
+    y = (float(v) - K[1, 2]) / K[1, 1] * depth
+    p_cam = np.array([x, y, float(depth)])
+    return T_cam_base[:3, :3] @ p_cam + T_cam_base[:3, 3]
 
 
 def write_png(path: str, rgb: np.ndarray) -> None:

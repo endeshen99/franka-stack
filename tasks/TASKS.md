@@ -24,7 +24,16 @@ Success predicate (checked 1 s after the skill returns, robot stopped):
 - gripper width > 0.06 m (released)
 - no object fell off the table
 
-Failure if: skill raises, exceeds 60 s sim time, or predicate false.
+Trajectory criteria (checked throughout the trial, ~60 Hz of sim time, via Task.observe()
+and the release() hook; the first violation is the trial's failure reason):
+- (a) while the cup is not grasped its downward speed must never exceed 0.3 m/s;
+  otherwise "dropped_from_<h>m", h = cup base height above the scale top at the
+  moment it became free
+- (b) at the moment release() is called with the cup in hand, the cup base must be
+  within 0.015 m of the scale top; otherwise "released_<h>m_above_scale"
+
+Failure if: skill raises, exceeds 60 s sim time, a trajectory criterion is violated,
+or predicate false.
 
 Evaluation: N = 20 trials. Practice target: >= 18/20. Report mean and
 per-failure-mode counts.

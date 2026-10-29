@@ -34,6 +34,15 @@ class Task:
     def elapsed(self) -> float:
         return float(self.robot.sim_time - self._t0)
 
+    # ----- trajectory hooks (called by the runner / skill API during a trial) -----------
+    def observe(self, sim) -> None:
+        """Called every control tick of the simulation (~60 Hz sim time: after every step() of a
+        blocking move, servo tick, gripper wait or sleep) and after every skill-API call, so a task can
+        judge the whole trajectory, not only the end state.  Default: no-op."""
+
+    def on_release(self) -> None:
+        """Called by the skill API at the moment release() is commanded (before the fingers open)."""
+
     # ----- privileged state ----------------------------------------------------------
     def get_object_pose(self, name: str) -> Tuple[np.ndarray, np.ndarray]:
         """(pos, quat_xyzw) of a named object in the robot base frame (sim: exact; real: perception)."""

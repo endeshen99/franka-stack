@@ -7,3 +7,4 @@ third_party/*
 .env
 .env.*
 agent/generated/
+MUJOCO_LOG.TXT
