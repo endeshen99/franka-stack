@@ -893,6 +893,12 @@ class Teleop:
         except KeyboardInterrupt:
             print("[teleop] Ctrl-C -> stopping")
         finally:
+            # one last row so a stop/release that ended the loop (A/B, clutch drop) is in the log deterministically
+            if self.logger is not None:
+                try:
+                    self._log_row(time.time())
+                except Exception as exc:  # noqa: BLE001
+                    print(f"[teleop] final log row failed: {exc}")
             self.shutdown()
 
 

@@ -198,6 +198,11 @@ git submodule update --init --depth 1 third_party/mujoco_menagerie
 `mjpython` ships with the `mujoco` wheel (`.venv/bin/mjpython`); on macOS the passive viewer
 must own the main thread and `sim_demo.py` prints an error if started with plain `python`.
 
+Headless Linux (NUC, nt-box without a display): offscreen rendering (`get_rgbd`, `--headless` PNGs,
+the scan validator) needs a GL context; run with `MUJOCO_GL=egl` (NVIDIA) or `MUJOCO_GL=osmesa`. The
+test suite probes for a context once and skips the rendering test modules (`test_sim_cameras`,
+`test_implementor`, `test_trace_jitter`, `test_scan_pipeline`) with a clear reason when none is available.
+
 What is and is not modelled:
 
 * Physics at 2 ms. `move_joints`/`move_ee` run synchronised trapezoidal profiles (joint space,

@@ -1,0 +1,117 @@
+# Findings
+
+One entry per result, newest last. Each has the commit the code was at, the command that produced
+the numbers, the numbers, and a short interpretation. Commands assume the repo root and `.venv`.
+
+## 2026-10-27 — Privileged skill solves the task in one shot (run1, Sonnet)
+
+Commit `668aee1`. Command:
+`python agent/loop.py --task cup_on_scale --model claude-sonnet-5-5 --trials 20 --target 0.9 --max-iters 8`
+
+20/20 at iteration 1 ($0.016). The reference skill `agent/reference_skill.py` also scores 20/20.
+
+With exact object poses the task is not hard enough to exercise the feedback loop; the model never saw a
+failure. The skill it wrote (`agent/skills/cup_on_scale_sonnet_v1.py`) re-reads the cup pose *after lifting*
+to compute the in-hand offset, which only works because the simulator tracks the object inside the hand.
+
+## 2026-10-28 — The privileged re-read is a 17 cm drop on the real robot (real-mode analysis)
+
+Commit `98dbf9e`. Command (FakeRobot dry run of the real path):
+`python agent/runner.py --real --fake --auto-score s --skill agent/skills/cup_on_scale_sonnet_v1.py --object-pose cup 0.47,-0.10,0.045 --object-pose scale 0.45,0.15,0.02 --trials 1`
+
+In real mode `get_object_pose` returns the typed table pose, so v1's post-lift read gives an in-hand offset of
+(0, 0, −0.175) and it lowers to EE z ≈ 0.24 m before releasing: the cup base is ~17 cm above the scale.
+
+The skill's success in sim depended on privileged in-hand tracking that no camera provides. This is the
+concrete form of the sim-to-real gap for this task.
+
+## 2026-10-28 — honest-grasp mode does not fail v1, because the end-state predicate is blind to drops
+
+Commit `9399e2e`. Commands:
+`python agent/runner.py --skill agent/skills/cup_on_scale_sonnet_v1.py --sim --honest-grasp --trials 20`  → 20/20
+`python agent/loop.py ... --honest-grasp` (run2) → 20/20 at iteration 1 (`cup_on_scale_sonnet_v2_honest.py`)
+
+Freezing object poses between `grasp()` and `release()` exposes v1's faulty reasoning (it still releases from
+0.24 m), but the cylinder falls straight, lands upright within 3 cm and 10°, and the end-state predicate passes it.
+
+A predicate that only checks the final state cannot distinguish a careful placement from a lucky drop; it had
+to become trajectory-aware before the honest mode could discriminate skills.
+
+## 2026-10-28 — Trajectory criteria make the drop visible
+
+Commit `ac8dd11`. Re-score (20 trials, default / honest):
+reference 20/20 / 20/20; v1 20/20 / **0/20** (`released_0.17m_above_scale` ×20); v2 honest 20/20 / 20/20.
+Command: `python agent/runner.py --skill <skill> --sim [--honest-grasp] --trials 20`
+
+Two criteria watched at 60 Hz: a free cup may not fall faster than 0.3 m/s (`dropped_from_<h>m`) and
+`release()` with the cup base more than 1.5 cm above the scale fails (`released_<h>m_above_scale`). v2's 8 mm
+release gives a 0.21 m/s peak fall speed and passes. The sim can now tell the two skills apart.
+
+## 2026-10-28 — Implementor mode (cameras, no object poses) also one-shots; cross-conditions hold
+
+Commits `e898e35` (cameras, depth noise, implementor API) and `e3cba7b` (skills). Commands:
+`python agent/loop.py --mode implementor --trials 20 --target 0.9 --max-iters 8 [--depth-noise]`
+Run A (clean) 20/20 at iteration 1, $0.051; run B (depth noise) 20/20, $0.058; run C privileged honest control 20/20, $0.016.
+Cross-evaluation: A's skill under noise 20/20, B's skill without noise 20/20. Perception error measured
+against ground truth: shoulder estimate 8–14 mm, after the wrist refinement ~1 mm; scale estimate biased ~13 mm toward the camera.
+
+Classical colour+depth perception with perfect calibration is enough for this scene; the depth-noise model
+did not matter. Saturation again: the feedback-image path was never triggered by a real failure.
+
+## 2026-10-29 — Camera jitter breaks both implementor skills: 20/20 → 14 → 4
+
+Commit `292315c`. Command:
+`python agent/runner.py --skill agent/skills/cup_on_scale_implementor_{clean,noisy}.py --sim --mode implementor [--depth-noise] --camera-jitter 0.01,1 --trials 20 --trace-api`
+clean: 14/20 at 1 cm/1°, 4/20 at 2 cm/3°; noisy: 13/20 and 7/20 (20/20 without jitter). Failures at 1 cm/1° are
+all `dropped_from` (off-centre grasp); at 2 cm/3° also `released` and `cup_off_target`. No fallback branch executed.
+
+The mechanism is the lever arm: the wrist camera reads from ~45 cm above the cup, so 1° of orientation error is
+~8 mm of position error, and 6–8 mm is where a 6 cm cup in an 8 cm gripper catches a finger. Failures correlate
+with wrist jitter, not shoulder jitter, because the wrist refinement overrides the shoulder estimate.
+
+## 2026-10-29 — Practice under jitter: 13 → 14 → 14 → 19, and what the agent invented
+
+Commit `e6b1fc1`. Command:
+`python agent/loop.py --mode implementor --camera-jitter 0.01,1 --trials 20 --target 0.9 --max-iters 8 --trace-api`
+Iterations 13/20, 14/20, 14/20, 19/20 ($0.36). Re-score of the result (`cup_on_scale_implementor_jitter.py`):
+no jitter 20/20; 1 cm/1° 19/20; 2 cm/3° 7/20.
+
+The agent did not take a closer second wrist read. It offset the hand 12 cm sideways so the hand does not
+occlude the cup, added a size sanity check on the detection, checked the gripper width after grasp (one re-grasp)
+and after lift (abort on drop), and, in the decisive iteration, re-detected the *held* cup in the shoulder camera
+to correct the placement by the measured in-hand offset: an honest visual version of what v1 did with privileged
+poses. The gain does not transfer to 3°: the correction relies on the shoulder camera's calibration, which is
+jittered too.
+
+## 2026-10-29 — The red-cube distractor passes for a fragile reason
+
+Commit `e6b1fc1`. Command:
+`python agent/runner.py --skill agent/skills/cup_on_scale_implementor_clean.py --sim --mode implementor --trials 20 --trace-api --asset sim/assets/red_cube/red_cube.xml --asset-pos cup+0,0.12,0`
+20/20.
+
+The skill ignores a second red object 12 cm from the cup only because both of its estimators keep red points
+high up (top 2.5 cm of the red cloud, or above z = 7 cm), and a 2.9 cm cube never reaches those heights. A
+cup-height red distractor would merge into the estimate. This is robustness by accident, not by design.
+
+## 2026-10-29 — Scan pipeline on a real Scaniverse scan (red cube)
+
+Commits `c1e9de0`, `ec1b192`, `03d91c1`. Command:
+`python real2sim/scan_to_mjcf.py real2sim/scans/red_cube/Scaniverse_2026_10_29_143001.obj --name red_cube --up-axis y --height-mm 29 --mass-g 16 --mass-source estimated --material wood --remove-floor`
+2,172-face Y-up metric scan with a table patch; scale factor 1.004 against the scan-derived 29 mm; single convex
+hull; density 625 kg/m³; drop PASS (1.7°), grasp PASS (lift 9.9 cm, width 29 mm).
+
+A real scan forced four fixes the synthetic test never needed: Y-up exports, PNG-only textures in MuJoCo, a 3 mm
+floor-margin floor with a flattened cut boundary, and a convex-hull fallback for open meshes. Mass is estimated
+and flagged; the 1.7° resting tilt comes from the scan's rounded base edge.
+
+## 2026-10-29 — Safety caps reject the existing skills' long moves
+
+Commit `4aa4052`. Command:
+`python agent/runner.py --skill <skill> --sim [--mode implementor] [--honest-grasp|--depth-noise] --trials 20 --trace-api`
+With `--max-move-m 0.30` on: reference 0/20 (all cap; after adding a waypoint 20/20), v2 honest 0/20 (first move
+0.32–0.39 m), implementor clean 14/20, noisy 15/20, jitter 19/20 (all failures = cap on 0.37–0.40 m moves). No
+`move_not_reached` anywhere. The `--fake` real-mode dry run of v2 fails on its first move.
+
+Every Sonnet skill was practised without the cap and takes one long hop from home to above the object. Either
+the cap is raised for the first run or the skills are re-practised with the cap active; the prompt now states
+the cap and recommends `move_down_until_contact` for placing.
