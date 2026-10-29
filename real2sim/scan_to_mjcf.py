@@ -50,7 +50,9 @@ MATERIALS: Dict[str, Tuple[float, float, float]] = {
     "steel": (0.4, 0.005, 0.0001),
     "silicone": (1.2, 0.01, 0.0002),
     "paper": (0.6, 0.005, 0.0001),
+    "wood": (0.7, 0.005, 0.0001),
 }
+MASS_SOURCES = ("measured", "estimated")
 FLOOR_BAND_FRAC = 0.03        # lowest fraction of the height used to fit the floor plane
 FLOOR_MARGIN_M_FRAC = 0.03    # cut everything within this fraction of the height above the plane
 HANDLE_RADIUS_RATIO = 1.25    # points farther than this x median radius count as a protrusion
@@ -145,20 +147,43 @@ def _mesh_ids(ms) -> List[int]:
     return out
 
 
-def _largest_component(ms) -> None:
-    """Keep only the largest connected component of the current mesh (pymeshlab MeshSet)."""
+def _largest_component(ms, pick_near: Optional[Sequence[float]] = None) -> Dict[str, Any]:
+    """Keep one connected component of the current mesh: the largest, or with ``pick_near`` the one whose
+    vertex centroid is nearest that point (scan units). Returns what was chosen."""
     cur = ms.current_mesh_id()
     ms.generate_splitting_by_connected_components()
     ids = [i for i in _mesh_ids(ms) if i != cur]      # ids are not contiguous after deletions
     if not ids:
-        return
+        return {"components": 1}
     sizes = {i: ms.mesh(i).face_number() for i in ids}
-    keep = max(sizes, key=sizes.get)
+    if pick_near is not None:
+        p0 = np.asarray(pick_near, dtype=float).reshape(3)
+        dists = {i: float(np.linalg.norm(ms.mesh(i).vertex_matrix().mean(axis=0) - p0)) for i in ids}
+        keep = min(dists, key=dists.get)
+        chosen = {"components": len(ids), "rule": "pick_near", "distance": dists[keep], "faces": sizes[keep]}
+    else:
+        keep = max(sizes, key=sizes.get)
+        chosen = {"components": len(ids), "rule": "largest", "faces": sizes[keep]}
     for i in list(sizes) + [cur]:
         if i != keep:
             ms.set_current_mesh(i)
             ms.delete_current_mesh()
     ms.set_current_mesh(keep)
+    return chosen
+
+
+def crop_mesh(mesh: trimesh.Trimesh, box: Sequence[float]) -> trimesh.Trimesh:
+    """Drop faces that lie fully outside the axis-aligned box (xmin,ymin,zmin,xmax,ymax,zmax, scan units)."""
+    b = np.asarray(box, dtype=float).reshape(6)
+    lo, hi = np.minimum(b[:3], b[3:]), np.maximum(b[:3], b[3:])
+    inside = np.all((mesh.vertices >= lo) & (mesh.vertices <= hi), axis=1)
+    keep = inside[mesh.faces].any(axis=1)
+    if not keep.any():
+        raise ValueError(f"--crop {box}: no faces inside the box (mesh bounds {mesh.bounds.tolist()})")
+    out = mesh.copy()
+    out.update_faces(keep)
+    out.remove_unreferenced_vertices()
+    return out
 
 
 def _fit_plane(pts: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
@@ -192,18 +217,26 @@ def fit_floor_plane(vertices: np.ndarray, band_frac: float = FLOOR_BAND_FRAC) ->
 
 
 def clean(ing: Ingested, remove_floor: bool = False, visual_faces: int = 15000,
-          work_dir: Optional[str] = None) -> Cleaned:
+          work_dir: Optional[str] = None, crop: Optional[Sequence[float]] = None,
+          pick_near: Optional[Sequence[float]] = None) -> Cleaned:
+    """crop: bounding box applied before anything else (uncropped scans of a whole table); pick_near: keep the
+    connected component nearest this point instead of the largest (one object out of a multi-object scan)."""
     import pymeshlab
 
     work = work_dir or tempfile.mkdtemp(prefix="scan_clean_")
     src = os.path.join(work, "in.obj")
-    _write_textured_obj(ing.mesh, ing.texture, src)
+    mesh = ing.mesh
+    info: Dict[str, Any] = {"faces_in": int(len(mesh.faces))}
+    if crop is not None:
+        mesh = crop_mesh(mesh, crop)
+        info["crop"] = [float(x) for x in crop]
+        info["faces_after_crop"] = int(len(mesh.faces))
+    _write_textured_obj(mesh, ing.texture, src)
     ms = pymeshlab.MeshSet()
     ms.load_new_mesh(src)
-    info: Dict[str, Any] = {"faces_in": ms.current_mesh().face_number()}
     ms.meshing_remove_duplicate_vertices()
     ms.meshing_remove_duplicate_faces()
-    _largest_component(ms)
+    info["component"] = _largest_component(ms, pick_near)
     info["faces_largest_component"] = ms.current_mesh().face_number()
 
     floor_plane = None
@@ -217,7 +250,7 @@ def clean(ing: Ingested, remove_floor: bool = False, visual_faces: int = 15000,
         ms.compute_selection_by_condition_per_vertex(condselect=cond)
         ms.compute_selection_transfer_vertex_to_face(inclusive=False)   # faces touching any selected vertex
         ms.meshing_remove_selected_vertices_and_faces()
-        _largest_component(ms)
+        _largest_component(ms, pick_near)
         floor_plane = (c, n)
         info["floor_plane_point"] = c.tolist()
         info["floor_plane_normal"] = n.tolist()
@@ -554,7 +587,9 @@ def _principal(I: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
 
 def physics(solid: trimesh.Trimesh, hulls: Sequence[trimesh.Trimesh], prims: Sequence[Primitive], mass_g: float,
             shell: bool = False, material: Optional[str] = None,
-            friction: Optional[Sequence[float]] = None) -> Dict[str, Any]:
+            friction: Optional[Sequence[float]] = None, mass_source: str = "measured") -> Dict[str, Any]:
+    if mass_source not in MASS_SOURCES:
+        raise ValueError(f"mass_source must be one of {MASS_SOURCES}")
     mass = mass_g / 1000.0
     if friction is not None:
         f = [float(x) for x in friction]
@@ -592,7 +627,8 @@ def physics(solid: trimesh.Trimesh, hulls: Sequence[trimesh.Trimesh], prims: Seq
         src = "union_of_collision_bodies (mesh not watertight)"
     diag, quat = _principal(I)
     bb = solid.bounds
-    return {"mass_kg": mass, "volume_m3": volume, "density_kg_m3": (mass / volume) if volume else None,
+    return {"mass_kg": mass, "mass_source": mass_source, "volume_m3": volume,
+            "density_kg_m3": (mass / volume) if volume else None,
             "com": [float(x) for x in com], "com_minus_bbox_center": [float(x) for x in (np.asarray(com) - (bb[0] + bb[1]) / 2)], "inertia_full": I.tolist(), "diaginertia": [float(x) for x in diag],
             "inertia_quat_wxyz": [float(x) for x in quat], "inertia_source": src,
             "friction": [float(x) for x in fr], "friction_source": fsrc}
@@ -732,7 +768,7 @@ def validate(xml_path: str, name: str, grasp_width: float = 0.06, hollow: bool =
             bounds_lo = lo if bounds_lo is None else np.minimum(bounds_lo, lo)
             bounds_hi = hi if bounds_hi is None else np.maximum(bounds_hi, hi)
     top = float(bounds_hi[2]) if bounds_hi is not None else p1[2] + (object_height or 0.09)
-    grasp_z = max(top - 0.04, 0.02)                 # pads 4 cm below the top, palm (3.3 cm above EE) clear of it
+    grasp_z = max(top - 0.025, 0.02)                # pads 1.5-3.5 cm below the top; palm (EE + 3.25 cm) clears the rim
     T = HOME_POSE.copy()
     T[:3, 3] = [p1[0], p1[1], grasp_z + 0.12]
     try:
@@ -783,13 +819,18 @@ def validate(xml_path: str, name: str, grasp_width: float = 0.06, hollow: bool =
 # --------------------------------------------------------------------------------------
 def report(name: str, meta: Dict[str, Any], phys: Dict[str, Any], val: Optional[Dict[str, Any]]) -> str:
     c, s, k = meta["clean"], meta["scale"], meta["collision"]
+    comp = c.get("component", {})
     lines = [f"=== {name} ===",
+             f"component: {comp.get('rule', 'largest')} of {comp.get('components', '?')}"
+             + (f" (crop {c['crop']}, {c['faces_after_crop']} faces inside)" if 'crop' in c else ""),
              f"faces: in {c['faces_in']} -> solid {c['faces_solid']} (watertight={c['watertight']}) -> visual {c['faces_visual']} (uv={c['visual_has_uv']})",
              f"collision: {k['method']} " + (f"{k['n_hulls']} hulls (faces {k['hull_faces']})" if k['method'] == 'coacd' else f"{k['n_primitives']} primitives {k['specs']}"),
              f"bounds [m]: x {s['width_x_m']:.4f}  y {s['width_y_m']:.4f}  z {s['height_m']:.4f}  (scale factor {s['scale_factor']:.5f})"
              + (f"; width residual {s['width_residual_mm']:+.1f} mm" if 'width_residual_mm' in s else ""),
              f"canonical: up={meta['canonical'].get('up_source', 'scan z')} yaw={meta['canonical']['yaw_applied_deg']:.1f} deg ({meta['canonical']['yaw_source']})",
-             f"mass {phys['mass_kg']:.4f} kg  density {phys['density_kg_m3'] and round(phys['density_kg_m3'])} kg/m^3  com {np.round(phys['com'], 4).tolist()}",
+             f"mass {phys['mass_kg']:.4f} kg ({phys.get('mass_source', 'measured')}"
+             + ("; RE-MEASURE before trusting the dynamics" if phys.get('mass_source') == 'estimated' else "")
+             + f")  density {phys['density_kg_m3'] and round(phys['density_kg_m3'])} kg/m^3  com {np.round(phys['com'], 4).tolist()}",
              f"diaginertia {['%.3e' % x for x in phys['diaginertia']]}  ({phys['inertia_source']})",
              f"friction {phys['friction']} ({phys['friction_source']})"]
     if val:
@@ -810,6 +851,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--mass-g", type=float, required=True, help="measured mass (kitchen scale)")
     ap.add_argument("--width-mm", type=float, default=None, help="measured width, for the residual report")
     ap.add_argument("--remove-floor", action="store_true", help="fit a plane to the lowest vertices and cut below it")
+    ap.add_argument("--crop", type=float, nargs=6, metavar=("XMIN", "YMIN", "ZMIN", "XMAX", "YMAX", "ZMAX"), default=None,
+                    help="scan-unit box applied before anything else; faces fully outside are dropped (uncropped scans)")
+    ap.add_argument("--pick-near", type=float, nargs=3, metavar=("X", "Y", "Z"), default=None,
+                    help="keep the connected component whose centroid is nearest this scan-unit point instead of the largest")
+    ap.add_argument("--mass-source", choices=MASS_SOURCES, default="measured",
+                    help="where --mass-g came from; 'estimated' (spec sheet) is flagged for re-measurement")
     ap.add_argument("--visual-faces", type=int, default=15000)
     ap.add_argument("--upright", action="store_true", help="opt-in up-axis correction (floor normal or PCA)")
     ap.add_argument("--yaw-deg", type=float, default=None, help="override the handle-to-+x yaw")
@@ -836,7 +883,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     ing = ingest(args.scan)
     log(f"ingest: {ing.info}")
-    cl = clean(ing, remove_floor=args.remove_floor, visual_faces=args.visual_faces)
+    cl = clean(ing, remove_floor=args.remove_floor, visual_faces=args.visual_faces, crop=args.crop, pick_near=args.pick_near)
     log(f"clean: {cl.info}")
     T, can = canonicalize(cl, upright=args.upright, yaw_deg=args.yaw_deg)
     log(f"canonicalize: {can}")
@@ -844,10 +891,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     log(f"scale: {sc}")
     hulls, prims, col = collision(cl.solid, args.coacd_threshold, max_hulls, args.hollow, args.collision)
     log(f"collision: {col}")
-    phys = physics(cl.solid, hulls, prims, args.mass_g, shell=shell, material=args.material, friction=args.friction)
+    phys = physics(cl.solid, hulls, prims, args.mass_g, shell=shell, material=args.material, friction=args.friction,
+                   mass_source=args.mass_source)
     meta = {"name": args.name, "source": ing.source, "texture_name": ing.texture_name,
             "args": {k: v for k, v in vars(args).items() if k not in ("scan",)},
-            "measurements": {"height_mm": args.height_mm, "width_mm": args.width_mm, "mass_g": args.mass_g},
+            "measurements": {"height_mm": args.height_mm, "width_mm": args.width_mm, "mass_g": args.mass_g,
+                             "mass_source": args.mass_source},
             "ingest": ing.info, "clean": cl.info, "canonical": can, "canonical_transform": T.tolist(),
             "scale": sc, "collision": col}
     if args.dry_run:

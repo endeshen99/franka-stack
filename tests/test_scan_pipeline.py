@@ -149,7 +149,7 @@ def test_physics_mass_inertia_friction(scaled):
     with pytest.raises(ValueError):
         P.physics(scaled.solid, hulls, prims, 250.0, friction=[1, 2])
     with pytest.raises(ValueError):
-        P.physics(scaled.solid, hulls, prims, 250.0, material="wood")
+        P.physics(scaled.solid, hulls, prims, 250.0, material="foam")
 
 
 def test_emit_layout_and_fragment_loads(scaled, tmp_path):
@@ -194,3 +194,36 @@ def test_dry_run_writes_nothing(scan_dir, tmp_path, capsys):
                  "--remove-floor", "--visual-faces", "2000", "--out", str(out), "--dry-run"])
     assert rc == 0 and not out.exists()
     assert "nothing written" in capsys.readouterr().out
+
+
+def test_crop_and_pick_near_component_selection(tmp_path):
+    d = tmp_path / "multi"
+    make_scan(str(d), scale=1.0, tilt_deg=0.0, extra_body=True)      # cup+slab plus a 1.5 cm ball at (-0.06, 0.05, 0.02)
+    ing = P.ingest(str(d / "scan.obj"))
+    # default: largest component = cup + slab (the ball is a separate component)
+    cl = P.clean(ing, remove_floor=True, visual_faces=2000)
+    assert cl.info["component"]["components"] == 2 and cl.info["component"]["rule"] == "largest"
+    assert cl.solid.extents[2] > 0.07, "the cup was kept"
+    # --pick-near the ball: its component is kept instead
+    cl_b = P.clean(ing, remove_floor=False, visual_faces=2000, pick_near=[-0.06, 0.05, 0.02])
+    assert cl_b.info["component"]["rule"] == "pick_near" and cl_b.info["component"]["distance"] < 0.01
+    assert np.allclose(cl_b.solid.extents, 0.03, atol=0.003), cl_b.solid.extents
+    # --crop a box around the ball only: faces fully outside are dropped before anything else
+    cl_c = P.clean(ing, remove_floor=False, visual_faces=2000, crop=[-0.09, 0.02, 0.0, -0.03, 0.08, 0.05])
+    assert "faces_after_crop" in cl_c.info and cl_c.info["faces_after_crop"] < cl_c.info["faces_in"] / 4
+    assert np.allclose(cl_c.solid.extents, 0.03, atol=0.003), cl_c.solid.extents
+    with pytest.raises(ValueError, match="no faces inside"):
+        P.crop_mesh(ing.mesh, [5, 5, 5, 6, 6, 6])
+
+
+def test_mass_source_and_wood(scaled):
+    hulls, prims, _ = P.collision(scaled.solid)
+    ph = P.physics(scaled.solid, hulls, prims, 250.0, material="wood", mass_source="estimated")
+    assert ph["mass_source"] == "estimated" and ph["friction"][0] == 0.7
+    meta = {"name": "w", "texture_name": "scan_texture.png", "clean": {"faces_in": 1, "faces_solid": 1, "watertight": True,
+            "faces_visual": 1, "visual_has_uv": True}, "scale": {"width_x_m": 0, "width_y_m": 0, "height_m": 0, "scale_factor": 1},
+            "collision": {"method": "coacd", "n_hulls": 1, "hull_faces": [4]}, "canonical": {"yaw_applied_deg": 0, "yaw_source": "none"}}
+    rep = P.report("w", meta, ph, None)
+    assert "estimated" in rep and "RE-MEASURE" in rep
+    with pytest.raises(ValueError):
+        P.physics(scaled.solid, hulls, prims, 250.0, mass_source="guessed")

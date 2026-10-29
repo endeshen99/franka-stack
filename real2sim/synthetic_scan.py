@@ -43,7 +43,7 @@ def cylinder_uv(mesh: trimesh.Trimesh, height: float) -> np.ndarray:
 
 
 def make_scan(out_dir: str, scale: float = 1.0, tilt_deg: float = 0.0, handle: bool = True,
-              floor: bool = True, hollow: bool = False, name: str = "scan") -> str:
+              floor: bool = True, hollow: bool = False, name: str = "scan", extra_body: bool = False) -> str:
     """Write <out_dir>/<name>.obj (+ .mtl + texture). Returns the OBJ path.
 
     scale: the scan's arbitrary unit scale (photogrammetry has none); tilt_deg: rotate the whole scan about
@@ -76,7 +76,12 @@ def make_scan(out_dir: str, scale: float = 1.0, tilt_deg: float = 0.0, handle: b
     # photogrammetry returns ONE fused surface: boolean-union the parts (manifold3d), then re-apply UVs
     scan = trimesh.boolean.union(parts, engine="manifold") if len(parts) > 1 else parts[0]
     scan = scan.subdivide() if len(scan.faces) < 20000 else scan
-    uv = cylinder_uv(scan.translation_matrix if False else scan, CUP_H)
+    if extra_body:
+        # a second, smaller, disconnected object next to the cup (multi-object scan); it does not touch the slab
+        ball = trimesh.creation.icosphere(subdivisions=3, radius=0.015)
+        ball.apply_translation([-0.06, 0.05, 0.02])
+        scan = trimesh.util.concatenate([scan, ball])
+    uv = cylinder_uv(scan, CUP_H)
     uv[:, 1] = np.clip(scan.vertices[:, 2] / CUP_H, 0, 1)
     scan.visual = trimesh.visual.TextureVisuals(uv=uv, image=Image.open(tex_path))
     T = trimesh.transformations.rotation_matrix(math.radians(tilt_deg), [1, 0, 0])
@@ -108,8 +113,9 @@ def main() -> int:
     ap.add_argument("--no-floor", action="store_true")
     ap.add_argument("--hollow", action="store_true")
     ap.add_argument("--name", default="scan")
+    ap.add_argument("--extra-body", action="store_true", help="add a second small object (multi-object scan)")
     a = ap.parse_args()
-    p = make_scan(a.out_dir, a.scale, a.tilt_deg, not a.no_handle, not a.no_floor, a.hollow, a.name)
+    p = make_scan(a.out_dir, a.scale, a.tilt_deg, not a.no_handle, not a.no_floor, a.hollow, a.name, a.extra_body)
     print(p)
     return 0
 

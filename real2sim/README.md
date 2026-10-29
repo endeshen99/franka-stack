@@ -5,6 +5,9 @@
 that informed it; `cameras.md` is the cell's camera inventory; `measure.md` is the per-object
 measurement template to fill in before scanning.
 
+Phone scans live in `real2sim/scans/<object>/` and are **not tracked** (gitignored, tens of MB each);
+only the generated `sim/assets/<name>/` is committed.
+
 ## Command
 
 ```bash
@@ -20,7 +23,10 @@ records every input measurement and parameter, so an asset can be regenerated fr
 `--dry-run` runs all stages and prints the report without writing anything.
 
 Stages: ingest (OBJ/GLB/PLY, texture kept and named after the source) -> clean (largest connected
-component, `--remove-floor` fits a plane to the lowest vertices and cuts everything within 3 % of the
+component by default; `--crop xmin ymin zmin xmax ymax zmax` in scan units first drops faces fully
+outside the box, for uncropped scans of a whole table; `--pick-near x y z` keeps the component whose
+centroid is nearest the point instead of the largest, to pull one object out of a multi-object scan;
+`--remove-floor` fits a plane to the lowest vertices and cuts everything within 3 % of the
 height above it, hole filling, watertight check, texture-preserving quadric decimation to
 `--visual-faces` 15000) -> canonicalize (scan up axis trusted by default; `--upright` rotates the
 fitted floor normal, or the largest PCA axis, to +z; base on z = 0; centroid on the z axis; a
@@ -29,10 +35,23 @@ the `--width-mm` residual is reported) -> collision (CoACD, `--coacd-threshold` 
 16, 48 with `--hollow`; a near-convex object gets one hull; `--collision` primitive specs
 `cylinder:r=,h=` `box:x=,y=,z=` `capsule:r=,h=` `sphere:r=` with optional `pos=`/`quat=` replace
 CoACD for objects that scan badly) -> physics (`--mass-g`; inertia from the watertight mesh at uniform
-density, `--shell` for thin-walled objects, default with `--hollow`; friction triple from
-`--material` ceramic/glass/plastic/steel/silicone/paper or `--friction` with one or three values)
+density, `--shell` for thin-walled objects, default with `--hollow`; `--mass-source measured|estimated`
+is recorded in `meta.json` and echoed in the report so spec-sheet masses are flagged for re-measurement;
+friction triple from `--material` ceramic/glass/plastic/steel/silicone/paper/wood or `--friction` with
+one or three values)
 -> emit -> validate (drop from 5 cm: tilt < 2 deg and drift < 5 mm; grasp with the hand at
 `--grasp-width` and lift 10 cm; `--hollow`: a 2 cm sphere dropped in must rest below the rim).
+
+## Looking at an asset under the gripper
+
+```bash
+.venv/bin/mjpython examples/sim_demo.py --asset sim/assets/cup_blue/cup_blue.xml            # viewer (macOS)
+.venv/bin/python   examples/sim_demo.py --asset sim/assets/cup_blue/cup_blue.xml --headless # PNG
+```
+
+The asset replaces the placeholder cylinder at the cup's position and the demo runs home -> above ->
+descend -> grasp -> lift. The grasp height comes from the asset's bbox height and the expected grasp
+width from its bbox y extent (`--grasp-width` overrides).
 
 ## Using an asset in a scene
 
