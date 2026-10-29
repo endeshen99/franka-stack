@@ -64,6 +64,91 @@ def test_lever_arm_constants_cover_the_sampled_fr3_jacobian():
     assert np.all(b <= R.FR3_LEVER_ROT + 1e-9), (b, R.FR3_LEVER_ROT)
 
 
+class _FakeFranky:
+    """Stand-in for the franky module: records what _start_tracking builds, no network."""
+
+    class Affine:
+        def __init__(self, T):
+            self.matrix = np.asarray(T)
+
+    class CartesianReference:
+        def __init__(self, target):
+            self.target = target
+
+    class PostureTask:
+        def __init__(self, q, stiffness, damping=None, max_torque=None):
+            self.q, self.stiffness, self.max_torque = np.asarray(q), stiffness, max_torque
+
+    class CartesianImpedanceTrackingMotion:
+        instances = []
+
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+            self.refs = []
+            _FakeFranky.CartesianImpedanceTrackingMotion.instances.append(self)
+
+        def set_reference(self, ref):
+            self.refs.append(ref)
+
+        def register_callback(self, cb):
+            self.cb = cb
+
+
+class _FakeFrankyRobot:
+    class _State:
+        q = R.HOME_Q.copy()
+
+    class _Pose:
+        end_effector_pose = "current-pose"
+
+    state = _State()
+    current_pose = _Pose()
+    is_in_control = False
+
+    def move(self, motion, asynchronous=False):
+        self.moved = motion
+
+
+def _arm_with_fake_franky(**servo_params):
+    arm = R.FrankaArm()
+    arm._franky, arm._robot = _FakeFranky, _FakeFrankyRobot()
+    arm.configure_servo("impedance", **servo_params)
+    _FakeFranky.CartesianImpedanceTrackingMotion.instances.clear()
+    return arm
+
+
+def test_start_tracking_never_passes_force_constraints_and_bounds_via_clips(capsys):
+    """Regression for 2026-10-28 21:51: franky's force_constraints is a force SETPOINT (it replaces the
+    computed wrench), so passing it as a 'bound' made the arm lunge. The budget must go through the clips."""
+    arm = _arm_with_fake_franky(tau_frac=0.5, translational_stiffness=400.0, rotational_stiffness=30.0,
+                                translational_error_clip=0.03, rotational_error_clip=math.radians(10.0),
+                                posture_stiffness=5.0)
+    arm._start_tracking()
+    m = _FakeFranky.CartesianImpedanceTrackingMotion.instances[-1]
+    kw = m.kwargs
+    assert "force_constraints" not in kw
+    f, mm, j = R.wrench_bounds_for_torque_fraction(0.5, 400.0, 30.0, 0.03, math.radians(10.0), R.POSTURE_TORQUE_SHARE)
+    assert np.allclose(kw["translational_error_clip"], f / 400.0) and kw["translational_error_clip"][0] < 0.03
+    assert np.allclose(kw["rotational_error_clip"], mm / 30.0) and kw["rotational_error_clip"][0] < math.radians(10.0)
+    # the spring wrench K * clip now respects the (task share of the) per-joint budget in every configuration
+    worst = 400.0 * kw["translational_error_clip"][0] * R.FR3_LEVER_TRANS + 30.0 * kw["rotational_error_clip"][0] * R.FR3_LEVER_ROT
+    assert np.all(worst <= (1 - R.POSTURE_TORQUE_SHARE) * 0.5 * R.FR3_TAU_MAX + 1e-9)
+    assert kw["posture_task"].max_torque is not None and 0 < kw["posture_task"].max_torque < 1.0
+    assert m.refs and m.refs[0].target == "current-pose", "seeded with the current pose (zero spring force)"
+    assert arm.tau_bounds[2] == j
+    assert "bounded through the error clips" in capsys.readouterr().out
+
+
+def test_start_tracking_without_tau_frac_keeps_configured_clips():
+    arm = _arm_with_fake_franky(tau_frac=None, translational_error_clip=0.03, rotational_error_clip=math.radians(10.0),
+                                posture_stiffness=0.0)
+    arm._start_tracking()
+    kw = _FakeFranky.CartesianImpedanceTrackingMotion.instances[-1].kwargs
+    assert "force_constraints" not in kw and "posture_task" not in kw
+    assert np.allclose(kw["translational_error_clip"], 0.03) and np.allclose(kw["rotational_error_clip"], math.radians(10.0))
+    assert arm.tau_bounds is None
+
+
 def test_fake_and_sim_robots_accept_the_new_servo_params():
     r = R.FakeRobot(verbose=False).connect()
     r.configure_servo("impedance", translational_stiffness=R.DEFAULT_K_TRANS, tau_frac=0.3, tau_monitor=True)
