@@ -28,6 +28,10 @@ stack on a laptop without franky.
 | `tests/test_sim_robot.py` | `SimRobot`: scene loads, home/move_ee accuracy, grasp lifts the cup, state dict matches `FakeRobot`, servo convergence, realtime mode. |
 | `tests/test_teleop.py` | Offline checks of the teleop frame mapping, clamps and gripper debounce. |
 | `tests/test_teleop_dof.py` | 4/6-DOF convention, relative-on-engage, engage/tracking guards, `--require-home`, alignment check. |
+| `real2sim/calibrate.py` | Hand-eye calibration of both cameras with a ChArUco board (4x3, 50/38 mm, DICT_4X4_50; `--print-board` PDF with a 100 mm ruler, `--ruler-mm` scales): `--wrist` (D405 vs board on the table, 20 scripted poses, Daniilidis + Tsai + Park) -> `T_ee_cam`; `--shoulder` (ZED vs a marker on the gripper) or `--shoulder-from-board` (`--touch` three corners, one ZED frame) -> `T_base_cam`. Writes `real2sim/calibration.json` (DROID format + 4x4 + history), refuses above 5 mm / 1 deg, `--apply-to-sim`, `--fake` synthetic rig. |
+| `real2sim/calibration.json` | Written by calibrate.py: `<serial>_left: {pose, timestamp}` (DROID), `matrices`, `history`, `board`, `sim`. |
+| `tests/test_calibrate.py` | Hand-eye solvers on synthetic motions, Euler convention, board/marker detection, the fake rig end to end (wrist, shoulder, from-board, touch), residual refusal, calibration.json format/history, `--apply-to-sim`, board PDF. |
+| `tests/test_calibrate_mujoco.py` | `--fake --fake-renderer mujoco` (board textured into the MuJoCo scene); needs an OpenGL context, skipped without one. |
 | `scripts/quest_awake.sh` | Keeps the Meta Quest awake for a teleop session: `adb devices` check (fails if none usable), the four `adb shell settings`/`am broadcast` commands, then `dumpsys power` must say `mWakefulness=Awake`. |
 | `tests/test_gripper_poller.py` | `FrankaArm` gripper thread: `get_state()` < 2 ms with an 80 ms stub width read, commands dispatched off the caller's thread, results cached, clean shutdown; tau_frac 1.5 bounds. |
 | `tests/test_teleop_leash_timing.py` | Baked impedance defaults, `--leash-m` hold-back behaviour, per-tick timing columns and stall attribution in the tracking report, `scripts/quest_awake.sh` against a fake `adb`. |
@@ -195,6 +199,46 @@ cache, dispatches `gripper_move/grasp/open` (queued, returns a `GripperFuture`) 
 outcome (`gripper_last_result`). `get_state()` and `gripper_width` read the cache and never touch the Hand's
 network connection. Until 2026-10-29 the poll ran inside whichever thread called `get_state()` first, which
 stalled the 30 Hz servo loop by 70-130 ms about once a second (`logs/teleop_dof6_1557.csv`).
+
+### Camera hand-eye calibration (`real2sim/calibrate.py`)
+
+Cameras: ZED 2i serial 38898172 (shoulder, fixed on the table) and RealSense D405 serial 412622272773 (wrist).
+Intrinsics come from the SDKs (ZED left camera, rectified; D405 colour stream = the left imager the depth is
+aligned to), nothing is estimated. Board: ChArUco 4x3 squares, 50 mm squares, 38 mm markers, DICT_4X4_50.
+`--print-board board.pdf` writes it at 300 dpi with a 100 mm ruler; print at 100 %, measure the ruler, pass
+`--ruler-mm <measured>` (scales the board geometry). Board frame: origin at the outer corner of square (0,0)
+(top-left of the print), x along the long edge (200 mm), y along the short edge (150 mm), z into the table.
+
+```bash
+.venv/bin/python real2sim/calibrate.py --print-board board.pdf
+.venv/bin/python real2sim/calibrate.py --wrist --robot-run                 # board on the table; Enter before the first move
+.venv/bin/python real2sim/calibrate.py --touch --robot-run                 # fingertip to three board corners -> board_pose.json
+.venv/bin/python real2sim/calibrate.py --shoulder-from-board --robot-run   # one ZED frame vs the touched board pose
+.venv/bin/python real2sim/calibrate.py --shoulder --robot-run --gripper-marker-id 7 --gripper-marker-mm 40
+.venv/bin/python real2sim/calibrate.py --wrist --fake                      # whole pipeline on a synthetic rig, no hardware
+.venv/bin/python real2sim/calibrate.py --apply-to-sim-only                 # push the stored result into the sim scene
+```
+
+`--wrist`: the arm visits `--n-poses 20` scripted poses over the board (heights 0.25-0.45 m, tilt +-25 deg, yaw
++-20 deg; slow `move_ee` at `--dyn 0.1`, `--pause-s 0.5`), captures a D405 frame and the EE pose each, detects the
+board (`cv2.aruco.CharucoDetector`, planar PnP + LM) and solves AX = XB for `T_ee_cam` (cam -> gripper) with
+Daniilidis; Tsai and Park are reported for agreement (this OpenCV 5 wheel has the constants but not
+`calibrateHandEye`, so the three solvers are implemented in numpy and cross-checked in the tests).
+`--shoulder`: the ZED watches a single ArUco marker on the gripper through the same poses; `T_ee_marker` is
+solved (same AX = XB, eye-to-hand form) or given with `--marker-offset`, then `T_base_cam` is averaged.
+`--shoulder-from-board`: with the board's base-frame pose known (`--board-pose`, from `--touch`), `--frames 5`
+ZED frames give `T_base_cam` directly: the per-session quick recalibration.
+
+Poses with no board or fewer than `--min-corners 4` corners are rejected. Reported: reprojection RMS [px] per
+frame and the hand-eye consistency error (spread of the implied constant transform over poses, RMS/max in mm
+and deg). Nothing is written when the consistency RMS exceeds `--max-mm 5` / `--max-deg 1` (exit 4).
+`real2sim/calibration.json`: DROID keys `38898172_left` / `412622272773_left` -> `{"pose": [x,y,z,rx,ry,rz],
+"timestamp"}` (R = Rz Ry Rx, scipy "xyz"; wrist = cam -> gripper, shoulder = cam -> base), plus `matrices`
+(4x4, residuals, intrinsics, solver table), an append-only `history`, `board`, and `sim`. `--apply-to-sim`
+rewrites the `shoulder` camera of `sim/scenes/table_cup.xml` (pos / xyaxes from `T_base_cam`) and stores the
+wrist camera's pose in the hand frame under `sim`, which `sim/sim_robot.py:build_model()` uses when present.
+Nothing connects to 172.16.0.2 without `--robot-run`; `--fake` renders the board and marker by projective
+warping (GL-free) or, with `--fake-renderer mujoco`, as a textured box in the MuJoCo scene.
 
 Quest setup (your step, not automated here): developer mode on the headset, USB debugging
 accepted, `adb devices` shows it. Then `scripts/quest_awake.sh` keeps the headset awake for a session:

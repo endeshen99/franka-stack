@@ -37,6 +37,7 @@ the API behaves like the real arm (blocking calls wait, futures resolve on their
 """
 from __future__ import annotations
 
+import json
 import math
 import os
 import struct
@@ -81,6 +82,25 @@ GRIPPER_MAX_FORCE = 70.0     # Franka Hand continuous force [N]
 # hand). HFOV 87 deg at 640x480 -> fovy 70.9 deg; valid depth 0.07-0.50 m (enforced by sim/depth_noise.py).
 WRIST_CAM_POS = (0.06, 0.0, -0.05)
 WRIST_CAM_QUAT = (0.0, 1.0, 0.0, 0.0)     # wxyz: 180 deg about x -> camera -z (its view axis) = hand +z
+#: real2sim/calibrate.py --apply-to-sim stores the calibrated wrist camera pose (hand frame) under "sim" here;
+#: build_model() uses it when present (FRANKA_CALIBRATION_JSON overrides the path, "" disables).
+CALIBRATION_JSON = os.path.join(REPO_ROOT, "real2sim", "calibration.json")
+
+
+def wrist_camera_pose(calib_path: Optional[str] = None) -> tuple:
+    """(pos, quat_wxyz, source) of the wrist camera in the hand body frame: the calibrated pose from
+    real2sim/calibration.json's ``sim`` block when it exists, else the nominal constants."""
+    path = os.environ.get("FRANKA_CALIBRATION_JSON", CALIBRATION_JSON) if calib_path is None else calib_path
+    if path and os.path.exists(path):
+        try:
+            with open(path) as f:
+                sim = json.load(f).get("sim", {})
+            pos, quat = sim.get("wrist_cam_pos_hand"), sim.get("wrist_cam_quat_hand")
+            if pos is not None and quat is not None and len(pos) == 3 and len(quat) == 4:
+                return tuple(float(v) for v in pos), tuple(float(v) for v in quat), path
+        except (OSError, ValueError) as exc:  # a broken file must not break the sim
+            print(f"[SimRobot] ignoring unreadable calibration {path}: {exc}")
+    return tuple(WRIST_CAM_POS), tuple(WRIST_CAM_QUAT), "nominal"
 WRIST_CAM_FOVY = 70.9
 WRIST_CAM_RES = (640, 480)
 WRIST_DEPTH_RANGE = (0.07, 0.50)
@@ -141,8 +161,8 @@ def build_model(scene_path: str = SCENE_PATH, with_hand: bool = True, extra_asse
     link7.add_site(name="ee_site", pos=[0.0, 0.0, FLANGE_OFFSET + EE_OFFSET], quat=HAND_MOUNT_QUAT,
                    size=[0.005, 0.005, 0.005], rgba=[0, 1, 0, 0.5], group=4)
     if with_hand:
-        cam = spec.body("hand/hand").add_camera(name="wrist", pos=list(WRIST_CAM_POS), quat=list(WRIST_CAM_QUAT),
-                                                fovy=WRIST_CAM_FOVY)
+        cam_pos, cam_quat, _ = wrist_camera_pose()
+        cam = spec.body("hand/hand").add_camera(name="wrist", pos=list(cam_pos), quat=list(cam_quat), fovy=WRIST_CAM_FOVY)
         cam.resolution = list(WRIST_CAM_RES)
     for key in list(spec.keys):   # Menagerie's 7-dof keyframe no longer matches nq
         spec.delete(key)

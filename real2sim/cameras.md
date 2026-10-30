@@ -9,9 +9,10 @@
 | wrist | Intel RealSense D405 | on the gripper | USB 3 | (RealSense SDK on nt-box) |
 
 Serials, exact mounting poses and intrinsics: still to be recorded on nt-box.
-**Hand-eye calibration: TO DO.** None exists anywhere; we will run it ourselves at the station
-with the ChArUco board (DROID's 9x14, 20 mm squares / 15 mm markers, DICT_5X5_100) and store the
-result in this repo. The DROID frame convention below is the reference for that.
+**Hand-eye calibration: `real2sim/calibrate.py`** (2026-10-29), serials ZED 2i 38898172 (shoulder) and
+D405 412622272773 (wrist), our own ChArUco board (4x3, 50 mm squares / 38 mm markers, DICT_4X4_50, `--print-board`),
+result in `real2sim/calibration.json` in the DROID format below plus 4x4 matrices and history. See the README
+section "Camera hand-eye calibration".
 
 Architecture going forward: **NUC** drives the arm (real-time kernel, `FrankaArm`/franky,
 `--robot-run`); **nt-box** does cameras and perception; **Mac** is sim + development.

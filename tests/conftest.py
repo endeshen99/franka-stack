@@ -13,7 +13,8 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-RENDERING_MODULES = {"test_sim_cameras.py", "test_implementor.py", "test_trace_jitter.py", "test_scan_pipeline.py"}
+RENDERING_MODULES = {"test_sim_cameras.py", "test_implementor.py", "test_trace_jitter.py", "test_scan_pipeline.py",
+                     "test_calibrate_mujoco.py"}
 _gl_state = {"ok": None, "error": ""}
 
 
