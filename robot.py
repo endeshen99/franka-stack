@@ -36,7 +36,9 @@ franky API used (verified against the installed 2.0.0 stubs):
 """
 from __future__ import annotations
 
+import ipaddress
 import math
+import os
 import queue
 import threading
 import time
@@ -45,6 +47,11 @@ from typing import Any, Dict, Optional, Sequence, Union
 import numpy as np
 
 ROBOT_IP = "172.16.0.2"
+
+# Sessions coming in over the remote network (Tailscale, 10.168.0.0/16) are by definition not standing at the
+# E-stop. FrankaArm.connect() refuses from such a session unless FRANKA_AT_STATION=1 says a person is there.
+REMOTE_NET = ipaddress.ip_network("10.168.0.0/16")
+AT_STATION_ENV = "FRANKA_AT_STATION"
 
 #: Standard Franka "ready" configuration.
 HOME_Q = np.array([0.0, -math.pi / 4, 0.0, -3 * math.pi / 4, 0.0, math.pi / 2, math.pi / 4])
@@ -306,6 +313,39 @@ def ee_delta_to_pose(current_pose: np.ndarray, dpos: Sequence[float], drot: Sequ
 # --------------------------------------------------------------------------------------
 # Real robot
 # --------------------------------------------------------------------------------------
+class RemoteSessionError(RuntimeError):
+    """connect() called from a session whose source address is on the remote network, without FRANKA_AT_STATION=1."""
+
+
+def ssh_source_address(environ: Optional[Dict[str, str]] = None) -> Optional["ipaddress.IPv4Address | ipaddress.IPv6Address"]:
+    """The client address of this SSH session (first field of SSH_CONNECTION), or None when not over SSH or
+    the variable is not parseable."""
+    env = os.environ if environ is None else environ
+    raw = env.get("SSH_CONNECTION", "")
+    parts = raw.split()
+    if not parts:
+        return None
+    try:
+        return ipaddress.ip_address(parts[0])
+    except ValueError:
+        return None
+
+
+def check_at_station(environ: Optional[Dict[str, str]] = None) -> None:
+    """Raise RemoteSessionError if this looks like a remote session (SSH from REMOTE_NET) and FRANKA_AT_STATION
+    is not "1". Pure: reads the environment only, no network."""
+    env = os.environ if environ is None else environ
+    src = ssh_source_address(env)
+    if src is None or src not in REMOTE_NET:
+        return
+    if env.get(AT_STATION_ENV, "").strip() == "1":
+        return
+    raise RemoteSessionError(
+        f"refusing to connect to the Franka: this SSH session comes from {src} in {REMOTE_NET} (the remote network), "
+        f"so nobody is known to be at the E-stop. If someone is standing at the station, run with "
+        f"{AT_STATION_ENV}=1. Nothing was sent to the robot.")
+
+
 class FrankaArm:
     """Thin, safety-first wrapper around franky.Robot + franky.Gripper.
 
@@ -362,7 +402,11 @@ class FrankaArm:
         collision_force_n: float = DEFAULT_COLLISION_FORCE_N,
         with_gripper: bool = True,
     ) -> "FrankaArm":
-        """Open the FCI connection, set global dynamics and conservative collision limits."""
+        """Open the FCI connection, set global dynamics and conservative collision limits.
+
+        Refuses first (RemoteSessionError, before importing franky or touching the network) when the session
+        is an SSH login from the remote network and FRANKA_AT_STATION=1 is not set: see check_at_station()."""
+        check_at_station()
         import franky  # imported lazily so dry-run paths never load libfranka networking
 
         self._franky = franky
