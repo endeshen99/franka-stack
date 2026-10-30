@@ -1,0 +1,15 @@
+<mujoco model="target_marker">
+  <!-- cube_on_target: a flat 10 x 10 cm placement marker (2 mm thick plate), saturated blue so a colour
+       segmenter can tell it from the red cube and the wood table. Static body: the task sets its pose
+       through model.body_pos at every reset (typed pose on the real robot). Attach with
+       SimRobot(extra_assets=[this file]); the body is then named "target_marker/target". -->
+  <asset>
+    <material name="target_mat" rgba="0.08 0.25 0.95 1" specular="0.1" shininess="0.1"/>
+  </asset>
+  <worldbody>
+    <body name="target" pos="0.45 0.15 0">
+      <geom name="target_geom" type="box" size="0.05 0.05 0.001" pos="0 0 0.001" material="target_mat"
+            friction="0.8 0.005 0.0001" condim="4"/>
+    </body>
+  </worldbody>
+</mujoco>

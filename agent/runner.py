@@ -276,10 +276,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         return run_real(args)
 
     from sim.sim_robot import SimRobot
-    from tasks import make_task
+    from tasks import make_task, task_assets
     with open(args.skill) as f:
         src = f.read()
-    robot = SimRobot(verbose=False, extra_assets=args.asset).connect(relative_dynamics_factor=1.0)
+    robot = SimRobot(verbose=False, extra_assets=list(args.asset or []) + task_assets(args.task)).connect(relative_dynamics_factor=1.0)
     task = make_task(args.task, robot)
     placements = pair_assets(args.asset, args.asset_pos)
     res = run_trials(task, src, args.trials, args.seed, verbose=True, honest_grasp=args.honest_grasp,

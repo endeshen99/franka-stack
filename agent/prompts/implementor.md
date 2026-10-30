@@ -4,7 +4,7 @@
 
 # What changed
 
-A privileged version of this skill exists. It was written against `get_object_pose(name)`, which returned exact object poses from the simulator. That function is gone: on the real robot there is no ground truth, only two cameras. Your job is the Implementor's: keep the manipulation strategy of the reference skill, but obtain the cup and scale poses it needs from the camera images yourself (colour and/or depth segmentation, `pixel_to_base`, geometry).
+A privileged version of this skill exists. It was written against `get_object_pose(name)`, which returned exact object poses from the simulator. That function is gone: on the real robot there is no ground truth, only two cameras. Your job is the Implementor's: keep the manipulation strategy of the reference skill, but obtain the object poses it needs (what `get_object_pose` used to return) from the camera images yourself (colour and/or depth segmentation, `pixel_to_base`, geometry).
 
 # Reference skill (privileged; `get_object_pose` is NOT available to you)
 

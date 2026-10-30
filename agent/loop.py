@@ -29,7 +29,7 @@ from agent.audit import write_run_artifacts  # noqa: E402
 from agent.runner import add_safety_args, parse_jitter, run_trials, safety_from_args, save_results  # noqa: E402
 from agent.skills_api import api_docs  # noqa: E402
 from sim.sim_robot import SimRobot, write_png  # noqa: E402
-from tasks import make_task  # noqa: E402
+from tasks import make_task, task_assets  # noqa: E402
 
 PROMPT_DIR = os.path.join(_HERE, "prompts")
 GENERATED_DIR = os.path.join(_HERE, "generated")
@@ -267,6 +267,7 @@ def build_prompt(task, iteration: int, max_iters: int, trials: int, target: floa
         counts = ", ".join(f"{k}: {v}" for k, v in prev_results["failure_modes"].items()) or "none"
         fail_section = fill(read_prompt("failures.md"), prev_successes=prev_results["successes"],
                             prev_trials=prev_results["n"], failure_counts=counts,
+                            failure_reasons=getattr(task, "failure_reasons", "") or "see the examples below",
                             examples=format_examples(prev_results))
         if mode == "implementor" and image_text:
             note = (f"The first {n_attached} of these RGB frames are attached to this message as images."
@@ -275,7 +276,11 @@ def build_prompt(task, iteration: int, max_iters: int, trials: int, target: floa
                                             attached_note=note)
     grasp_note = read_prompt("honest_grasp.md") if honest_grasp else ""
     if mode == "implementor":
-        with open(REFERENCE_SKILL) as f:
+        ref_path = getattr(task, "reference_skill", "") or REFERENCE_SKILL
+        if not os.path.exists(ref_path):
+            raise FileNotFoundError(f"implementor mode needs the task's privileged reference skill at {ref_path}; "
+                                    "practise the privileged (honest-grasp) skill first and commit it there")
+        with open(ref_path) as f:
             reference = "\n".join(l for l in f.read().splitlines() if not l.startswith("#")).strip()
         return fill(read_prompt("implementor.md"), task_name=task.name, description=task.description,
                     reference_skill=reference, scene_facts=render_facts(task.implementor_facts()),
@@ -297,7 +302,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--task", default="cup_on_scale")
     ap.add_argument("--model", default=DEFAULT_MODEL)
     ap.add_argument("--provider", choices=["anthropic", "google"], default=None, help="inferred from --model")
-    ap.add_argument("--trials", type=int, default=20)
+    ap.add_argument("--trials", type=int, default=20, help="sim trials per iteration; 0 = zero-shot (write the skill, run nothing)")
     ap.add_argument("--target", type=float, default=0.9)
     ap.add_argument("--max-iters", type=int, default=8)
     ap.add_argument("--seed", type=int, default=0, help="first reset seed (the same seeds are used every iteration)")
@@ -321,8 +326,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     llm = LLM(provider, args.model)
     system = read_prompt("system.md")
 
-    robot = SimRobot(verbose=False).connect(relative_dynamics_factor=1.0)   # dyn in the API is the full factor
+    robot = SimRobot(verbose=False, extra_assets=task_assets(args.task)).connect(relative_dynamics_factor=1.0)   # dyn in the API is the full factor
     task = make_task(args.task, robot)
+    zero_shot = args.trials <= 0          # write the skill from the prompt alone: no sim trials, no feedback
     run_dir = args.out or os.path.join(GENERATED_DIR, f"{dt.datetime.now():%Y%m%d_%H%M%S}_{args.task}")
     os.makedirs(run_dir, exist_ok=True)
     print(f"[loop] task={args.task} model={args.model} trials={args.trials} target={args.target} "
@@ -334,7 +340,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     prev_skill = open(args.init_skill).read() if args.init_skill else None
     prev_results = None
-    if prev_skill is not None:
+    if prev_skill is not None and not zero_shot:
         print("[loop] scoring --init-skill first")
         prev_results = run_trials(task, prev_skill, args.trials, args.seed, verbose=False, **run_kw)
         print(f"[loop] init skill: {prev_results['successes']}/{args.trials}")
@@ -361,15 +367,20 @@ def main(argv: Optional[List[str]] = None) -> int:
             skill = f"# {exc}\ndef run():\n    raise RuntimeError({str(exc)!r})\n"
         with open(os.path.join(it_dir, "skill.py"), "w") as f:
             f.write(skill)
-        results = run_trials(task, skill, args.trials, args.seed, verbose=False, **run_kw)
+        if zero_shot:
+            results = {"task": task.name, "mode": args.mode, "honest_grasp": args.honest_grasp, "n": 0, "successes": 0,
+                       "success_rate": 0.0, "failure_modes": {}, "trials": [], "zero_shot": True}
+        else:
+            results = run_trials(task, skill, args.trials, args.seed, verbose=False, **run_kw)
         results["iteration"], results["model"], results["usage"] = k, args.model, reply["usage"]
-        if args.trace_api:
+        if args.trace_api and not zero_shot:
             write_run_artifacts(it_dir, results, skill, task, args.mode)
         save_results(os.path.join(it_dir, "results.json"), results)
         image_text, attach = ("", []) if args.mode != "implementor" else save_failure_images(results, it_dir)
         modes = ", ".join(f"{m}={c}" for m, c in results["failure_modes"].items()) or "-"
-        print(f"[iter {k}/{args.max_iters}] {results['successes']}/{args.trials} "
-              f"({100 * results['success_rate']:.0f}%)  failures: {modes}  "
+        score = "zero-shot (not evaluated)" if zero_shot else \
+            f"{results['successes']}/{args.trials} ({100 * results['success_rate']:.0f}%)  failures: {modes}"
+        print(f"[iter {k}/{args.max_iters}] {score}  "
               f"tokens in/out: {reply['usage'].get('input_tokens')}/{reply['usage'].get('output_tokens')}"
               + (f"  cost ${cost:.3f} (total ${total_cost:.3f})" if cost is not None else ""))
         history.append({"iteration": k, "successes": results["successes"], "n": args.trials,
@@ -381,6 +392,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                 f.write(skill)
         prev_skill, prev_results = skill, results
         history[-1]["cost_usd"] = round(cost, 4) if cost is not None else None
+        if zero_shot:
+            break
         if results["success_rate"] >= args.target:
             print(f"[loop] target reached at iteration {k}")
             break
@@ -391,13 +404,18 @@ def main(argv: Optional[List[str]] = None) -> int:
                "seed": args.seed, "honest_grasp": args.honest_grasp, "mode": args.mode,
                "depth_noise": args.depth_noise, "total_cost_usd": round(total_cost, 4),
                "camera_jitter": None if args.camera_jitter is None else list(args.camera_jitter), "iterations": history, "best": best,
-               "reached_target": bool(best and best["success_rate"] >= args.target)}
+               "zero_shot": zero_shot,
+               "reached_target": bool(best and not zero_shot and best["success_rate"] >= args.target)}
     with open(os.path.join(run_dir, "summary.json"), "w") as f:
         json.dump(summary, f, indent=1)
-    print(f"[loop] best: {best['successes']}/{args.trials} at iteration {best['iteration']}; total cost "
-          f"${total_cost:.3f}; summary -> {os.path.join(run_dir, 'summary.json')}")
+    if zero_shot:
+        print(f"[loop] zero-shot skill written (no trials run); total cost ${total_cost:.3f}; "
+              f"summary -> {os.path.join(run_dir, 'summary.json')}")
+    else:
+        print(f"[loop] best: {best['successes']}/{args.trials} at iteration {best['iteration']}; total cost "
+              f"${total_cost:.3f}; summary -> {os.path.join(run_dir, 'summary.json')}")
     robot.close()
-    return 0 if summary["reached_target"] else 1
+    return 0 if (zero_shot or summary["reached_target"]) else 1
 
 
 if __name__ == "__main__":

@@ -21,7 +21,7 @@ import numpy as np  # noqa: E402
 
 from agent.runner import add_safety_args, pair_assets, run_trial, safety_from_args  # noqa: E402
 from sim.sim_robot import SimRobot, write_png  # noqa: E402
-from tasks import make_task  # noqa: E402
+from tasks import make_task, task_assets  # noqa: E402
 
 
 def main() -> int:
@@ -66,7 +66,7 @@ def main() -> int:
 
     with open(args.skill) as f:
         src = f.read()
-    robot = SimRobot(verbose=False, extra_assets=args.asset).connect(relative_dynamics_factor=1.0)
+    robot = SimRobot(verbose=False, extra_assets=list(args.asset or []) + task_assets(args.task)).connect(relative_dynamics_factor=1.0)
     task = make_task(args.task, robot)
     print(f"[replay] mode={mode}" + (f" assets={args.asset} at {args.asset_pos}" if args.asset else "")
           + (f" frames -> {frame_dir}" if frame_dir else ""))

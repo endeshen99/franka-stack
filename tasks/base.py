@@ -17,6 +17,9 @@ class Task:
     description: str = ""          # natural-language goal shown to the LLM
     object_names: List[str] = []
     time_limit_s: float = 60.0     # sim time per trial, from reset to skill return
+    assets: List[str] = []         # MJCF fragments the sim must attach for this task (absolute paths)
+    reference_skill: str = ""      # privileged skill shown as the reference in implementor mode ("" = loop default)
+    failure_reasons: str = ""      # one line naming this task's failure strings, for the feedback prompt
 
     def __init__(self, robot) -> None:
         self.robot = robot
@@ -51,6 +54,10 @@ class Task:
     def scene_facts(self) -> str:
         """Static facts the LLM needs (table height, object sizes, gripper geometry...)."""
         return ""
+
+    def implementor_facts(self) -> Dict[str, Any]:
+        """Scene facts for implementor mode (no object poses; what the cameras see). Default: none."""
+        return {}
 
     def snapshot(self) -> Dict[str, Any]:
         """Object + EE poses for failure traces."""

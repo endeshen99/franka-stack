@@ -29,6 +29,12 @@ class CupOnScale(Task):
     name = "cup_on_scale"
     object_names = ["cup", "scale"]
     time_limit_s = 60.0
+    failure_reasons = (
+        "`cup_tilted_<deg>` (not upright), `cup_off_target_<m>` (base center too far from the scale top center in "
+        "xy), `cup_not_on_scale_dz<m>` (base height vs scale top; positive = hovering above, negative = below), "
+        "`still_grasped` (fingers still on the cup), `gripper_not_released`, `fell_off_table`, `timeout` (60 s "
+        "sim), `exception: ...` (the skill raised; unreachable targets raise)."
+    )
     description = (
         "Pick up the cup and place it upright on the scale.\n"
         "Success is checked 1 s after your skill returns, with the robot stopped: the cup must be upright "
