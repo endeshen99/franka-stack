@@ -61,7 +61,7 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 sys.path.insert(0, REPO)
-from robot import HOME_POSE, ROBOT_IP, FakeRobot, FrankaArm  # noqa: E402
+from robot import HOME_POSE, HOME_Q, ROBOT_IP, FakeRobot, FrankaArm  # noqa: E402
 
 ZED_SERIAL = "38898172"            # Stereolabs ZED 2i, shoulder / tabletop
 D405_SERIAL = "412622272773"       # Intel RealSense D405, wrist
@@ -959,18 +959,74 @@ class Result:
         return bool(r.get("rms_mm", 0.0) <= max_mm and r.get("rms_deg", 0.0) <= max_deg)
 
 
+HOVER_M = 0.35   # approach_board: hover height above the board centre before the first calibration pose
+
+
+def _is_reflex(exc: BaseException) -> bool:
+    """A libfranka reflex / rejected command (as opposed to an unreachable target in the sim's IK)."""
+    s = str(exc).lower()
+    return any(k in s for k in ("reflex", "discontinuity", "not possible in the current mode", "command rejected",
+                                "communication_constraints", "violation"))
+
+
+def approach_board(robot, center: Sequence[float], dyn: float, hover_m: float = HOVER_M,
+                   log: Callable[[str], None] = print) -> np.ndarray:
+    """Get from wherever the arm is to a hover pose above the board WITHOUT a long straight-line Cartesian move.
+
+    A single Cartesian move from home to a board 70 deg around the base tripped
+    ``cartesian_motion_generator_acceleration_discontinuity`` on the real arm (2026-10-30). So: clear any
+    error, joint-space move to HOME_Q, joint-space turn of joint 1 toward the board's azimuth (the arm then
+    faces the board at home's reach), and only then a short Cartesian move to the hover pose, camera looking
+    down. The calibration poses that follow are all within a few cm of each other. Returns the hover pose."""
+    c = np.asarray(center, dtype=float).reshape(3)
+    rec = getattr(robot, "recover", None)
+    if rec is not None:
+        log("[calib] approach: recover_from_errors()")
+        rec()
+    log("[calib] approach: joint-space move to HOME_Q")
+    robot.home(blocking=True, dynamics=dyn)
+    q = np.asarray(HOME_Q, dtype=float).copy()
+    q[0] = math.atan2(c[1], c[0])
+    log(f"[calib] approach: joint-space turn of joint 1 to {math.degrees(q[0]):.1f} deg (the board's azimuth)")
+    robot.move_joints(q, blocking=True, dynamics=dyn)
+    hover = make_T(HOME_POSE[:3, :3].copy(), c + np.array([0.0, 0.0, hover_m]))
+    log(f"[calib] approach: Cartesian move to the hover pose {np.round(hover[:3, 3], 3).tolist()} (looking down)")
+    robot.move_ee(hover, blocking=True, dynamics=dyn)
+    return hover
+
+
 def visit_poses(robot, poses: Sequence[np.ndarray], camera, detect: Callable[[np.ndarray], Detection], dyn: float,
                 pause_s: float, reported_ee: Callable[[np.ndarray], np.ndarray] = lambda T: T,
                 save_dir: Optional[str] = None, log: Callable[[str], None] = print) -> List[PoseSample]:
+    """Move through the poses and capture. A reflex / rejected command mid-run is recovered once and the pose
+    retried; a second failure aborts the run cleanly (the samples so far are returned). An unreachable target
+    (the sim's IK) only skips that pose."""
     samples = []
+    rec = getattr(robot, "recover", None)
     for i, T in enumerate(poses):
         try:
             robot.move_ee(T, blocking=True, dynamics=dyn)
-        except Exception as exc:  # noqa: BLE001 - IK / reach / limit failure for this scripted pose: skip it, continue
-            log(f"[calib] pose {i + 1:2d}/{len(poses)} target={np.round(T[:3, 3], 3).tolist()} -> REJECT (unreachable: "
-                f"{str(exc).splitlines()[0][:90]})")
-            samples.append(PoseSample(i, np.asarray(T, dtype=float), Detection(False, None, 0, float("nan"), "unreachable")))
-            continue
+        except Exception as exc:  # noqa: BLE001
+            if _is_reflex(exc) and rec is not None:
+                log(f"[calib] pose {i + 1:2d}/{len(poses)}: robot error ({str(exc).splitlines()[0][:100]}); "
+                    "recover_from_errors() and retrying this pose once")
+                try:
+                    rec()
+                    robot.move_ee(T, blocking=True, dynamics=dyn)
+                except Exception as exc2:  # noqa: BLE001
+                    log(f"[calib] pose {i + 1:2d}/{len(poses)}: failed again ({str(exc2).splitlines()[0][:100]}); "
+                        f"ABORTING the run with {len(samples)} poses captured")
+                    try:
+                        rec()
+                    except Exception:  # noqa: BLE001
+                        pass
+                    break
+            else:
+                # IK / reach / limit failure for this scripted pose: skip it, continue
+                log(f"[calib] pose {i + 1:2d}/{len(poses)} target={np.round(T[:3, 3], 3).tolist()} -> REJECT (unreachable: "
+                    f"{str(exc).splitlines()[0][:90]})")
+                samples.append(PoseSample(i, np.asarray(T, dtype=float), Detection(False, None, 0, float("nan"), "unreachable")))
+                continue
         if pause_s > 0:
             time.sleep(pause_s)
         T_ee = reported_ee(np.asarray(robot.get_state()["ee_pose"], dtype=float))
@@ -1393,6 +1449,7 @@ def main(argv=None) -> int:
             else:
                 detect = lambda g: detect_marker(g, board, args.gripper_marker_id, args.gripper_marker_mm / 1000.0, K, dist)  # noqa: E731
             reported = rig.reported_ee if isinstance(rig, FakeRig) else (lambda T: T)
+            approach_board(robot, center, args.dyn)      # home -> joint turn toward the board -> short move to hover
             samples = visit_poses(robot, poses, camera, detect, args.dyn, 0.0 if args.fake else args.pause_s, reported, args.save_frames)
             n_ok = sum(1 for s in samples if s.detection.ok)
             if n_ok < 3:
