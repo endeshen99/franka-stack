@@ -184,6 +184,8 @@ def test_end_to_end_cli_with_validation(scan_dir, tmp_path):
     meta = json.load(open(out / "syncup" / "meta.json"))
     val = meta["validation"]
     assert val["drop"]["pass"] and val["drop"]["tilt_deg"] < 2.0 and val["drop"]["drift_m"] < 0.005
+    # the body origin is the base centre: after the drop the lowest collision point and the origin sit at the table top
+    assert val["drop"]["base_ok"] and abs(val["drop"]["base_z"]) < 0.003 and abs(val["drop"]["origin_z"]) < 0.003
     assert val["grasp"]["pass"] and val["grasp"]["lift_m"] > 0.08
     assert sorted(os.listdir(logs)) == ["01_after_drop.png", "02_lifted.png"]
 

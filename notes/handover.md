@@ -24,9 +24,14 @@ The non-negotiable contract is the robot interface in `robot.py`: `FrankaArm` (f
 `FakeRobot` (software stand-in) and `sim/sim_robot.py:SimRobot` (MuJoCo) expose the same methods and the
 same `get_state()` dict. Skills never see any of them directly; they see `agent/skills_api.py`.
 
-Machines: **NUC** drives the arm (real-time kernel, franky, `--robot-run`, someone at the E-stop).
-**nt-box** (Ubuntu, RTX 5060) has the ZED 2i shoulder camera and the D405 wrist camera and is now the
-development home. **Mac** was development until now (no robot, no franky); it becomes a pull-only viewer.
+Machines (updated 2026-10-30): **nt-box** (Ubuntu 26.04, real-time kernel, RTX 5060, user `ende`) holds
+all three roles: it drives the arm (franky, 172.16.0.2 over eno1, `--robot-run` with a person at the E-stop),
+has the ZED 2i shoulder camera and the D405 wrist camera, and is the development home where every task stream
+is worked on. **Mac** was development until 2026-10-30 (no robot, no franky) and is now a pull-only viewer.
+The NUC is no longer part of the setup. Remote access to nt-box is over ZeroTier (10.168.0.0/16); from such a
+session `FrankaArm.connect()` refuses unless `FRANKA_AT_STATION=1` is set by the person at the station
+(`robot.check_at_station()`, see the README section "Running on the arm"). The paragraphs below that say
+"NUC" describe the situation as it was when they were written.
 
 ## 2. What exists, module by module
 
@@ -248,6 +253,8 @@ Total LLM cost over all runs: about $0.55.
 - **Tests must not depend on local data** (nt-box fixed the jump-guard test accordingly) and must skip,
   not fail, without GL. `MUJOCO_GL=egl` in the shell profile on nt-box.
 - **`--robot-run` is a station-only command** with a person at the E-stop; remote sessions are sim and code.
+  Enforced since 2026-10-30: over ZeroTier (10.168.0.0/16) `FrankaArm.connect()` raises `RemoteSessionError`
+  unless `FRANKA_AT_STATION=1` is set by the person at the station.
 - **Pull before every session; one agent on the repo at a time**, or strict feature branches ff-merged.
 
 ## 7. Local-only data on the Mac (not in git)

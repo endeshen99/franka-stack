@@ -48,7 +48,7 @@ import numpy as np
 
 ROBOT_IP = "172.16.0.2"
 
-# Sessions coming in over the remote network (Tailscale, 10.168.0.0/16) are by definition not standing at the
+# Sessions coming in over the remote network (ZeroTier, 10.168.0.0/16) are by definition not standing at the
 # E-stop. FrankaArm.connect() refuses from such a session unless FRANKA_AT_STATION=1 says a person is there.
 REMOTE_NET = ipaddress.ip_network("10.168.0.0/16")
 AT_STATION_ENV = "FRANKA_AT_STATION"

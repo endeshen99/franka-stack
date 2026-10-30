@@ -1,24 +1,34 @@
 # Camera inventory (this cell)
 
-**Update 2026-10-28.** The cameras are not on the NUC. They sit on a second station PC, **nt-box**
-(Ubuntu 26.04, RTX 5060 8 GB, user `ende`; `172.16.0.4` on the robot subnet, `10.2.1.234` on wifi):
+Recorded on **nt-box** (Ubuntu 26.04, real-time kernel, RTX 5060 8 GB, user `ende`; `172.16.0.4` on the
+robot subnet, `10.2.1.234` on the lab LAN). nt-box drives the arm, holds both cameras and is the development
+home since 2026-10-30 (see `notes/handover.md`); the Mac is a pull-only viewer and the NUC is out of the setup.
 
-| Role | Model | Mount | Interface | Software |
-| --- | --- | --- | --- | --- |
-| tabletop / shoulder | Stereolabs ZED 2i | fixed, looking at the workspace | USB 3 | ZED SDK + `pyzed` installed |
-| wrist | Intel RealSense D405 | on the gripper | USB 3 | (RealSense SDK on nt-box) |
+| Role | Model | Serial | Firmware | Mount | Interface | Software |
+| --- | --- | --- | --- | --- | --- | --- |
+| shoulder (tabletop) | Stereolabs ZED 2i | 38898172 | 1523 | fixed on the table, looking at the workspace; pose nominal in `sim/scenes/table_cup.xml` until calibrated | USB 3 | ZED SDK + `pyzed` (wheel built for the venv's Python 3.14) |
+| wrist | Intel RealSense D405 | 412622272773 | 5.13.0.55 | under the hand, looking along the approach axis; pose pending calibration | USB 3 | `pyrealsense2` in `.venv` |
 
-Serials, exact mounting poses and intrinsics: still to be recorded on nt-box.
-**Hand-eye calibration: `real2sim/calibrate.py`** (2026-10-29), serials ZED 2i 38898172 (shoulder) and
-D405 412622272773 (wrist), our own ChArUco board (4x3, 50 mm squares / 38 mm markers, DICT_4X4_50, `--print-board`),
-result in `real2sim/calibration.json` in the DROID format below plus 4x4 matrices and history. See the README
-section "Camera hand-eye calibration".
+ZED 2i left camera intrinsics at HD720 (1280x720), from the SDK's `calibration_parameters.left_cam`:
+fx = fy = 534.636, cx = 636.004, cy = 365.374 (rectified, zero distortion). Other modes scale with the
+resolution (HD2K 2208x1242 is what `calibrate.py` uses, fx about 922); read them from the SDK, do not
+hard-code. D405 colour intrinsics come from `pyrealsense2` at run time.
 
-Architecture going forward: **NUC** drives the arm (real-time kernel, `FrankaArm`/franky,
-`--robot-run`); **nt-box** does cameras and perception; **Mac** is sim + development.
-The survey below (2026-10-27, NUC only) is kept as the record of what the NUC does and does not have.
+Hand-eye poses: **`real2sim/calibrate.py`**, our own ChArUco board (4x3, 50 mm squares / 38 mm markers,
+DICT_4X4_50, `--print-board`; `--squares` for a finer layout), result in `real2sim/calibration.json` in the
+DROID format described below plus 4x4 matrices and history; `--apply-to-sim` writes the shoulder pose into the
+scene and the wrist pose into the `sim` block that `SimRobot` reads. Neither camera has been calibrated on
+the real rig yet (2026-10-30). See the README section "Camera hand-eye calibration".
+
+Only one process may hold a camera at a time (`pgrep -af zed`; `scripts/zed_stream.py` is a preview server
+that holds the ZED while it runs).
 
 ---
+
+## History: NUC survey of 2026-10-27
+
+Kept as the record of what the NUC did and did not have when the cameras were thought to be attached to it.
+Everything below is historical; the "what is needed" list at the end was resolved by moving to nt-box.
 
 Read-only survey taken 2026-10-27 on the NUC (`ende@nuc`, kernel 5.15.0-1111-realtime). No command
 touched the robot (172.16.0.2) and nothing outside `/home/ende` was modified. Container reads were

@@ -437,7 +437,7 @@ cd ~/franka-stack
 Unlock brakes in Desk, activate FCI, stand at the E-stop, then:
 
 Remote sessions are refused. `FrankaArm.connect()` first looks at `SSH_CONNECTION`: when the session's
-*source* address is in 10.168.0.0/16 (the Tailscale network, i.e. someone logged in from elsewhere) it raises
+*source* address is in 10.168.0.0/16 (the ZeroTier network, i.e. someone logged in from elsewhere) it raises
 `robot.RemoteSessionError` before importing franky or sending anything to 172.16.0.2, because nobody is known
 to be at the E-stop. If a person is standing at the station, that person sets `FRANKA_AT_STATION=1` for the
 run (`FRANKA_AT_STATION=1 .venv/bin/python teleop.py --robot-run ...`); exactly "1" is accepted. Sessions
