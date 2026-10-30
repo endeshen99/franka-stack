@@ -71,6 +71,8 @@ MARKER_MM = 38.0
 ARUCO_DICT = "DICT_4X4_50"
 RULER_MM = 100.0                   # nominal length of the printed ruler
 MIN_CORNERS = 4
+AMBIGUITY_MIN = 3.0        # planar PnP: reject a frame whose alternative tilt fits within this factor of the chosen one
+TILT_FLOOR = 0.4           # scripted poses: smallest tilt as a fraction of --tilt-deg (avoids ambiguous views)
 RESIDUAL_MAX_MM = 5.0
 RESIDUAL_MAX_DEG = 1.0
 CALIB_PATH = os.path.join(HERE, "calibration.json")
@@ -391,8 +393,23 @@ class Board:
 
     @classmethod
     def scaled(cls, ruler_mm: float = RULER_MM) -> "Board":
+        return cls.make(BOARD_SQUARES, SQUARE_MM, MARKER_MM, ruler_mm)
+
+    @classmethod
+    def make(cls, squares: Tuple[int, int] = BOARD_SQUARES, square_mm: float = SQUARE_MM, marker_mm: float = MARKER_MM,
+             ruler_mm: float = RULER_MM) -> "Board":
+        """Board as designed (``square_mm``/``marker_mm`` nominal) corrected by the printed ruler's measured length."""
         s = float(ruler_mm) / RULER_MM
-        return cls(square_m=SQUARE_MM / 1000.0 * s, marker_m=MARKER_MM / 1000.0 * s, ruler_mm=float(ruler_mm))
+        if not (0 < marker_mm < square_mm):
+            raise ValueError(f"marker ({marker_mm} mm) must be smaller than the square ({square_mm} mm)")
+        if min(squares) < 2 or len(squares) != 2:
+            raise ValueError(f"squares must be two counts >= 2, got {squares}")
+        return cls(squares=(int(squares[0]), int(squares[1])), square_m=square_mm / 1000.0 * s,
+                   marker_m=marker_mm / 1000.0 * s, ruler_mm=float(ruler_mm))
+
+    @property
+    def n_inner_corners(self) -> int:
+        return (self.squares[0] - 1) * (self.squares[1] - 1)
 
     @property
     def size_m(self) -> Tuple[float, float]:
@@ -429,6 +446,7 @@ class Detection:
     n_corners: int = 0
     rms_px: float = float("nan")
     reason: str = ""
+    ambiguity: float = float("inf")   # planar PnP: reprojection RMS of the alternative pose / that of the chosen one
 
 
 def _reprojection_rms(obj, img, rvec, tvec, K, dist) -> float:
@@ -438,27 +456,50 @@ def _reprojection_rms(obj, img, rvec, tvec, K, dist) -> float:
 
 
 def detect_board(gray: np.ndarray, board: Board, K: np.ndarray, dist: Optional[np.ndarray],
-                 min_corners: int = MIN_CORNERS) -> Detection:
-    """ChArUco board pose in the camera frame from one image (planar PnP + LM refinement)."""
+                 min_corners: int = MIN_CORNERS, use_markers: bool = False) -> Detection:
+    """ChArUco board pose in the camera frame from one image (planar PnP + LM refinement).
+
+    Planar targets have a two-fold pose ambiguity near fronto-parallel views (the board tilted the other way
+    projects almost identically). IPPE returns both; a frame where the alternative fits within
+    ``AMBIGUITY_MIN`` x the chosen one's reprojection RMS cannot tell them apart and is rejected."""
     import cv2
     cb, _ = board.cv()
     params = cv2.aruco.CharucoParameters()
     params.cameraMatrix = np.asarray(K, dtype=float)
     params.distCoeffs = np.zeros(5) if dist is None else np.asarray(dist, dtype=float)
-    det = cv2.aruco.CharucoDetector(cb, params)
-    ch_corners, ch_ids, _, _ = det.detectBoard(gray)
+    dparams = cv2.aruco.DetectorParameters()
+    dparams.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX   # marker corners seed the chessboard-corner search
+    dparams.cornerRefinementWinSize = 5
+    det = cv2.aruco.CharucoDetector(cb, params, dparams)
+    ch_corners, ch_ids, mk_corners, mk_ids = det.detectBoard(gray)
     n = 0 if ch_ids is None else len(ch_ids)
     if n < min_corners:
         return Detection(False, None, n, float("nan"), f"{n} ChArUco corners (< {min_corners})" if n else "board not detected")
     obj, img = cb.matchImagePoints(ch_corners, ch_ids)
     obj, img = np.asarray(obj, dtype=float).reshape(-1, 3), np.asarray(img, dtype=float).reshape(-1, 2)
+    if use_markers and mk_ids is not None:
+        # the marker corners span the whole board (the chessboard corners only its interior): worth their lower
+        # per-corner precision when the board is small in the image, e.g. the shoulder camera a metre away
+        mk_obj = {int(i): np.asarray(p, dtype=float).reshape(-1, 3) for i, p in zip(cb.getIds().ravel(), cb.getObjPoints())}
+        for mid, c in zip(mk_ids.ravel(), mk_corners):
+            obj = np.vstack([obj, mk_obj[int(mid)]])
+            img = np.vstack([img, np.asarray(c, dtype=float).reshape(-1, 2)])
     dist_arr = params.distCoeffs
-    ok, rvec, tvec = cv2.solvePnP(obj, img, K, dist_arr, flags=cv2.SOLVEPNP_IPPE)
-    if not ok:
-        return Detection(False, None, n, float("nan"), "solvePnP failed")
-    rvec, tvec = cv2.solvePnPRefineLM(obj, img, K, dist_arr, rvec, tvec)
+    ok, rvecs, tvecs, reproj = cv2.solvePnPGeneric(obj, img, K, dist_arr, flags=cv2.SOLVEPNP_IPPE)
+    if not ok or len(rvecs) == 0:
+        # IPPE needs a non-degenerate homography; 4 corners with 3 in a row defeat it. SQPnP has no such limit.
+        ok, rvecs, tvecs, reproj = cv2.solvePnPGeneric(obj, img, K, dist_arr, flags=cv2.SOLVEPNP_SQPNP)
+        if not ok or len(rvecs) == 0:
+            return Detection(False, None, n, float("nan"), "solvePnP failed")
+    reproj = np.asarray(reproj, dtype=float).ravel()
+    ambiguity = float(reproj[1] / max(reproj[0], 1e-9)) if len(reproj) > 1 else float("inf")
+    rvec, tvec = cv2.solvePnPRefineLM(obj, img, K, dist_arr, rvecs[0], tvecs[0])
     T = make_T(rotvec_to_matrix(rvec.ravel()), tvec.ravel())
-    return Detection(True, T, n, _reprojection_rms(obj, img, rvec, tvec, K, dist_arr))
+    rms = _reprojection_rms(obj, img, rvec, tvec, K, dist_arr)
+    if ambiguity < AMBIGUITY_MIN:
+        return Detection(False, T, n, rms, f"ambiguous planar pose (alternative tilt fits within {ambiguity:.1f}x; "
+                                           "view too close to fronto-parallel)", ambiguity)
+    return Detection(True, T, n, rms, "", ambiguity)
 
 
 def marker_object_points(size_m: float) -> np.ndarray:
@@ -493,9 +534,12 @@ def detect_marker(gray: np.ndarray, board: Board, marker_id: int, size_m: float,
 # Scripted poses
 # --------------------------------------------------------------------------------------
 def scripted_poses(center: Sequence[float], n: int = 20, height_m: Tuple[float, float] = (0.25, 0.45),
-                   tilt_deg: float = 25.0, yaw_deg: float = 20.0, lateral_m: float = 0.06) -> List[np.ndarray]:
-    """EE poses looking down at ``center`` (base frame): heights swept over the range, tilts up to +-tilt_deg
-    about both horizontal axes, yaw +-yaw_deg, small lateral offsets. Deterministic (golden-angle spiral)."""
+                   tilt_deg: float = 25.0, yaw_deg: float = 20.0, lateral_m: float = 0.03,
+                   tilt_floor: float = TILT_FLOOR) -> List[np.ndarray]:
+    """EE poses looking down at ``center`` (base frame): heights swept over the range, tilts between
+    tilt_floor*tilt_deg and tilt_deg about both horizontal axes (a near fronto-parallel view of a planar board
+    has an ambiguous tilt, see detect_board), yaw +-yaw_deg, small lateral offsets. Deterministic (golden-angle
+    spiral)."""
     R_down = HOME_POSE[:3, :3].copy()                # gripper pointing down, EE x = base x
     out = []
     phi = math.pi * (3.0 - math.sqrt(5.0))
@@ -504,8 +548,9 @@ def scripted_poses(center: Sequence[float], n: int = 20, height_m: Tuple[float, 
         u = (k + 0.5) / n
         h = height_m[0] + (height_m[1] - height_m[0]) * (0.5 * (1 - math.cos(math.pi * u)))
         ang = k * phi
-        tx = math.radians(tilt_deg) * math.sin(ang) * math.sqrt(u)
-        ty = math.radians(tilt_deg) * math.cos(ang) * math.sqrt(u)
+        tilt = math.radians(tilt_deg) * (tilt_floor + (1.0 - tilt_floor) * math.sqrt(u))
+        tx = tilt * math.sin(ang)
+        ty = tilt * math.cos(ang)
         yaw = math.radians(yaw_deg) * math.sin(2.3 * ang)
         R = euler_xyz_to_matrix(tx, ty, yaw) @ R_down
         approach = R[:, 2]                           # EE z: the gripper approach axis, pointing down-ish
@@ -730,14 +775,20 @@ class MujocoRig:
     """--fake-renderer mujoco: the board as a textured box in the MuJoCo scene, SimRobot's wrist / shoulder cameras.
     Truth: T_ee_cam from the sim's true wrist camera pose, T_base_cam from the true shoulder camera pose.
     The board's top face sits 2 mm above the table top (a coplanar face z-fights with the table texture) and the
-    scene's cup is parked off the board so nothing stands on the markers."""
+    scene's cup is parked off the board so nothing stands on the markers. The shoulder camera is rendered at the
+    ZED 2i's HD2K resolution (the scene's 640x360 leaves a 38 mm marker at 1 m under 10 px, undetectable)."""
 
     BOARD_TOP_Z = 0.002          # board surface height above the table top (z = 0 in the scene)
     CUP_PARK_XY = (0.45, -0.30)  # where the scene's free cup is moved so it does not stand on the board
+    SHOULDER_SIZE = (2208, 1242)  # render size for the shoulder camera (ZED 2i HD2K); K is scaled to match
 
     def __init__(self, board: Board, offset_mm: Tuple[float, float, float] = (8.0, -6.0, 10.0), offset_deg: float = 3.0,
                  seed: int = 0) -> None:
         import cv2
+        # headless Linux: MuJoCo's default GLFW backend needs a display; EGL renders on the GPU without one
+        if (sys.platform.startswith("linux") and "MUJOCO_GL" not in os.environ and not os.environ.get("DISPLAY")
+                and not os.environ.get("WAYLAND_DISPLAY")):
+            os.environ["MUJOCO_GL"] = "egl"
         import mujoco
         from sim.sim_robot import SimRobot
         self.board = board
@@ -745,13 +796,17 @@ class MujocoRig:
                                    [0.35, 0.10, self.BOARD_TOP_Z])
         w, h = board.size_m
         cb, _ = board.cv()
-        img = cb.generateImage((int(round(w * 4000)), int(round(h * 4000))), marginSize=0)
+        img = cb.generateImage((int(round(w * 8000)), int(round(h * 8000))), marginSize=0)   # 0.125 mm per texel
         self.tmp = tempfile.mkdtemp(prefix="calib_board_")
-        cv2.imwrite(os.path.join(self.tmp, "board.png"), cv2.flip(img, 0))   # MuJoCo textures have v up
+        # written as generated: on a box's +z face MuJoCo maps texture columns along the box's +x and texture rows
+        # (top to bottom) along -y, which with the quaternion below is exactly the board frame (verified by
+        # detecting the rendered board and comparing its pose with T_base_board; a vertical flip mirrors it and
+        # no marker is recognised)
+        cv2.imwrite(os.path.join(self.tmp, "board.png"), img)
         # box centre: board origin + (w/2, h/2) in the board frame, half-thickness below the surface
         R, o = self.T_base_board[:3, :3], self.T_base_board[:3, 3]
         centre = o + R @ np.array([w / 2, h / 2, 0.0015])
-        q = quat_wxyz_from_matrix(R @ np.diag([1.0, -1.0, -1.0]))   # texture x -> board x, texture y (v up) -> -board y
+        q = quat_wxyz_from_matrix(R @ np.diag([1.0, -1.0, -1.0]))   # box x = board x, box y = -board y, box z = up
         xml = f"""<mujoco model="calib_board">
   <asset>
     <texture name="board_tex" type="2d" file="board.png"/>
@@ -767,9 +822,12 @@ class MujocoRig:
         self.robot = SimRobot(realtime=False, verbose=False, extra_assets=[os.path.join(self.tmp, "calib_board.xml")])
         self.robot.connect()
         self._park_cup(mujoco)
+        m = self.robot.model
+        # offscreen framebuffer large enough for the shoulder camera's render size (must be set before any render)
+        m.vis.global_.offwidth = max(int(m.vis.global_.offwidth), self.SHOULDER_SIZE[0])
+        m.vis.global_.offheight = max(int(m.vis.global_.offheight), self.SHOULDER_SIZE[1])
         # the TRUE camera poses differ from the nominal ones by a fixed, known offset (the sim keeps reporting the
         # nominal pose, as a mis-calibrated real system would); the calibration must recover the true one
-        m = self.robot.model
         for name in ("wrist", "shoulder"):
             cid = m.camera(name).id
             m.cam_pos[cid] = m.cam_pos[cid] + np.asarray(offset_mm, dtype=float) / 1000.0
@@ -778,6 +836,18 @@ class MujocoRig:
             mujoco.mju_mulQuat(q, dq, m.cam_quat[cid])
             m.cam_quat[cid] = q
         mujoco.mj_forward(m, self.robot.data)
+
+    def close(self) -> None:
+        """Free the MuJoCo renderers while the EGL display is still alive (left to interpreter teardown they
+        report EGL errors from __del__), then stop the sim."""
+        for r in list(getattr(self.robot, "_renderers", {}).values()):
+            try:
+                r.close()
+            except Exception:  # noqa: BLE001
+                pass
+        if hasattr(self.robot, "_renderers"):
+            self.robot._renderers.clear()
+        self.robot.close()
 
     def _park_cup(self, mujoco) -> None:
         """Move the scene's free-floating cup off the board (its default spot is the middle of the board)."""
@@ -791,10 +861,29 @@ class MujocoRig:
         d.qvel[m.jnt_dofadr[j.id]:m.jnt_dofadr[j.id] + 6] = 0.0
         mujoco.mj_forward(m, d)
 
+    def render_size(self, name: str) -> Tuple[int, int]:
+        """Image size the rig renders the camera at (the scene's own size for the wrist, HD2K for the shoulder)."""
+        return tuple(self.SHOULDER_SIZE) if name == "shoulder" else tuple(self.robot.camera_resolution(name))
+
+    def intrinsics(self, name: str) -> np.ndarray:
+        """Pinhole K at the rig's render size (the scene's fovy K scaled from its native resolution), in OpenCV's
+        pixel convention. MuJoCo's principal point sits at the image centre measured from the pixel-grid edge
+        (w/2, h/2); OpenCV puts integer coordinates at pixel centres, so it is (w/2 - 0.5, h/2 - 0.5) there.
+        Verified: with this K the true board corners project onto the detected ones to 0.04 px; without the
+        half pixel there is a uniform 0.5 px offset that planar PnP turns into about 1 deg of tilt."""
+        K = np.array(self.robot.camera_intrinsics(name), dtype=float)
+        w0, h0 = self.robot.camera_resolution(name)
+        w, h = self.render_size(name)
+        K[0] *= w / w0
+        K[1] *= h / h0
+        K[0, 2] = w / 2.0 - 0.5
+        K[1, 2] = h / 2.0 - 0.5
+        return K
+
     def board_in_view(self, name: str, margin_px: float = 0.0) -> bool:
         """True if every board corner projects inside the named camera's image (no rendering needed)."""
-        K = self.robot.camera_intrinsics(name)
-        w, h = self.robot.camera_resolution(name)
+        K = self.intrinsics(name)
+        w, h = self.render_size(name)
         T_cam_base = inv_T(self.robot.camera_extrinsics(name, nominal=False))
         pts = self.board.corners_base(self.T_base_board)
         pc = (T_cam_base[:3, :3] @ pts.T).T + T_cam_base[:3, 3]
@@ -819,9 +908,9 @@ class MujocoRig:
 
         class Cam:
             serial = D405_SERIAL if name == "wrist" else ZED_SERIAL
-            K = rig.robot.camera_intrinsics(name)
+            K = rig.intrinsics(name)
             dist = None
-            size = rig.robot.camera_resolution(name)
+            size = rig.render_size(name)
 
             def grab(self):
                 import cv2
@@ -875,7 +964,13 @@ def visit_poses(robot, poses: Sequence[np.ndarray], camera, detect: Callable[[np
                 save_dir: Optional[str] = None, log: Callable[[str], None] = print) -> List[PoseSample]:
     samples = []
     for i, T in enumerate(poses):
-        robot.move_ee(T, blocking=True, dynamics=dyn)
+        try:
+            robot.move_ee(T, blocking=True, dynamics=dyn)
+        except Exception as exc:  # noqa: BLE001 - IK / reach / limit failure for this scripted pose: skip it, continue
+            log(f"[calib] pose {i + 1:2d}/{len(poses)} target={np.round(T[:3, 3], 3).tolist()} -> REJECT (unreachable: "
+                f"{str(exc).splitlines()[0][:90]})")
+            samples.append(PoseSample(i, np.asarray(T, dtype=float), Detection(False, None, 0, float("nan"), "unreachable")))
+            continue
         if pause_s > 0:
             time.sleep(pause_s)
         T_ee = reported_ee(np.asarray(robot.get_state()["ee_pose"], dtype=float))
@@ -1188,6 +1283,10 @@ def main(argv=None) -> int:
     ap.add_argument("--height-m", default="0.25,0.45", help="camera height range over the board")
     ap.add_argument("--tilt-deg", type=float, default=25.0)
     ap.add_argument("--ruler-mm", type=float, default=RULER_MM, help="measured length of the printed 100 mm ruler")
+    ap.add_argument("--squares", default=f"{BOARD_SQUARES[0]}x{BOARD_SQUARES[1]}",
+                    help="ChArUco squares along x and y (WxH); more squares = more corners = a better-conditioned pose")
+    ap.add_argument("--square-mm", type=float, default=SQUARE_MM, help="square side as designed (before the ruler correction)")
+    ap.add_argument("--marker-mm", type=float, default=MARKER_MM, help="marker side as designed")
     ap.add_argument("--min-corners", type=int, default=MIN_CORNERS)
     ap.add_argument("--method", choices=HANDEYE_METHODS, default="daniilidis", help="hand-eye solution written (all three reported)")
     ap.add_argument("--gripper-marker-id", type=int, default=7)
@@ -1207,7 +1306,11 @@ def main(argv=None) -> int:
     ap.add_argument("--note", default="")
     args = ap.parse_args(argv)
 
-    board = Board.scaled(args.ruler_mm)
+    try:
+        sq = tuple(int(v) for v in args.squares.lower().split("x"))
+        board = Board.make(sq, args.square_mm, args.marker_mm, args.ruler_mm)
+    except ValueError as exc:
+        ap.error(f"board: {exc}")
     if args.print_board:
         info = write_board_pdf(args.print_board, board)
         print(f"[calib] wrote {args.print_board}: page {info['page_w_mm']:.0f} x {info['page_h_mm']:.0f} mm, board "
@@ -1266,7 +1369,8 @@ def main(argv=None) -> int:
             T_base_board = load_board_pose(args.board_pose) if not (rig is not None and args.board_pose is None) else rig.T_base_board
             dets = []
             for i in range(args.frames):
-                d = detect_board(camera.grab(), board, K, dist, args.min_corners)
+                # a metre away the board is small and oblique: use the marker corners too (see detect_board)
+                d = detect_board(camera.grab(), board, K, dist, args.min_corners, use_markers=True)
                 print(f"[calib] frame {i + 1}/{args.frames}: " + (f"OK corners={d.n_corners} rms={d.rms_px:.2f} px" if d.ok else f"REJECT ({d.reason})"))
                 dets.append(d)
             result = calibrate_shoulder_from_board(dets, T_base_board)
@@ -1303,7 +1407,10 @@ def main(argv=None) -> int:
         camera.close()
     finally:
         try:
-            robot.close()
+            if isinstance(rig, MujocoRig):
+                rig.close()
+            else:
+                robot.close()
         except Exception:  # noqa: BLE001
             pass
 

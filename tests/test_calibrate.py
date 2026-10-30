@@ -115,7 +115,11 @@ def test_scripted_poses_cover_the_requested_envelope():
     heights = [T[2, 3] for T in poses]
     assert 0.2 < min(heights) and max(heights) <= 0.46
     tilts = [math.degrees(math.acos(min(1.0, -T[2, 2]))) for T in poses]          # approach axis vs straight down
-    assert max(tilts) > 15 and max(tilts) <= 25.5 and min(tilts) < 10
+    # tilts run from the floor (40 % of --tilt-deg: near fronto-parallel views have an ambiguous tilt) to the full value
+    assert max(tilts) > 20 and max(tilts) <= 25.5 and C.TILT_FLOOR * 25.0 - 0.5 <= min(tilts) < 15
+    # a zero floor still reaches (almost) straight down
+    flat = C.scripted_poses([0.45, 0.0, 0.0], 20, (0.25, 0.45), 25.0, tilt_floor=0.0)
+    assert min(math.degrees(math.acos(min(1.0, -T[2, 2]))) for T in flat) < 10
     for T in poses:
         assert np.isclose(np.linalg.det(T[:3, :3]), 1.0)
 

@@ -17,6 +17,12 @@ RENDERING_MODULES = {"test_sim_cameras.py", "test_implementor.py", "test_trace_j
                      "test_calibrate_mujoco.py"}
 _gl_state = {"ok": None, "error": ""}
 
+# Headless Linux (no X/Wayland display): MuJoCo's default GLFW backend cannot work, but EGL on the GPU can
+# (nt-box: NVIDIA EGL renders fine). Pick it before mujoco is imported anywhere unless the user chose a backend.
+if (sys.platform.startswith("linux") and "MUJOCO_GL" not in os.environ
+        and not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY")):
+    os.environ["MUJOCO_GL"] = "egl"
+
 
 def gl_available() -> bool:
     if _gl_state["ok"] is None:
@@ -29,7 +35,10 @@ def gl_available() -> bool:
             r = mujoco.Renderer(m, height=16, width=16)
             r.update_scene(mujoco.MjData(m))
             r.render()
-            r.close()
+            try:
+                r.close()
+            except Exception:  # noqa: BLE001 - context teardown errors (seen with NVIDIA EGL) do not mean "no GL"
+                pass
             _gl_state["ok"] = True
         except Exception as exc:  # noqa: BLE001 - any GL/GLFW/EGL failure means: no rendering here
             _gl_state["ok"], _gl_state["error"] = False, f"{type(exc).__name__}: {str(exc)[:160]}"

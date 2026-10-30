@@ -229,16 +229,36 @@ solved (same AX = XB, eye-to-hand form) or given with `--marker-offset`, then `T
 `--shoulder-from-board`: with the board's base-frame pose known (`--board-pose`, from `--touch`), `--frames 5`
 ZED frames give `T_base_cam` directly: the per-session quick recalibration.
 
-Poses with no board or fewer than `--min-corners 4` corners are rejected. Reported: reprojection RMS [px] per
-frame and the hand-eye consistency error (spread of the implied constant transform over poses, RMS/max in mm
-and deg). Nothing is written when the consistency RMS exceeds `--max-mm 5` / `--max-deg 1` (exit 4).
+Poses with no board or fewer than `--min-corners 4` corners are rejected, and so are unreachable scripted
+poses (IK failure: logged, skipped) and *ambiguous* views: a planar board seen nearly fronto-parallel has two
+tilts that project almost identically (IPPE returns both); a frame whose alternative fits within 3x the chosen
+pose's reprojection RMS is rejected as "ambiguous planar pose". The scripted poses therefore keep their tilt
+between 40 % and 100 % of `--tilt-deg`. Reported: reprojection RMS [px] per frame and the hand-eye consistency
+error (spread of the implied constant transform over poses, RMS/max in mm and deg). Nothing is written when the
+consistency RMS exceeds `--max-mm 5` / `--max-deg 1` (exit 4).
+
+Board size matters more than pose count. Only the *inner* chessboard corners are used for the wrist camera
+(the most precise features), and a 4x3 board has six of them spanning 100 x 50 mm, so each pose's tilt is
+known to about 0.5-1 deg even from a noise-free render; the hand-eye least squares averages this down. On the
+MuJoCo rig (640x480 wrist camera, poses 0.25-0.45 m over the board) the recovered camera is within about
+5 mm / 0.4 deg of the truth with the default board. `--squares WxH --square-mm --marker-mm` select another
+layout, printed on the same sheet: 5x4 at 40 mm squares / 30 mm markers (12 corners) lands at 3 mm / 0.65 deg
+and 6x5 at 33 / 25 (20 corners) at 4 mm / 0.2 deg on the same rig; markers under ~20 px in the image stop
+being detected, so keep marker size x focal length / distance above that. `--shoulder-from-board` adds the
+marker corners to the fit (`use_markers`), because from a metre away the board is small and oblique and
+usually shows only four inner corners.
 `real2sim/calibration.json`: DROID keys `38898172_left` / `412622272773_left` -> `{"pose": [x,y,z,rx,ry,rz],
 "timestamp"}` (R = Rz Ry Rx, scipy "xyz"; wrist = cam -> gripper, shoulder = cam -> base), plus `matrices`
 (4x4, residuals, intrinsics, solver table), an append-only `history`, `board`, and `sim`. `--apply-to-sim`
 rewrites the `shoulder` camera of `sim/scenes/table_cup.xml` (pos / xyaxes from `T_base_cam`) and stores the
 wrist camera's pose in the hand frame under `sim`, which `sim/sim_robot.py:build_model()` uses when present.
 Nothing connects to 172.16.0.2 without `--robot-run`; `--fake` renders the board and marker by projective
-warping (GL-free) or, with `--fake-renderer mujoco`, as a textured box in the MuJoCo scene.
+warping (GL-free) or, with `--fake-renderer mujoco`, as a textured box in the MuJoCo scene (2 mm above the
+table top so it does not z-fight the table texture, the scene's cup parked off it, the shoulder camera rendered
+at the ZED's HD2K size, and the pinhole principal point at `(w/2 - 0.5, h/2 - 0.5)`: MuJoCo measures it from
+the pixel-grid edge, OpenCV from pixel centres, and the half-pixel offset alone costs about a degree of tilt
+on a small planar target). The MuJoCo rig's camera poses are offset from the scene's nominal ones by a fixed
+14 mm / 3 deg that the calibration has to recover; `tests/test_calibrate_mujoco.py` checks it does.
 
 Quest setup (your step, not automated here): developer mode on the headset, USB debugging
 accepted, `adb devices` shows it. Then `scripts/quest_awake.sh` keeps the headset awake for a session:
@@ -279,9 +299,14 @@ git submodule update --init --depth 1 third_party/mujoco_menagerie
 must own the main thread and `sim_demo.py` prints an error if started with plain `python`.
 
 Headless Linux (NUC, nt-box without a display): offscreen rendering (`get_rgbd`, `--headless` PNGs,
-the scan validator) needs a GL context; run with `MUJOCO_GL=egl` (NVIDIA) or `MUJOCO_GL=osmesa`. The
-test suite probes for a context once and skips the rendering test modules (`test_sim_cameras`,
-`test_implementor`, `test_trace_jitter`, `test_scan_pipeline`) with a clear reason when none is available.
+the scan validator) needs a GL context; run with `MUJOCO_GL=egl` (NVIDIA) or `MUJOCO_GL=osmesa`.
+`tests/conftest.py` and `real2sim/calibrate.py` set `MUJOCO_GL=egl` themselves on Linux when no `DISPLAY`
+is set and the variable is unset (on nt-box the NVIDIA EGL device renders fine; MuJoCo's default GLFW
+backend cannot without a display). The test suite probes for a context once and skips the rendering test
+modules (`test_sim_cameras`, `test_implementor`, `test_trace_jitter`, `test_scan_pipeline`,
+`test_calibrate_mujoco`) with a clear reason when none is available. EGL context teardown on the NVIDIA
+driver reports an EGL error from the renderer's `__del__` at interpreter exit; it is harmless, and the
+probe ignores it.
 
 What is and is not modelled:
 
