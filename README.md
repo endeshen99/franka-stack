@@ -105,6 +105,22 @@ measured EE pose are latched as a pair; the target is the latched EE pose plus t
   input ticks when the input thread was late, so a stalled loop does not look like a glitch. Jumps while
   unclutched are only counted. `ctrl_jump_count` is logged; the tracking report lists every jump. Seen
   2026-10-29 16:40: a 135 mm step between two input ticks mid-clutch (`logs/teleop_dof6_s05_1640.csv`).
+* Workspace floor (`--z-min 0.01`, `--no-z-min` disables): the commanded target's z, i.e. the O_T_EE origin
+  in the base frame (the fingertip centre with the Hand's default EE frame; the table top is z = 0), is
+  clamped to z_min. Like the leash, the raw hand target keeps its value, so lifting the hand works at once.
+  A rate-limited one-liner prints while the clamp is active and `zmin_clamp_count` counts clamped ticks.
+  **Picking from the table means descending to the floor and closing the gripper, not pressing through it**;
+  the 20 N collision reflex stays the backstop if something is in the way (2026-10-29 16:49: the target
+  was driven to z = 0.004 with the fingertips on the table, `cartesian_reflex`).
+* Reflex auto-recovery (`--auto-recover`, default on): when the robot is in an error state at a grip press
+  and the current errors are only soft reflexes (`cartesian_reflex`, `joint_reflex`; rule: any `*_reflex`,
+  `robot.SOFT_REFLEXES`), `robot.recover()` is called once, the impedance tracking motion restarts on the
+  next command (latched at the current pose) and the cleared errors are printed. Hard faults
+  (`robot.HARD_FAULTS`: joint/Cartesian position or velocity limits, `tau_J_range_violation`,
+  `communication_constraints_violation`, power limit, motion-generator discontinuities, instability, and
+  any name not recognised) are never auto-recovered: the grip is refused with a pointer to Desk. Before
+  this, a reflex left the arm in Reflex mode and every re-grip failed with "command not possible in mode
+  Reflex". `recover_count` is logged and reported.
 * Tracking guard: every tick, if the measured EE is more than `--track-max-m 0.10` / `--track-max-deg 45`
   from the last commanded target, `robot.stop()` is called, the clutch dropped and the grip blocked.
   This is the net against a controller that runs away on its own.
@@ -140,12 +156,12 @@ follows the capped target through the impedance spring, so its speed is at most 
 `--max-step-m` / `--max-step-deg` set the per-tick step directly (same cap, not together with the speed
 flags); the start-up line `[teleop] speed caps: ...` prints both forms.
 
-Options: `--pos-scale 0.5 --rot-scale 1.0 --alpha 0.3 --max-speed-mps 0.6 --max-rot-speed-dps 150
+Options: `--pos-scale 0.75 --rot-scale 1.0 --alpha 0.3 --max-speed-mps 0.6 --max-rot-speed-dps 150
 --axis-map "x:-z,y:-x,z:y" --servo-hz 30 --input-hz 60 --collision-nm 20 --collision-n 20
 --servo-mode impedance|pose --k-trans 600 --k-rot 30 --tau-frac 1.5 --error-clip-m 0.03 --error-clip-deg 10
 --posture-stiffness 2 --trigger-on 0.3 --trigger-off 0.2 --engage-max-m 0.05 --engage-max-deg 30
---track-max-m 0.10 --track-max-deg 45 --leash-m 0.03 --ctrl-jump-m 0.05 --ctrl-jump-deg 20 --home-tol-deg 5
---home-dyn 0.5`
+--track-max-m 0.10 --track-max-deg 45 --leash-m 0.03 --ctrl-jump-m 0.05 --ctrl-jump-deg 20 --z-min 0.01
+--auto-recover --home-tol-deg 5 --home-dyn 0.5`
 (600/30 and posture 2 are the 4-DOF settings proven on the arm 2026-10-29, `logs/teleop_dof4_tau10_k600_1554.csv`,
 at tau_frac 1.0; the default was raised to 1.5 the same evening, see "Commanded-torque budget")
 (collision thresholds also on `wrist_wiggle.py`; Franka factory 20/20, franky's own default 20/30).
@@ -162,11 +178,13 @@ start; > 60 ms is a stall), `tick_ms` (work before the CSV write), `ctrl_read_ms
 read in the input thread since the previous row), `state_read_ms` (`get_state` calls in the tick),
 `servo_ms` (`servo()` = `set_reference`), `log_ms` (the previous row's CSV write), `grip_read_ms` (a Franka
 Hand width read that completed during this tick on `FrankaArm`'s gripper thread), `leash_held_mm`,
-`ctrl_jump_count` (cumulative controller-jump guard trips). `--tracking-report` re-reads this log at exit and prints the mean /
+`ctrl_jump_count` (cumulative controller-jump guard trips), `recover_count` (cumulative `robot.recover()`
+calls after a soft reflex), `zmin_clamp_count` (cumulative servo ticks whose commanded z was lifted to z_min). `--tracking-report` re-reads this log at exit and prints the mean /
 95th-percentile / max target-vs-actual distance while clutched, the lag after the target stops (time until
 the EE is within 5 mm, averaged over all stop events, a release while moving included) and the settled
 error 2 s after each release, and every controller-jump guard trip with its time and whether it dropped the
-clutch; `teleop.TrackingReport.from_csv(path).format()` gives the same report for
+clutch, the reflex recoveries with their times, and the number of z-min clamped ticks;
+`teleop.TrackingReport.from_csv(path).format()` gives the same report for
 any older log, plus tick-spacing statistics and each stall attributed to the call that took the time
 (gripper read / state read / set_reference / log write / controller read / unattributed); a stall attributed
 to the gripper read is printed as a REGRESSION, because that read no longer runs on the servo path. A franky
@@ -374,7 +392,9 @@ Notes:
   finger speed (0.1 m/s is the libfranka example value; the Hand clamps to its maximum), so a full
   80 mm stroke takes on the order of 1 s. Reduce `gripper_open_width` to shorten the stroke.
 * Exceptions from asynchronous motions surface on the next `move()`/`wait()`.
-  After a reflex, call `recover()`.
+  After a reflex, call `recover()` (it also forgets the impedance tracking motion, so the next `servo()` starts a
+  fresh one); teleop does this automatically on the next grip press for soft reflexes only, see
+  `robot.SOFT_REFLEXES` / `robot.HARD_FAULTS` and `classify_robot_errors()`.
 * Commanded-torque budget (`--tau-frac`, default 1.5; `--k-trans`/`--k-rot` default 600 N/m / 30 Nm/rad):
   franky's Cartesian impedance controller computes the joint torques inside its C++ control loop and
   exposes no per-joint clamp on the task torque; `register_callback` only hands Python a read-only copy

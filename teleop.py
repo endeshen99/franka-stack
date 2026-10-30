@@ -53,6 +53,19 @@ Guards
   thresholds scale with the elapsed ticks when the input thread itself was late (a stalled loop must not
   look like a glitch). Jumps are counted in the log (``ctrl_jump_count``) and the tracking report. Seen on
   2026-10-29 16:40: a 135 mm step between two input ticks mid-clutch (``logs/teleop_dof6_s05_1640.csv``).
+* Workspace floor (``--z-min``, 0.01 m): the commanded target's z (O_T_EE origin, base frame; with the Hand's
+  default EE frame that is the fingertip centre) is clamped to z_min. Like the leash, the raw hand target keeps
+  its value, so lifting the hand works immediately. A rate-limited one-liner prints while the clamp is active
+  and ``zmin_clamp_count`` counts clamped ticks. Picking from the table means descending to the floor and
+  closing the gripper, not pressing through it; the 20 N collision reflex stays the backstop.
+* Reflex auto-recovery: after a servo error, if the robot's current errors are only soft reflexes
+  (``cartesian_reflex`` / ``joint_reflex``, rule: any ``*_reflex``; ``robot.SOFT_REFLEXES``) the next grip press
+  calls ``robot.recover()`` once, which also restarts the impedance tracking motion on the next command, and
+  prints what was cleared. Hard faults (``robot.HARD_FAULTS``: joint/Cartesian limits, tau_J range,
+  communication, power, motion-generator errors, anything unknown) are never auto-recovered: the grip is
+  refused with a pointer to Desk. ``recover_count`` is logged and reported. (2026-10-29 16:49: fingertips
+  driven to z=0.02 at the table -> cartesian_reflex -> three re-grips each failed with "command not possible
+  in mode Reflex".)
 * Tracking guard: on every servo tick, if the measured EE pose deviates from the last commanded target
   by more than ``--track-max-m`` (0.10) / ``--track-max-deg`` (45), the controller is stopped
   (``robot.stop()``), the clutch dropped and the grip blocked until released. This catches a controller
@@ -107,7 +120,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 import numpy as np
 
 from robot import (DEFAULT_COLLISION_FORCE_N, DEFAULT_COLLISION_TORQUE_NM, DEFAULT_K_ROT, DEFAULT_K_TRANS,
-                   DEFAULT_POSTURE_STIFFNESS, DEFAULT_TAU_FRAC, HOME_Q, POSE_SERVO_MAX_EFFECTIVE_DYN, ROBOT_IP,
+                   DEFAULT_POSTURE_STIFFNESS, DEFAULT_TAU_FRAC, HOME_Q, SOFT_REFLEXES, classify_robot_errors, POSE_SERVO_MAX_EFFECTIVE_DYN, ROBOT_IP,
                    SERVO_MODES, FakeRobot, FrankaArm, ee_delta_to_pose, matrix_to_quat, rotvec_to_matrix)
 
 RIGHT = "r"
@@ -125,6 +138,8 @@ TRACK_MAX_DEG = 45.0         # tracking guard [deg]
 HOME_TOL_DEG = 5.0           # --require-home: per-joint tolerance around HOME_Q
 LEASH_M = 0.03               # --leash-m: the commanded target may lead the measured EE by at most this [m]
 MAX_SPEED_MPS = 0.6          # --max-speed-mps: commanded target speed cap, applied per servo tick (20 mm at 30 Hz)
+POS_SCALE = 0.75             # --pos-scale: hand displacement -> EE displacement (0.5 until 2026-10-29)
+Z_MIN = 0.01                 # --z-min: workspace floor for the commanded EE z [m, base frame = table top at 0]
 MAX_ROT_SPEED_DPS = 150.0    # --max-rot-speed-dps: same for orientation (5 deg per tick at 30 Hz)
 CTRL_JUMP_M = 0.05           # --ctrl-jump-m: raw controller displacement between input ticks that means lost tracking
 CTRL_JUMP_DEG = 20.0         # --ctrl-jump-deg: same for the controller rotation
@@ -398,8 +413,9 @@ class TeleopLogger:
         "gripper_width", "rezero_count", "latch_count", "has_errors", "errors",
         # per-tick timing (see the module docstring); log_ms is the previous row's write
         "dt_ms", "tick_ms", "ctrl_read_ms", "state_read_ms", "servo_ms", "log_ms", "grip_read_ms", "leash_held_mm",
-        "ctrl_jump_count",
+        "ctrl_jump_count", "recover_count", "zmin_clamp_count",
     ]
+    COUNTER_COLUMNS = ("ctrl_jump_count", "recover_count", "zmin_clamp_count")
     TIMING_COLUMNS = ("dt_ms", "tick_ms", "ctrl_read_ms", "state_read_ms", "servo_ms", "log_ms", "grip_read_ms")
 
     def __init__(self, path: str) -> None:
@@ -445,7 +461,7 @@ def default_log_path() -> str:
 # --------------------------------------------------------------------------------------
 @dataclass
 class TeleopConfig:
-    pos_scale: float = 0.5
+    pos_scale: float = POS_SCALE
     rot_scale: float = 1.0
     alpha: float = 0.3                 # smoothing weight on the newest raw target (1 = none)
     max_step_m: float = 0.02           # per servo tick
@@ -459,6 +475,8 @@ class TeleopConfig:
     leash_m: float = LEASH_M           # commanded target may lead the measured EE by at most this (0 = off)
     ctrl_jump_m: float = CTRL_JUMP_M   # controller-jump guard thresholds between consecutive input ticks (0 = off)
     ctrl_jump_deg: float = CTRL_JUMP_DEG
+    z_min: Optional[float] = Z_MIN     # workspace floor for the commanded EE z [m]; None disables
+    auto_recover: bool = True          # recover() once on grip after a soft reflex
     input_hz: float = 60.0
     servo_hz: float = 30.0
     gripper_force: float = 20.0
@@ -497,6 +515,11 @@ class TeleopState:
     last_latch_jump_m: float = 0.0                # |target before latch - actual EE| at last latch
     ctrl_read_ms_max: float = 0.0                 # slowest controller read since the last log row
     ctrl_jump_count: int = 0                      # controller-jump guard: raw pose jumps seen (clutched or not)
+    recover_count: int = 0                        # robot.recover() calls made on grip after a soft reflex
+    last_recovered: str = ""                      # errors cleared by the last recovery
+    hard_fault_refusals: int = 0                  # grips refused because of a hard fault
+    zmin_clamp_count: int = 0                     # servo ticks whose commanded z was lifted to z_min
+    zmin_active: bool = False                     # the last commanded tick was clamped
     last_ctrl_jump: Tuple[float, float] = (0.0, 0.0)   # (m, deg) of the last one
     ctrl_read_ms_last: float = 0.0
     leash_held_m: float = 0.0                     # how much of the target the leash held back on the last tick
@@ -528,6 +551,7 @@ class Teleop:
         self._log_ms_prev: Optional[float] = None  # duration of the previous CSV write
         self._grip_reads_seen = 0
         self._ctrl_jump_last_print_t = 0.0
+        self._zmin_last_print_t = 0.0
 
     # ---- frame handling -----------------------------------------------------------------
     @property
@@ -607,6 +631,8 @@ class Teleop:
             rg = False                          # a held grip after a servo error never re-latches
         grip = rg and not stale
         if grip and not s.clutch:
+            if not self._clear_robot_errors_for_grip(now):
+                return                          # refused: grip_blocked is set, release and re-press after Desk
             self._latch(ctrl_pos, ctrl_rot)
             s.clutch = True
         elif not grip and s.clutch:
@@ -636,6 +662,49 @@ class Teleop:
                     self.robot.gripper_move(self.cfg.gripper_open_width)
             except Exception as exc:  # gripper errors must not kill teleop
                 print(f"[teleop] gripper command failed: {exc}")
+
+    def _clear_robot_errors_for_grip(self, now: float) -> bool:
+        """Called on a grip press before the latch. True = go ahead. If the robot is in an error state:
+        soft reflexes only -> ``robot.recover()`` once (the tracking motion restarts on the next command),
+        print what was cleared, go ahead; any hard fault (or recover failing) -> block this grip, print the
+        fault and point to Desk."""
+        s = self.s
+        try:
+            st = self.robot.get_state()
+        except Exception as exc:  # noqa: BLE001
+            print(f"[teleop] get_state before latch failed: {exc}")
+            return True                              # let the servo path report whatever is wrong
+        if not st.get("has_errors", False):
+            return True
+        soft, hard = classify_robot_errors(str(st.get("errors", "")))
+        if hard or not soft or not self.cfg.auto_recover:
+            s.grip_blocked = True
+            s.hard_fault_refusals += 1
+            why = ("auto-recovery disabled" if not self.cfg.auto_recover else
+                   f"hard fault {hard}" if hard else "error state without a recognised reflex")
+            print(f"[teleop] GRIP REFUSED: {why} (robot errors: {st.get('errors')}). Not auto-recovered: clear it in "
+                  "Desk (or call robot.recover() deliberately), then release and re-press the grip.")
+            return False
+        try:
+            ok = bool(self.robot.recover())
+        except Exception as exc:  # noqa: BLE001
+            ok = False
+            print(f"[teleop] robot.recover() raised: {exc}")
+        s.recover_count += 1
+        try:
+            still = bool(self.robot.get_state().get("has_errors", False))
+        except Exception:  # noqa: BLE001
+            still = True
+        if not ok or still:
+            s.grip_blocked = True
+            print(f"[teleop] RECOVERY FAILED after {soft}: errors still present -> clear it in Desk, then release and "
+                  "re-press the grip")
+            return False
+        s.last_recovered = ",".join(soft)
+        self._had_errors = False                    # the ROBOT ERROR banner may fire again on the next fault
+        print(f"[teleop] RECOVERED: robot.recover() cleared {soft} (soft reflex, recovery #{s.recover_count}); the "
+              "impedance tracking motion restarts on the next command, latching at the current pose")
+        return True
 
     def _controller_jumped(self, pose: np.ndarray, now: float) -> bool:
         """Controller-jump guard. Compares the raw pose with the previous input tick's; a step beyond
@@ -771,10 +840,24 @@ class Teleop:
             if dist > cfg.leash_m:
                 held = dist - cfg.leash_m
                 new[:3, 3] = actual[:3, 3] + ahead * (cfg.leash_m / dist)
+        # workspace floor: never command the EE below z_min; the raw hand target keeps its value (like the leash)
+        zclamp = cfg.z_min is not None and new[2, 3] < cfg.z_min
+        if zclamp:
+            hand_z = new[2, 3]
+            new[2, 3] = cfg.z_min
+            now = time.time()
+            if now - self._zmin_last_print_t >= 1.0:
+                self._zmin_last_print_t = now
+                print(f"[teleop] Z-MIN: commanded z clamped to {cfg.z_min:.3f} m (hand asks {hand_z:.3f} m, raw target "
+                      f"{raw[2, 3]:.3f} m). Lowering further does nothing; pick by closing the gripper. "
+                      f"(clamped ticks so far: {s.zmin_clamp_count + 1})")
         with self._lock:
             s.target = new
             s.servo_count += 1
             s.leash_held_m = held
+            s.zmin_active = zclamp
+            if zclamp:
+                s.zmin_clamp_count += 1
         t0 = time.perf_counter()
         self.robot.servo(new)
         self._tm["servo_ms"] = (time.perf_counter() - t0) * 1000.0
@@ -821,8 +904,11 @@ class Teleop:
     def _check_robot_errors(self, st: Dict) -> None:
         has = bool(st.get("has_errors", False))
         if has and not self._had_errors:
-            print(f"[teleop] ROBOT ERROR: {st.get('errors') or '(no detail)'}  -- release the grip; "
-                  f"recover in Desk or call robot.recover()")
+            soft, hard = classify_robot_errors(str(st.get("errors", "")))
+            hint = ("soft reflex: release the grip, then re-press it -> robot.recover() runs once and tracking restarts"
+                    if soft and not hard and self.cfg.auto_recover else
+                    "hard fault: NOT auto-recovered; clear it in Desk (or robot.recover() deliberately), then release and re-grip")
+            print(f"[teleop] ROBOT ERROR: {st.get('errors') or '(no detail)'}  -- {hint}")
         elif self._had_errors and not has:
             print("[teleop] robot errors cleared")
         self._had_errors = has
@@ -845,7 +931,7 @@ class Teleop:
             ctrl_ms = s.ctrl_read_ms_max if s.input_count else None
             s.ctrl_read_ms_max = 0.0
             leash_mm = s.leash_held_m * 1000.0 if clutch else None
-            jumps = s.ctrl_jump_count
+            jumps, recovers, zclamps = s.ctrl_jump_count, s.recover_count, s.zmin_clamp_count
         tnow = time.perf_counter()
         dt_ms = None if self._tick_t0 is None or self._prev_tick_t0 is None else (self._tick_t0 - self._prev_tick_t0) * 1000.0
         tick_ms = None if self._tick_t0 is None else (tnow - self._tick_t0) * 1000.0
@@ -880,7 +966,7 @@ class Teleop:
                st.get("gripper_width"), counts[2], counts[3],
                bool(st.get("has_errors", False)), st.get("errors", ""),
                dt_ms, tick_ms, ctrl_ms, self._tm.get("state_ms"), self._tm.get("servo_ms"), self._log_ms_prev,
-               grip_ms, leash_mm, jumps]
+               grip_ms, leash_mm, jumps, recovers, zclamps]
         t0 = time.perf_counter()
         self.logger.write(row)
         self._log_ms_prev = (time.perf_counter() - t0) * 1000.0
@@ -899,7 +985,8 @@ class Teleop:
                 f"target={tgt} actual={act} "
                 f"rot_err_deg={trv} gripper={'CLOSE' if s.gripper_closed else 'open '} w={gw:.3f} "
                 f"in={hz_in:.0f}Hz servo={hz_servo:.0f}Hz dof={self.cfg.dof} guard_trips={s.guard_trips} "
-                f"leash_held={s.leash_held_m * 1000:.0f}mm ctrl_jumps={s.ctrl_jump_count}")
+                f"leash_held={s.leash_held_m * 1000:.0f}mm ctrl_jumps={s.ctrl_jump_count} recoveries={s.recover_count} "
+                f"zmin={'CLAMP' if s.zmin_active else 'ok'}")
 
     # ---- lifecycle ------------------------------------------------------------------------
     def start(self) -> None:
@@ -1430,7 +1517,7 @@ def load_servo_log(path: str, with_timing: bool = False):
     """
     t, clutch, tgt, ee = [], [], [], []
     timing: Dict[str, list] = {}
-    jumps: list = []
+    counters: Dict[str, list] = {}
 
     def f(v):
         return float(v) if v not in ("", None) else float("nan")
@@ -1445,17 +1532,33 @@ def load_servo_log(path: str, with_timing: bool = False):
             ee.append([f(row["ee_x"]), f(row["ee_y"]), f(row["ee_z"])])
             for c in tcols:
                 timing.setdefault(c, []).append(f(row[c]))
-            if "ctrl_jump_count" in row:
-                jumps.append(f(row["ctrl_jump_count"]))
+            for c in TeleopLogger.COUNTER_COLUMNS:
+                if c in row:
+                    counters.setdefault(c, []).append(f(row[c]))
     out = (np.asarray(t, dtype=float), np.asarray(clutch, dtype=bool),
            np.asarray(tgt, dtype=float).reshape(-1, 3), np.asarray(ee, dtype=float).reshape(-1, 3))
     if not with_timing:
         return out
     tm = {c: np.asarray(v, dtype=float) for c, v in timing.items()} if timing else None
-    if jumps:
+    if counters:
         tm = dict(tm or {})
-        tm["ctrl_jump_count"] = np.asarray(jumps, dtype=float)
+        tm.update({c: np.asarray(v, dtype=float) for c, v in counters.items()})
     return out + (tm,)
+
+
+def counter_events(t: np.ndarray, timing: Optional[Dict[str, np.ndarray]], column: str) -> Optional[List[float]]:
+    """t_rel of every increment of a cumulative counter column (None if the log lacks the column)."""
+    if not timing or column not in timing:
+        return None
+    c = timing[column]
+    out: List[float] = []
+    prev = 0.0
+    for i in range(len(c)):
+        if np.isfinite(c[i]):
+            if c[i] > prev:
+                out.extend([float(t[i])] * int(round(c[i] - prev)))
+            prev = c[i]
+    return out
 
 
 def controller_jumps(t: np.ndarray, clutch: np.ndarray, timing: Optional[Dict[str, np.ndarray]]) -> Optional[List[Tuple[float, bool]]]:
@@ -1560,6 +1663,9 @@ class TrackingReport:
     move_mps: float = REPORT_MOVE_MPS
     timing: Optional[Dict] = None     # summarize_timing() output, when the log has timing columns
     ctrl_jumps: Optional[List[Tuple[float, bool]]] = None   # controller-jump guard trips (t_rel, was clutched)
+    recoveries: Optional[List[float]] = None      # t_rel of each robot.recover() after a soft reflex
+    zmin_clamp_ticks: Optional[int] = None        # servo ticks whose commanded z was lifted to z_min
+    zmin_clamp_s: float = 0.0                     # the same in seconds (ticks x median tick spacing)
 
     @property
     def lag_mean_s(self) -> float:
@@ -1655,7 +1761,12 @@ class TrackingReport:
                    segments=len(starts), n_err=n_err, err_mean_m=err_mean, err_p95_m=err_p95, err_max_m=err_max,
                    lags_s=lags, lag_interrupted=interrupted, lag_unsettled=unsettled, releases=releases,
                    settle_m=settle_m, settle_after_s=settle_after_s, move_mps=move_mps,
-                   timing=summarize_timing(timing), ctrl_jumps=controller_jumps(t, clutch, timing))
+                   timing=summarize_timing(timing), ctrl_jumps=controller_jumps(t, clutch, timing),
+                   recoveries=counter_events(t, timing, "recover_count"),
+                   zmin_clamp_ticks=(len(counter_events(t, timing, "zmin_clamp_count") or [])
+                                     if timing and "zmin_clamp_count" in timing else None),
+                   zmin_clamp_s=(len(counter_events(t, timing, "zmin_clamp_count") or []) * float(np.median(np.diff(t)))
+                                 if timing and "zmin_clamp_count" in timing and n > 1 else 0.0))
 
     def format(self) -> str:
         mm = 1000.0
@@ -1692,6 +1803,15 @@ class TrackingReport:
             n_cl = sum(1 for _, c in self.ctrl_jumps if c)
             out.append(f"  controller jumps (lost tracking): {len(self.ctrl_jumps)} ({n_cl} while clutched -> clutch dropped, "
                        f"target frozen) at t=" + ", ".join(f"{tj:.1f}{'*' if c else ''}" for tj, c in self.ctrl_jumps) + " s")
+        if self.recoveries is None:
+            out.append("  reflex recoveries: no recover_count column in this log")
+        else:
+            out.append(f"  reflex recoveries (robot.recover() on grip after a soft reflex): {len(self.recoveries)}"
+                       + (" at t=" + ", ".join(f"{x:.1f}" for x in self.recoveries) + " s" if self.recoveries else ""))
+        if self.zmin_clamp_ticks is None:
+            out.append("  z-min floor: no zmin_clamp_count column in this log")
+        else:
+            out.append(f"  z-min floor: {self.zmin_clamp_ticks} clamped servo ticks ({self.zmin_clamp_s:.1f} s)")
         tm = self.timing
         if tm is None:
             out.append("  loop timing: no timing columns in this log")
@@ -1752,7 +1872,7 @@ def main(argv=None) -> int:
                     help="joint collision torque threshold [Nm] (Franka factory 20, franky default 20)")
     ap.add_argument("--collision-n", type=float, default=DEFAULT_COLLISION_FORCE_N,
                     help="Cartesian collision force threshold [N] (Franka factory 20, franky default 30)")
-    ap.add_argument("--pos-scale", type=float, default=0.5)
+    ap.add_argument("--pos-scale", type=float, default=POS_SCALE, help=f"hand -> EE displacement scale (default {POS_SCALE:g})")
     ap.add_argument("--rot-scale", type=float, default=1.0)
     ap.add_argument("--alpha", type=float, default=0.3, help="smoothing weight on new target (1 = none)")
     ap.add_argument("--max-speed-mps", type=float, default=None,
@@ -1775,6 +1895,13 @@ def main(argv=None) -> int:
                     help="controller-jump guard: a raw controller displacement above this between consecutive input "
                          "ticks is lost tracking -> target frozen, clutch dropped, release + re-grip required (0 disables)")
     ap.add_argument("--ctrl-jump-deg", type=float, default=CTRL_JUMP_DEG, help="controller-jump guard, rotation [deg]")
+    ap.add_argument("--z-min", type=float, default=Z_MIN,
+                    help=f"workspace floor: the commanded EE z (O_T_EE origin, base frame) is clamped to this [m] "
+                         f"(default {Z_MIN:g}); the raw hand target keeps its value. --no-z-min disables")
+    ap.add_argument("--no-z-min", action="store_true", help="disable the workspace floor")
+    ap.add_argument("--auto-recover", action=argparse.BooleanOptionalAction, default=True,
+                    help=f"after a soft reflex ({', '.join(SOFT_REFLEXES)}) the next grip press calls robot.recover() "
+                         "once and restarts tracking; hard faults are never auto-recovered (default on)")
     ap.add_argument("--leash-m", type=float, default=LEASH_M,
                     help="the commanded target may never be more than this far ahead of the measured EE [m]; the "
                          "excess is held back (not dropped) and released as the arm catches up (0 disables)")
@@ -1891,6 +2018,7 @@ def main(argv=None) -> int:
                        engage_max_m=args.engage_max_m, engage_max_deg=args.engage_max_deg,
                        track_max_m=args.track_max_m, track_max_deg=args.track_max_deg, leash_m=args.leash_m,
                        ctrl_jump_m=args.ctrl_jump_m, ctrl_jump_deg=args.ctrl_jump_deg,
+                       z_min=None if args.no_z_min else args.z_min, auto_recover=args.auto_recover,
                        input_hz=args.input_hz, servo_hz=args.servo_hz,
                        trigger_on=args.trigger_on, trigger_off=args.trigger_off)
     print(f"[teleop] dof={args.dof} ({'translation + gripper; orientation LOCKED to the latched EE orientation' if args.dof == 4 else 'orientation relative to the controller orientation at the latch'})")
@@ -1899,7 +2027,10 @@ def main(argv=None) -> int:
           f"{caps['step_deg']:.2f} deg per servo tick at {args.servo_hz:g} Hz (applied in the servo loop; smoothing alpha {args.alpha:g})")
     print(f"[teleop] guards: engage {args.engage_max_m * 1000:.0f} mm / {args.engage_max_deg:.0f} deg, "
           f"tracking {args.track_max_m * 1000:.0f} mm / {args.track_max_deg:.0f} deg; leash {args.leash_m * 1000:.0f} mm; "
-          f"controller jump {args.ctrl_jump_m * 1000:.0f} mm / {args.ctrl_jump_deg:.0f} deg per input tick")
+          f"controller jump {args.ctrl_jump_m * 1000:.0f} mm / {args.ctrl_jump_deg:.0f} deg per input tick; "
+          f"z-min {'off' if args.no_z_min else f'{args.z_min:.3f} m'}; "
+          f"soft-reflex auto-recover {'on' if args.auto_recover else 'off'}")
+    print(f"[teleop] pos_scale={args.pos_scale:g} rot_scale={args.rot_scale:g}")
     logger = TeleopLogger(args.log or default_log_path())
     print(f"[teleop] logging servo ticks -> {logger.path}")
 

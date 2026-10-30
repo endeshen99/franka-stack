@@ -66,6 +66,56 @@ GRIPPER_POLL_S = 0.5                 # period of FrankaArm's gripper thread: wid
 TAU_FRAC_MAX = 2.0                   # tau_frac > 1 lets the worst-case lever-arm bound exceed the rated joint limit
 GRIPPER_SPEED = 0.1                  # m/s, libfranka example value; the Hand clamps to its own maximum
 
+# libfranka error classes for teleop's auto-recovery (robot.py keeps the list; teleop.py applies the policy).
+# SOFT: the arm stopped itself because a contact/collision threshold tripped (franka::Errors *_reflex); the cause
+# is the operator's command, recover_from_errors() clears it and the tracking motion can simply restart.
+SOFT_REFLEXES = ("cartesian_reflex", "joint_reflex")
+SOFT_REFLEX_SUFFIX = "_reflex"       # rule: any current error whose name ends in _reflex is soft
+# HARD: everything else is a limit, a fault or a bug (joint/Cartesian position limits, velocity limits, torque
+# range, communication, power, motion-generator discontinuities, instability, ...). Not auto-recovered: look at
+# Desk and at the log first. The explicit list is for documentation / tests; the rule is "not *_reflex".
+HARD_FAULTS = (
+    "joint_position_limits_violation", "cartesian_position_limits_violation", "self_collision_avoidance_violation",
+    "joint_velocity_violation", "cartesian_velocity_violation", "force_control_safety_violation",
+    "tau_j_range_violation", "tau_J_range_violation", "communication_constraints_violation", "power_limit_violation",
+    "instability_detected", "controller_torque_discontinuity", "start_elbow_sign_inconsistent",
+    "joint_p2p_insufficient_torque_for_planning", "joint_move_in_wrong_direction",
+    "max_goal_pose_deviation_violation", "max_path_pose_deviation_violation", "cartesian_velocity_profile_safety_violation",
+    "joint_position_motion_generator_start_pose_invalid", "joint_motion_generator_position_limits_violation",
+    "joint_motion_generator_velocity_limits_violation", "joint_motion_generator_velocity_discontinuity",
+    "joint_motion_generator_acceleration_discontinuity", "cartesian_position_motion_generator_start_pose_invalid",
+    "cartesian_motion_generator_elbow_limit_violation", "cartesian_motion_generator_velocity_limits_violation",
+    "cartesian_motion_generator_velocity_discontinuity", "cartesian_motion_generator_acceleration_discontinuity",
+    "cartesian_motion_generator_elbow_sign_inconsistent", "cartesian_motion_generator_start_elbow_invalid",
+    "cartesian_motion_generator_joint_position_limits_violation", "cartesian_motion_generator_joint_velocity_limits_violation",
+    "cartesian_motion_generator_joint_velocity_discontinuity", "cartesian_motion_generator_joint_acceleration_discontinuity",
+    "cartesian_position_motion_generator_invalid_frame", "force_controller_desired_force_tolerance_violation",
+    "cartesian_spline_motion_generator_violation", "joint_via_motion_generator_planning_joint_limit_violation",
+    "base_acceleration_initialization_timeout", "base_acceleration_invalid_reading",
+)
+_ERROR_STRING_NOISE = {"current", "last_motion", "has_errors", "true", "false", "no", "detail", "unreadable", "fake"}
+
+
+def classify_robot_errors(errors: str) -> Tuple[List[str], List[str]]:
+    """Split a state ``errors`` string into (soft reflexes, hard faults) by libfranka error name.
+
+    Uses the ``current=[...]`` part of :meth:`FrankaArm.error_string` when present (``last_motion`` is history);
+    otherwise every error-looking token. Names ending in ``_reflex`` are soft, everything else (including
+    unknown names, so a new libfranka error is never auto-recovered by accident) is hard. An error state
+    without a recognisable name yields ``([], ["unknown"])``.
+    """
+    import re
+    text = errors or ""
+    m = re.search(r"current=\[([^\]]*)\]", text)
+    scope = m.group(1) if m else text
+    tokens = [tok for tok in re.findall(r"[A-Za-z][A-Za-z0-9_]+", scope)
+              if tok.lower() not in _ERROR_STRING_NOISE and ("_" in tok or tok.lower().endswith("reflex"))]
+    soft = [tok for tok in tokens if tok.lower().endswith(SOFT_REFLEX_SUFFIX)]
+    hard = [tok for tok in tokens if not tok.lower().endswith(SOFT_REFLEX_SUFFIX)]
+    if not soft and not hard and text.strip():
+        hard = ["unknown"]
+    return soft, hard
+
 # FR3 Cartesian limits (libfranka rate_limiting.h / franky guide "Robot": the values franky's
 # limits default to). libfranka flags a Cartesian pose command as discontinuous when the
 # commanded acceleration changes by more than jerk_max * dt between two 1 ms samples.
@@ -760,7 +810,13 @@ class FrankaArm:
                     print(f"[FrankaArm] gripper stop failed: {exc}")
 
     def recover(self) -> bool:
-        """Automatic error recovery (e.g. after a collision-threshold reflex)."""
+        """Automatic error recovery (e.g. after a collision-threshold reflex).
+
+        Also forgets the impedance tracking motion: a reflex ends the controller, so the next :meth:`servo`
+        starts a fresh ``CartesianImpedanceTrackingMotion`` seeded with the current pose. Returns True when
+        libfranka reports the errors cleared (the caller should re-check ``get_state()['has_errors']``).
+        """
+        self._tracking = None
         return bool(self._require().recover_from_errors())
 
     def close(self) -> None:
@@ -856,8 +912,9 @@ class FakeRobot:
             "gripper_width": self.gripper_width,
             "robot_time": time.time() - self._t0,
             "timestamp": time.time(),
-            "has_errors": self._errors,
-            "errors": "fake_error" if self._errors else "",
+            "has_errors": bool(self._errors),
+            # tests set _errors to a libfranka-style string, e.g. 'current=["cartesian_reflex"]', or to True
+            "errors": self._errors if isinstance(self._errors, str) else ("fake_error" if self._errors else ""),
         }
 
     @property
