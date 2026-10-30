@@ -350,7 +350,15 @@ is involved. `--honest-grasp` (loop and runner, default off) freezes `get_object
 tracking; `get_gripper_width()` and `is_grasped()` give the skill real gripper feedback instead.
 Committed skills: `agent/skills/cup_on_scale_sonnet_v1.py` (privileged run),
 `cup_on_scale_sonnet_v2_honest.py` (honest run), `cup_on_scale_implementor_{clean,noisy}.py`
-(implementor mode, see below).
+(implementor mode, see below); for `cube_on_target` (the scanned red cube onto a 10 x 10 cm marker
+at a typed pose, `tasks/cube_on_target.py`, `TASKS.md`): `cube_on_target_sonnet_honest.py`,
+`cube_on_target_implementor_jitter.py` (practised under `--camera-jitter 0.01,1`) and
+`cube_on_target_sonnet_zeroshot.py` (written from the prompt alone, never run in sim: `--trials 0`
+makes the loop do one model call and save the skill without trials). A task declares the MJCF
+fragments it needs (`Task.assets`, attached by loop/runner/replay), the privileged skill shown as the
+implementor reference (`Task.reference_skill`) and its failure strings for the feedback prompt
+(`Task.failure_reasons`). `cube_on_target` parks the scene's cup and scale under the table at every
+reset; `agent/reference_skill_cube.py` is its hand-written reference.
 
 The predicate is trajectory-aware (`Task.observe()` at 60 Hz, `on_release()`): a free cup falling
 faster than 0.3 m/s fails with `dropped_from_<h>m`, and `release()` with the cup base more than

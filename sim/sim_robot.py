@@ -47,6 +47,14 @@ import time
 import zlib
 from typing import Any, Callable, Dict, Optional, Sequence
 
+# Headless Linux (no X/Wayland display): MuJoCo's default GLFW backend aborts the process at the first offscreen
+# render ("__cxa_guard_acquire detected recursive initialization"); EGL renders on the GPU without a display.
+# Chosen here, before mujoco is imported, unless the user picked a backend. tests/conftest.py and
+# real2sim/calibrate.py do the same.
+if (sys.platform.startswith("linux") and "MUJOCO_GL" not in os.environ
+        and not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY")):
+    os.environ["MUJOCO_GL"] = "egl"
+
 import mujoco
 import numpy as np
 

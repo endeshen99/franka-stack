@@ -126,3 +126,28 @@ jitter 20/20 each. Nothing was rejected: the longest practised move is 0.41 m.
 The cap exists to stop a runaway single command (wrong units, a typo'd coordinate), not a normal reach from
 home into the workspace, which is 0.33–0.41 m; 0.30 made the guard indistinguishable from a path-planning
 rule and would have failed every practised skill on the real arm at its first move.
+
+## 2026-10-30 — cube_on_target (v0): honest 19/20, implementor 0 → 18/20 under 1 cm/1° jitter, zero-shot 20/20
+
+Commit: this entry's commit (nt-box). Task `tasks/cube_on_target.py`: the scanned red cube (29 mm, 16 g estimated)
+onto a 10 x 10 cm blue marker at a typed pose, reset ±8 cm, trajectory-aware (no free fall > 0.3 m/s, release
+within 1 cm of the marker top), `table_z` a parameter. All runs `nice -n 15`, Sonnet 5.5, 20 trials, target 0.9.
+Commands:
+`python agent/loop.py --task cube_on_target --honest-grasp --trials 20 --target 0.9 --max-iters 8 --trace-api` → 19/20 at iteration 1 ($0.022; the one failure: a 0.451 m first move on a far reset, the 0.45 m cap).
+`python agent/loop.py --task cube_on_target --mode implementor --camera-jitter 0.01,1 --trials 20 --target 0.9 --max-iters 8 --trace-api` → 0/20 (iteration 1: `numpy.linalg.LinAlgError` x18 in its own plane fit, 2 ValueErrors), then 18/20 at iteration 2 (2 x `cube_off_target_0.02m`, exactly at the tolerance), $0.148.
+`python agent/loop.py --task cube_on_target --honest-grasp --trials 0 --max-iters 1` → zero-shot skill, never run in sim during generation ($0.019).
+Re-scores (`agent/runner.py --task cube_on_target --trials 20`): zero-shot honest **20/20**; honest 19/20; implementor no jitter 20/20, 1 cm/1° 18/20, 2 cm/3° **9/20** (8 `cube_off_target`, 3 `dropped_from`).
+
+Committed as `agent/skills/cube_on_target_sonnet_honest.py`, `cube_on_target_implementor_jitter.py`,
+`cube_on_target_sonnet_zeroshot.py`. The privileged task is easy enough that the prompt alone suffices (the zero-shot
+skill scores better than the practised one because it never takes the 0.45 m first hop: it hovers at 0.15 m, not 0.12).
+The implementor skill (shoulder colour segmentation back-projected onto the table plane, wrist refinement from above,
+yaw from the point cloud, in-hand offset compensation, contact placement) saturates at exactly the 2 cm xy tolerance
+under 1° of camera error and collapses at 3°, the same lever-arm effect as cup_on_scale: the wrist reads from ~45 cm,
+so 1° is ~8 mm, and a 2 cm tolerance on a 2.9 cm object leaves no margin. Calibration residual is again the
+real-world risk; `real2sim/calibrate.py` is the fix on the real side.
+
+First real run would need: typed poses `--object-pose cube x,y,table_z+0.0145 --object-pose target x,y,table_z+0.001`,
+a grasp width of ~0.029 m (the skills accept 0.02-0.05), and
+`FRANKA_AT_STATION=1 python agent/runner.py --real --robot-run --task cube_on_target --skill agent/skills/cube_on_target_sonnet_zeroshot.py --object-pose ... --global-dyn 0.1 --trials 5`
+from a terminal at the station.
