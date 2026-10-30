@@ -221,9 +221,15 @@ def test_jumps_are_logged_and_counted_in_the_tracking_report(tmp_path):
     assert rep.ctrl_jumps[0][1] is True and rep.ctrl_jumps[1][1] is False
     txt = rep.format()
     assert "controller jumps (lost tracking): 2 (1 while clutched -> clutch dropped, target frozen)" in txt
-    # old logs without the column say so
-    old = T.TrackingReport.from_csv(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                                                 "logs", "teleop_dof6_s05_1640.csv"))
+    # old logs without the column say so (a copy of this log with the counter columns stripped)
+    old_path = str(tmp_path / "old.csv")
+    with open(path) as src, open(old_path, "w", newline="") as dst:
+        rd = csv.DictReader(src)
+        keep = [c for c in rd.fieldnames if c not in T.TeleopLogger.COUNTER_COLUMNS]
+        wr = csv.DictWriter(dst, fieldnames=keep, extrasaction="ignore")
+        wr.writeheader()
+        wr.writerows(rd)
+    old = T.TrackingReport.from_csv(old_path)
     assert old.ctrl_jumps is None and "no ctrl_jump_count column" in old.format()
 
 

@@ -728,7 +728,12 @@ class FakeShoulderCamera(FakeWristCamera):
 
 class MujocoRig:
     """--fake-renderer mujoco: the board as a textured box in the MuJoCo scene, SimRobot's wrist / shoulder cameras.
-    Truth: T_ee_cam from the sim's true wrist camera pose, T_base_cam from the true shoulder camera pose."""
+    Truth: T_ee_cam from the sim's true wrist camera pose, T_base_cam from the true shoulder camera pose.
+    The board's top face sits 2 mm above the table top (a coplanar face z-fights with the table texture) and the
+    scene's cup is parked off the board so nothing stands on the markers."""
+
+    BOARD_TOP_Z = 0.002          # board surface height above the table top (z = 0 in the scene)
+    CUP_PARK_XY = (0.45, -0.30)  # where the scene's free cup is moved so it does not stand on the board
 
     def __init__(self, board: Board, offset_mm: Tuple[float, float, float] = (8.0, -6.0, 10.0), offset_deg: float = 3.0,
                  seed: int = 0) -> None:
@@ -736,7 +741,8 @@ class MujocoRig:
         import mujoco
         from sim.sim_robot import SimRobot
         self.board = board
-        self.T_base_board = make_T(np.array([[1, 0, 0], [0, -1, 0], [0, 0, -1]], dtype=float), [0.35, 0.10, 0.0])
+        self.T_base_board = make_T(np.array([[1, 0, 0], [0, -1, 0], [0, 0, -1]], dtype=float),
+                                   [0.35, 0.10, self.BOARD_TOP_Z])
         w, h = board.size_m
         cb, _ = board.cv()
         img = cb.generateImage((int(round(w * 4000)), int(round(h * 4000))), marginSize=0)
@@ -760,6 +766,7 @@ class MujocoRig:
             f.write(xml)
         self.robot = SimRobot(realtime=False, verbose=False, extra_assets=[os.path.join(self.tmp, "calib_board.xml")])
         self.robot.connect()
+        self._park_cup(mujoco)
         # the TRUE camera poses differ from the nominal ones by a fixed, known offset (the sim keeps reporting the
         # nominal pose, as a mis-calibrated real system would); the calibration must recover the true one
         m = self.robot.model
@@ -771,6 +778,32 @@ class MujocoRig:
             mujoco.mju_mulQuat(q, dq, m.cam_quat[cid])
             m.cam_quat[cid] = q
         mujoco.mj_forward(m, self.robot.data)
+
+    def _park_cup(self, mujoco) -> None:
+        """Move the scene's free-floating cup off the board (its default spot is the middle of the board)."""
+        m, d = self.robot.model, self.robot.data
+        try:
+            j = m.joint("cup_free")
+        except KeyError:
+            return
+        adr = m.jnt_qposadr[j.id]
+        d.qpos[adr:adr + 2] = self.CUP_PARK_XY
+        d.qvel[m.jnt_dofadr[j.id]:m.jnt_dofadr[j.id] + 6] = 0.0
+        mujoco.mj_forward(m, d)
+
+    def board_in_view(self, name: str, margin_px: float = 0.0) -> bool:
+        """True if every board corner projects inside the named camera's image (no rendering needed)."""
+        K = self.robot.camera_intrinsics(name)
+        w, h = self.robot.camera_resolution(name)
+        T_cam_base = inv_T(self.robot.camera_extrinsics(name, nominal=False))
+        pts = self.board.corners_base(self.T_base_board)
+        pc = (T_cam_base[:3, :3] @ pts.T).T + T_cam_base[:3, 3]
+        if np.any(pc[:, 2] <= 0):
+            return False
+        uv = (K @ pc.T).T
+        uv = uv[:, :2] / uv[:, 2:3]
+        return bool(np.all((uv[:, 0] >= margin_px) & (uv[:, 0] <= w - margin_px)
+                           & (uv[:, 1] >= margin_px) & (uv[:, 1] <= h - margin_px)))
 
     @property
     def T_base_cam(self) -> np.ndarray:

@@ -301,3 +301,23 @@ def test_print_board_writes_a_valid_pdf_with_the_ruler(tmp_path):
         assert "Pages:" in txt and "1" in txt.split("Pages:")[1].splitlines()[0]
         w_pt, h_pt = (float(v) for v in txt.split("Page size:")[1].split("pts")[0].replace("x", " ").split())
         assert abs(w_pt / 72 * 25.4 - 230.0) < 0.5 and abs(h_pt / 72 * 25.4 - 220.0) < 0.5
+
+
+def test_mujoco_rig_geometry_without_rendering():
+    """The rig's board must sit above the table (a coplanar face z-fights with the table texture), the scene's cup
+    must be parked off the board, and both cameras must see every board corner. Needs mujoco but no GL."""
+    pytest.importorskip("mujoco")
+    with contextlib.redirect_stdout(io.StringIO()):
+        rig = C.MujocoRig(C.Board())
+    m, d = rig.robot.model, rig.robot.data
+    gid = m.geom("calib_board/calib_board").id
+    top = d.geom_xpos[gid][2] + m.geom_size[gid][2]
+    assert math.isclose(top, C.MujocoRig.BOARD_TOP_Z, abs_tol=1e-6) and top >= 0.001
+    cx, cy = d.geom_xpos[gid][:2]
+    hx, hy = m.geom_size[gid][:2]
+    cup = d.xpos[m.body("cup").id]
+    assert not ((cx - hx - 0.03 < cup[0] < cx + hx + 0.03) and (cy - hy - 0.03 < cup[1] < cy + hy + 0.03)), \
+        "cup stands on the board"
+    for cam in ("wrist", "shoulder"):
+        assert rig.board_in_view(cam, margin_px=10), f"{cam} camera does not see the whole board"
+    rig.robot.close() if hasattr(rig.robot, "close") else None
