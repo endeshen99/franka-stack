@@ -89,6 +89,7 @@ with the cube base within 0.01 m of the marker top ("released_<h>m_above_target"
 Failure if: skill raises, exceeds 60 s sim time, a trajectory criterion is violated,
 or predicate false. Evaluation: N = 20 trials, practice target >= 18/20.
 
-Skills: agent/skills/cube_on_target_sonnet_honest.py (privileged, --honest-grasp),
-cube_on_target_implementor_jitter.py (cameras, practised under --camera-jitter 0.01,1),
-cube_on_target_sonnet_zeroshot.py (written from the prompt alone, never run in sim).
+Skills: agent/skills/cube_on_target_sonnet_honest.py (privileged, --honest-grasp; 20/20 at the
+77.5 deg layout), cube_on_target_implementor_jitter.py (cameras, practised under --camera-jitter 0.01,1 at
+the OLD layout; re-run after the calibrated cameras are applied to the sim), cube_on_target_sonnet_zeroshot.py
+(written from the prompt alone, never run in sim; re-scored 12/20 at the new layout, releases ~1 cm high).

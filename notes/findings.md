@@ -151,3 +151,43 @@ First real run would need: typed poses `--object-pose cube x,y,table_z+0.0145 --
 a grasp width of ~0.029 m (the skills accept 0.02-0.05), and
 `FRANKA_AT_STATION=1 python agent/runner.py --real --robot-run --task cube_on_target --skill agent/skills/cube_on_target_sonnet_zeroshot.py --object-pose ... --global-dyn 0.1 --trials 5`
 from a terminal at the station.
+
+## 2026-10-30 — workspace rotation (7faa5b6): the cell table, a 77.5° workspace frame; cube honest 20/20, zero-shot 12/20
+
+The real cell (measured): usable tabletop x −0.20..0.38, y −0.10..0.60 in the base frame, ChArUco board at
+(0.15, 0.38) with its top 25 mm above the table, table_z assumed 0. The old layout (+x forward, objects around
+(0.45, 0)) is off that table. `scripts/workspace_layout.py` chose the yaw and reach by maximising the margin of
+the full randomised cube+target box inside the rectangle (≥ 3 cm required): yaw 77.5°, reach 0.405 m, margin
+8.2 cm (best possible 8.17 cm at 78°/0.425), board 8.9 cm from the box centre. `robot.py` holds the numbers
+(TABLE_X/Y/Z, BOARD_XY, BOARD_TOP_Z, WORKSPACE_YAW, WORKSPACE_REACH, `workspace_to_base`); HOME_Q turns joint 1 by
+the yaw, the tasks lay out and sample in the workspace frame, the sim table and shoulder camera follow, teleop
+composes the yaw into its stance map. Nominals: cube (0.185, 0.374), target (−0.059, 0.428).
+
+Things the rotation shook out (all fixed in 7faa5b6):
+- Folding the cube's yaw into ±45° of **base +x** (the reference skill and the first Sonnet skills did this) winds
+  joint 7 toward its limit from the yawed home: `move_ee` fails with "rot err 5.3°" on some seeds. Fold around the
+  gripper's current yaw instead; the task facts now say so. A real-robot skill has the same problem.
+- `detect_board` crashed (KeyError 7) when the gripper marker was in the shoulder image: a marker that is not on the
+  board is now skipped. This would have hit the real `--shoulder-from-board` run too.
+- The scan validator dropped its asset onto the scene cup (both at the cube nominal) and grasped along the home
+  yaw, so the width check compared the wrong extent; it now parks the cup and grasps along base y.
+- `cup_on_scale_implementor_clean.py` moves 0.64 m from the new home (cap 0.45) and its fallback literals fire:
+  that skill is obsolete at this layout and is kept only as a record. The cube implementor skill
+  (`cube_on_target_implementor_jitter.py`) is also stale: its shoulder segmentation was practised with the old
+  camera placement; it is re-run once `real2sim/calibration.json` (full-tilt rerun) is committed and
+  `calibrate.py --apply-to-sim-only` has placed the sim cameras where the real ones are.
+
+Re-runs (`nice -n 15`, Sonnet 5.5, 20 trials; driver and logs under logs/cube_runs/rot on nt-box, gitignored):
+`python agent/loop.py --task cube_on_target --honest-grasp --trials 20 --target 0.9 --max-iters 8 --trace-api`
+→ **20/20 at iteration 1** ($0.029; was 19/20). The skill folds the yaw around the EE's yaw, compensates the
+in-hand xy offset, lowers to contact and releases.
+`python agent/loop.py --task cube_on_target --honest-grasp --trials 0 --max-iters 1` → zero-shot skill ($0.022);
+re-scored honest with `agent/runner.py --task cube_on_target --honest-grasp --trials 20`: **12/20** (was 20/20),
+all 8 failures `dropped_from_0.01m`. The new zero-shot skill lowers the EE to marker top + 4 cm (the facts say
++2 cm: pads 1–3 cm above the surface) and then allows `move_down_until_contact` only 1.2 cm of travel, so it
+releases the cube ~1 cm above the marker without ever touching down. A single arithmetic slip, not a layout
+problem; it is committed as generated (the zero-shot skill is a record of what the prompt alone yields, not a
+tuned artefact). The previous zero-shot skill had hovered then descended to +0.4 mm, which happened to be right.
+
+Real run at the new layout (station only): `--object-pose cube 0.185,0.374,0.0145 --object-pose target
+-0.059,0.428,0.001`; see README "Running on the arm".
