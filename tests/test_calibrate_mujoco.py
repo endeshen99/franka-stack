@@ -33,7 +33,7 @@ def test_mujoco_rig_wrist_calibration_recovers_the_true_jittered_camera(tmp_path
     out = str(tmp_path / "calibration.json")
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
-        rc = C.main(["--wrist", "--fake", "--fake-renderer", "mujoco", "--n-poses", "12", "--out", out, *board_args])
+        rc = C.main(["--wrist", "--fake", "--fake-renderer", "mujoco", "--out", out, *board_args])   # default --n-poses: the real run
     log = buf.getvalue()
     assert rc == 0, log
     assert "MuJoCo" in log and "wrote" in log

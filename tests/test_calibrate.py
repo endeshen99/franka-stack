@@ -325,3 +325,111 @@ def test_mujoco_rig_geometry_without_rendering():
     for cam in ("wrist", "shoulder"):
         assert rig.board_in_view(cam, margin_px=10), f"{cam} camera does not see the whole board"
     rig.robot.close() if hasattr(rig.robot, "close") else None
+
+
+# ---------------------------------------------------------------------------------------------
+# joint-space driving of the calibration poses (the arm's Cartesian generator trips reflexes on short hops)
+# ---------------------------------------------------------------------------------------------
+def test_joint_planner_solves_the_default_poses_for_the_rig_and_the_real_board():
+    pytest.importorskip("mujoco")
+    import robot as R
+    planner = C.JointPlanner()
+    try:
+        for center in ([0.45, 0.025, 0.0], [0.15, 0.38, 0.025]):      # the fake rigs' board, the real board (2026-10-30)
+            poses = C.scripted_poses(center, 20)
+            q_turn = np.asarray(R.HOME_Q, dtype=float).copy()
+            q_turn[0] = math.atan2(center[1], center[0])
+            hover = C.make_T(R.HOME_POSE[:3, :3], np.array(center) + [0, 0, C.HOVER_M])
+            q_h = planner.ik(hover, q_turn)
+            assert q_h is not None, f"hover above {center} has no joint solution"
+            planned = C.plan_joint_poses(planner, poses, q_h, center, log=lambda *_: None)
+            qs = [w for _, w in planned if w is not None]
+            assert len(qs) >= 18, f"{len(qs)}/20 poses plannable over {center}"
+            # the last waypoint of each pose really reaches it, every joint move stays within the bound and the limits
+            q_prev = q_h
+            for T, wps in planned:
+                if wps is None:
+                    continue
+                for w in wps:
+                    assert math.degrees(np.max(np.abs(w - q_prev))) <= C.MAX_JOINT_DELTA_DEG + 1e-6
+                    assert np.all(w > planner.q_min) and np.all(w < planner.q_max)
+                    q_prev = w
+                T_fk = planner.fk(wps[-1])
+                assert np.linalg.norm(T_fk[:3, 3] - T[:3, 3]) < 1e-3 and C.rot_angle_deg(T_fk[:3, :3] @ T[:3, :3].T) < 0.5
+    finally:
+        planner.close()
+
+
+def test_plan_splits_large_joint_steps_into_waypoints_and_variants_shrink_toward_straight_down():
+    pytest.importorskip("mujoco")
+    import robot as R
+    planner = C.JointPlanner()
+    try:
+        center = np.array([0.45, 0.025, 0.0])
+        poses = C.scripted_poses(center, 6, tilt_deg=25.0)
+        q0 = planner.ik(C.make_T(R.HOME_POSE[:3, :3], center + [0, 0, 0.35]), R.HOME_Q)
+        tight = C.plan_joint_poses(planner, poses, q0, center, max_delta_deg=3.0, log=lambda *_: None)
+        loose = C.plan_joint_poses(planner, poses, q0, center, max_delta_deg=180.0, log=lambda *_: None)
+        assert all(w is not None for _, w in tight) and all(w is not None for _, w in loose)
+        assert all(len(w) == 1 for _, w in loose), "no split needed with a 180 deg bound"
+        assert sum(len(w) for _, w in tight) > 3 * len(poses), "a 3 deg bound needs many intermediate waypoints"
+        for (T_t, wt), (T_l, wl) in zip(tight, loose):
+            assert np.allclose(wt[-1], wl[-1], atol=1e-6), "same final configuration, only the path differs"
+        # variants shrink toward straight-down over the centre
+        T = poses[3]
+        T4 = C._pose_variants(T, center, 4)
+        assert C.rot_angle_deg(T4[:3, :3] @ R.HOME_POSE[:3, :3].T) < C.rot_angle_deg(T[:3, :3] @ R.HOME_POSE[:3, :3].T)
+        assert np.linalg.norm(T4[:2, 3] - center[:2]) < np.linalg.norm(T[:2, 3] - center[:2]) + 1e-9
+    finally:
+        planner.close()
+
+
+def test_visit_poses_moves_in_joint_space_when_planned_and_recovers_once_on_a_reflex():
+    """A stub robot: move_joints raises a libfranka-style reflex once (recovered, retried), twice (run aborted)."""
+    class Stub:
+        def __init__(self, fail_at):
+            self.fail_at, self.calls, self.recovered, self.q = list(fail_at), [], 0, None
+
+        def move_joints(self, q, blocking=True, dynamics=1.0):
+            self.calls.append(("joints", np.round(q, 3).tolist()))
+            if self.fail_at and self.fail_at[0] == len(self.calls):
+                self.fail_at.pop(0)
+                raise RuntimeError("libfranka: Move command aborted: motion aborted by reflex! "
+                                   '["cartesian_motion_generator_velocity_discontinuity"] control_command_success_rate: 1.0')
+            self.q = np.asarray(q)
+
+        def move_ee(self, T, blocking=True, dynamics=1.0):
+            self.calls.append(("ee", np.round(T[:3, 3], 3).tolist()))
+
+        def recover(self):
+            self.recovered += 1
+            return True
+
+        def get_state(self):
+            return {"ee_pose": np.eye(4), "q": np.zeros(7)}
+
+    class Cam:
+        def grab(self):
+            return np.zeros((8, 8), dtype=np.uint8)
+
+    poses = [C.make_T(np.eye(3), [0.4, 0.0, 0.3 + 0.01 * i]) for i in range(4)]
+    qs = [[np.full(7, 0.1 * i)] for i in range(4)]       # one waypoint per pose
+    nodet = lambda g: C.Detection(False, None, 0, float("nan"), "board not detected")   # noqa: E731
+    log = []
+    # one reflex on the 2nd move: recovered and retried, all 4 poses visited in joint space
+    rb = Stub(fail_at=[2])
+    samples = C.visit_poses(rb, poses, Cam(), nodet, 0.1, 0.0, joint_targets=qs, log=log.append)
+    assert [c[0] for c in rb.calls] == ["joints"] * 5 and rb.recovered == 1 and len(samples) == 4
+    assert any("velocity_discontinuity" in l and "control_command_success_rate" in l for l in log), "full message logged"
+    # two reflexes in a row on the 3rd pose: the run aborts with the two poses captured so far
+    rb = Stub(fail_at=[3, 4])
+    samples = C.visit_poses(rb, poses, Cam(), nodet, 0.1, 0.0, joint_targets=qs, log=log.append)
+    assert len(samples) == 2 and rb.recovered == 2 and any("ABORTING" in l for l in log)   # once to retry, once after the abort
+    # a pose without a joint solution is skipped, not moved to
+    rb = Stub(fail_at=[])
+    samples = C.visit_poses(rb, poses, Cam(), nodet, 0.1, 0.0, joint_targets=[qs[0], None, qs[2], qs[3]], log=log.append)
+    assert len(rb.calls) == 3 and samples[1].detection.reason == "no joint solution"
+    # without joint targets (FakeRobot) the moves are Cartesian
+    rb = Stub(fail_at=[])
+    C.visit_poses(rb, poses, Cam(), nodet, 0.1, 0.0, log=log.append)
+    assert [c[0] for c in rb.calls] == ["ee"] * 4

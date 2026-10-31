@@ -71,7 +71,7 @@ MARKER_MM = 38.0
 ARUCO_DICT = "DICT_4X4_50"
 RULER_MM = 100.0                   # nominal length of the printed ruler
 MIN_CORNERS = 4
-AMBIGUITY_MIN = 3.0        # planar PnP: reject a frame whose alternative tilt fits within this factor of the chosen one
+AMBIGUITY_MIN = 3.0        # planar PnP: reject a frame whose alternative tilt fits within this factor of the chosen one (4.0 rejected too many poses on the rig: net worse)
 TILT_FLOOR = 0.4           # scripted poses: smallest tilt as a fraction of --tilt-deg (avoids ambiguous views)
 RESIDUAL_MAX_MM = 5.0
 RESIDUAL_MAX_DEG = 1.0
@@ -533,13 +533,18 @@ def detect_marker(gray: np.ndarray, board: Board, marker_id: int, size_m: float,
 # --------------------------------------------------------------------------------------
 # Scripted poses
 # --------------------------------------------------------------------------------------
+SPREAD_M = 0.06   # scripted_poses: lateral spread of the EE positions around the board centre (--spread-m)
+
+
 def scripted_poses(center: Sequence[float], n: int = 20, height_m: Tuple[float, float] = (0.25, 0.45),
-                   tilt_deg: float = 25.0, yaw_deg: float = 20.0, lateral_m: float = 0.03,
+                   tilt_deg: float = 25.0, yaw_deg: float = 20.0, lateral_m: float = SPREAD_M,
                    tilt_floor: float = TILT_FLOOR) -> List[np.ndarray]:
     """EE poses looking down at ``center`` (base frame): heights swept over the range, tilts between
     tilt_floor*tilt_deg and tilt_deg about both horizontal axes (a near fronto-parallel view of a planar board
-    has an ambiguous tilt, see detect_board), yaw +-yaw_deg, small lateral offsets. Deterministic (golden-angle
-    spiral)."""
+    has an ambiguous tilt, see detect_board), yaw +-yaw_deg, lateral offsets up to ``lateral_m`` on a golden-angle
+    spiral. The lateral spread is independent of the tilt (``--spread-m``), so a low-tilt run still covers the
+    board from different positions; the tilt is what gives different viewing DIRECTIONS, which the hand-eye
+    depth needs. Deterministic."""
     R_down = HOME_POSE[:3, :3].copy()                # gripper pointing down, EE x = base x
     out = []
     phi = math.pi * (3.0 - math.sqrt(5.0))
@@ -959,7 +964,9 @@ class Result:
         return bool(r.get("rms_mm", 0.0) <= max_mm and r.get("rms_deg", 0.0) <= max_deg)
 
 
-HOVER_M = 0.35   # approach_board: hover height above the board centre before the first calibration pose
+SIM_SETTLE_S = 0.3      # visit_poses: sim time to settle after each move on a non-realtime SimRobot
+HOVER_M = 0.35          # approach_board: hover height above the board centre before the first calibration pose
+MAX_JOINT_DELTA_DEG = 45.0   # plan_joint_poses: largest single-joint change allowed between consecutive poses
 
 
 def _is_reflex(exc: BaseException) -> bool:
@@ -969,15 +976,107 @@ def _is_reflex(exc: BaseException) -> bool:
                                 "communication_constraints", "violation"))
 
 
-def approach_board(robot, center: Sequence[float], dyn: float, hover_m: float = HOVER_M,
-                   log: Callable[[str], None] = print) -> np.ndarray:
-    """Get from wherever the arm is to a hover pose above the board WITHOUT a long straight-line Cartesian move.
+class JointPlanner:
+    """IK on the MuJoCo FR3 model (sim/sim_robot.py) for driving the real arm in JOINT space.
+
+    The real arm's Cartesian motion generator tripped velocity / acceleration discontinuity reflexes on short
+    hops between calibration poses (2026-10-30, three runs) while every joint-space move succeeded, so the
+    calibration poses are converted to joint targets here and sent with ``move_joints``. The sim model
+    reproduces O_T_EE to 0.1 mm at HOME_Q, so the EE lands where the pose says; the EE pose used for the
+    hand-eye solve is still read back from the robot after each move."""
+
+    def __init__(self) -> None:
+        from sim.sim_robot import SimRobot
+        self.kin = SimRobot(realtime=False, verbose=False)
+        self.q_min, self.q_max = self.kin.q_min.copy(), self.kin.q_max.copy()
+
+    def ik(self, T: np.ndarray, q_seed: Sequence[float]) -> Optional[np.ndarray]:
+        """Joint configuration reaching ``T`` from ``q_seed``, or None (unreachable / at a limit)."""
+        try:
+            q = self.kin.solve_ik(np.asarray(T, dtype=float), q0=np.asarray(q_seed, dtype=float))
+        except ValueError:
+            return None
+        if np.any(q <= self.q_min + 1e-6) or np.any(q >= self.q_max - 1e-6):
+            return None
+        return q
+
+    def fk(self, q: Sequence[float]) -> np.ndarray:
+        p, R, _ = self.kin._fk(np.asarray(q, dtype=float))
+        return make_T(R, p)
+
+    def close(self) -> None:
+        self.kin.close()
+
+
+def _pose_variants(T: np.ndarray, center: np.ndarray, k: int) -> np.ndarray:
+    """Alternative k-th pose when the sampled one has no acceptable joint solution: shrink the tilt and the lateral
+    offset toward the straight-down view over ``center`` (0 = the pose itself, 4 = almost straight down)."""
+    if k == 0:
+        return T
+    f = 0.7 ** k
+    R_down = HOME_POSE[:3, :3]
+    rv = matrix_to_rotvec(T[:3, :3] @ R_down.T)              # tilt + yaw relative to the straight-down orientation
+    R = rotvec_to_matrix(rv * f) @ R_down
+    p = center + (T[:3, 3] - center) * np.array([f, f, 1.0])
+    return make_T(R, p)
+
+
+def plan_joint_poses(planner: JointPlanner, poses: Sequence[np.ndarray], q_start: Sequence[float],
+                     center: Sequence[float], max_delta_deg: float = MAX_JOINT_DELTA_DEG,
+                     log: Callable[[str], None] = print) -> List[Tuple[np.ndarray, Optional[List[np.ndarray]]]]:
+    """Joint-space waypoints for the scripted poses, each pose solved from the previous configuration.
+
+    Every single joint move stays within ``max_delta_deg`` on every joint: a pose farther than that from the
+    previous one is reached through intermediate joint-space waypoints (straight line in joint space, each
+    step within the bound), NOT by weakening the pose, because the tilt and yaw diversity of the poses is what
+    determines the hand-eye depth. A pose with no solution inside the joint limits is replaced by a milder
+    variant (less tilt / offset); if none works it is skipped (None). Returns [(pose, [q1, .., qn] or None)]."""
+    c = np.asarray(center, dtype=float).reshape(3)
+    out: List[Tuple[np.ndarray, Optional[List[np.ndarray]]]] = []
+    q_prev = np.asarray(q_start, dtype=float)
+    q_turn = np.asarray(HOME_Q, dtype=float).copy()
+    q_turn[0] = math.atan2(c[1], c[0])
+    bound = math.radians(max_delta_deg)
+    for i, T in enumerate(poses):
+        T = np.asarray(T, dtype=float)
+        chosen = None
+        for k in range(5):
+            Tk = _pose_variants(T, c, k)
+            # the damped-least-squares IK is local: try a few seeds before giving up on a pose
+            q = None
+            for seed in (q_prev, np.asarray(q_start, dtype=float), q_turn):
+                q = planner.ik(Tk, seed)
+                if q is not None:
+                    break
+            if q is not None:
+                chosen = (Tk, q, k)
+                break
+        if chosen is None:
+            log(f"[calib] plan pose {i + 1:2d}/{len(poses)}: no joint solution inside the joint limits (also tried 4 milder "
+                "variants): SKIPPED")
+            out.append((T, None))
+            continue
+        Tk, q, k = chosen
+        dmax = float(np.max(np.abs(q - q_prev)))
+        n_via = max(1, int(math.ceil(dmax / bound)))
+        waypoints = [q_prev + (q - q_prev) * (j / n_via) for j in range(1, n_via + 1)]
+        log(f"[calib] plan pose {i + 1:2d}/{len(poses)}: q={np.round(np.degrees(q), 1).tolist()} deg"
+            f"{'' if k == 0 else f' (variant {k}: tilt/offset x {0.7 ** k:.2f})'}, largest joint change {math.degrees(dmax):.1f} deg"
+            f"{'' if n_via == 1 else f' -> {n_via} joint-space steps of <= {max_delta_deg:.0f} deg'}")
+        out.append((Tk, waypoints))
+        q_prev = q
+    return out
+
+
+def approach_board(robot, center: Sequence[float], dyn: float, planner: Optional[JointPlanner] = None,
+                   hover_m: float = HOVER_M, log: Callable[[str], None] = print) -> Tuple[np.ndarray, Optional[np.ndarray]]:
+    """Get from wherever the arm is to a hover pose above the board, in JOINT space.
 
     A single Cartesian move from home to a board 70 deg around the base tripped
-    ``cartesian_motion_generator_acceleration_discontinuity`` on the real arm (2026-10-30). So: clear any
-    error, joint-space move to HOME_Q, joint-space turn of joint 1 toward the board's azimuth (the arm then
-    faces the board at home's reach), and only then a short Cartesian move to the hover pose, camera looking
-    down. The calibration poses that follow are all within a few cm of each other. Returns the hover pose."""
+    ``cartesian_motion_generator_acceleration_discontinuity`` on the real arm (2026-10-30), and short Cartesian
+    hops between the poses did too. So: clear any error, joint-space move to HOME_Q, joint-space turn of joint 1
+    toward the board's azimuth, then a joint-space move to the IK solution of the hover pose (camera looking
+    down). Without a planner (FakeRobot, no kinematics) the hover is a Cartesian move. Returns (hover_T, q)."""
     c = np.asarray(center, dtype=float).reshape(3)
     rec = getattr(robot, "recover", None)
     if rec is not None:
@@ -990,45 +1089,78 @@ def approach_board(robot, center: Sequence[float], dyn: float, hover_m: float = 
     log(f"[calib] approach: joint-space turn of joint 1 to {math.degrees(q[0]):.1f} deg (the board's azimuth)")
     robot.move_joints(q, blocking=True, dynamics=dyn)
     hover = make_T(HOME_POSE[:3, :3].copy(), c + np.array([0.0, 0.0, hover_m]))
-    log(f"[calib] approach: Cartesian move to the hover pose {np.round(hover[:3, 3], 3).tolist()} (looking down)")
-    robot.move_ee(hover, blocking=True, dynamics=dyn)
-    return hover
+    if planner is None:
+        log(f"[calib] approach: Cartesian move to the hover pose {np.round(hover[:3, 3], 3).tolist()} (no kinematic model)")
+        robot.move_ee(hover, blocking=True, dynamics=dyn)
+        return hover, None
+    q_h = planner.ik(hover, q)
+    if q_h is None:
+        raise RuntimeError(f"approach: no joint solution for the hover pose {np.round(hover[:3, 3], 3).tolist()} above "
+                           f"--board-center; move the board or lower --hover-m")
+    log(f"[calib] approach: joint-space move to the hover pose {np.round(hover[:3, 3], 3).tolist()} "
+        f"q={np.round(np.degrees(q_h), 1).tolist()} deg")
+    robot.move_joints(q_h, blocking=True, dynamics=dyn)
+    return hover, q_h
+
+
+def _move_with_recovery(robot, do_move: Callable[[], None], what: str, rec, log) -> bool:
+    """Run ``do_move``; on a reflex / rejected command recover and retry once. Returns False to abort the run."""
+    try:
+        do_move()
+        return True
+    except Exception as exc:  # noqa: BLE001
+        if not (_is_reflex(exc) and rec is not None):
+            raise
+        log(f"[calib] {what}: robot error:\n      {str(exc).strip()}\n      -> recover_from_errors() and retrying once")
+        try:
+            rec()
+            do_move()
+            return True
+        except Exception as exc2:  # noqa: BLE001
+            log(f"[calib] {what}: failed again:\n      {str(exc2).strip()}\n      -> ABORTING the run")
+            try:
+                rec()
+            except Exception:  # noqa: BLE001
+                pass
+            return False
 
 
 def visit_poses(robot, poses: Sequence[np.ndarray], camera, detect: Callable[[np.ndarray], Detection], dyn: float,
                 pause_s: float, reported_ee: Callable[[np.ndarray], np.ndarray] = lambda T: T,
-                save_dir: Optional[str] = None, log: Callable[[str], None] = print) -> List[PoseSample]:
-    """Move through the poses and capture. A reflex / rejected command mid-run is recovered once and the pose
-    retried; a second failure aborts the run cleanly (the samples so far are returned). An unreachable target
-    (the sim's IK) only skips that pose."""
+                save_dir: Optional[str] = None, log: Callable[[str], None] = print,
+                joint_targets: Optional[Sequence[Optional[np.ndarray]]] = None) -> List[PoseSample]:
+    """Move through the poses and capture. With ``joint_targets`` (from plan_joint_poses) every move is a
+    ``move_joints``; without (FakeRobot) a ``move_ee``. A reflex / rejected command is recovered once and the
+    pose retried (the libfranka message is logged in full); a second failure aborts the run cleanly with the
+    samples so far. A pose without a joint solution, or an unreachable target in the sim's IK, is skipped."""
     samples = []
     rec = getattr(robot, "recover", None)
     for i, T in enumerate(poses):
-        try:
-            robot.move_ee(T, blocking=True, dynamics=dyn)
-        except Exception as exc:  # noqa: BLE001
-            if _is_reflex(exc) and rec is not None:
-                log(f"[calib] pose {i + 1:2d}/{len(poses)}: robot error ({str(exc).splitlines()[0][:100]}); "
-                    "recover_from_errors() and retrying this pose once")
-                try:
-                    rec()
-                    robot.move_ee(T, blocking=True, dynamics=dyn)
-                except Exception as exc2:  # noqa: BLE001
-                    log(f"[calib] pose {i + 1:2d}/{len(poses)}: failed again ({str(exc2).splitlines()[0][:100]}); "
-                        f"ABORTING the run with {len(samples)} poses captured")
-                    try:
-                        rec()
-                    except Exception:  # noqa: BLE001
-                        pass
-                    break
-            else:
-                # IK / reach / limit failure for this scripted pose: skip it, continue
-                log(f"[calib] pose {i + 1:2d}/{len(poses)} target={np.round(T[:3, 3], 3).tolist()} -> REJECT (unreachable: "
-                    f"{str(exc).splitlines()[0][:90]})")
-                samples.append(PoseSample(i, np.asarray(T, dtype=float), Detection(False, None, 0, float("nan"), "unreachable")))
+        what = f"pose {i + 1:2d}/{len(poses)}"
+        if joint_targets is not None:
+            wps = joint_targets[i]
+            if wps is None:
+                samples.append(PoseSample(i, np.asarray(T, dtype=float), Detection(False, None, 0, float("nan"), "no joint solution")))
                 continue
+            wps = [np.asarray(w, dtype=float) for w in (wps if isinstance(wps, (list, tuple)) else [wps])]
+
+            def do_move(wps=wps):
+                for w in wps:                       # joint-space waypoints, each within the per-move joint bound
+                    robot.move_joints(w, blocking=True, dynamics=dyn)
+        else:
+            do_move = lambda T=T: robot.move_ee(T, blocking=True, dynamics=dyn)       # noqa: E731
+        try:
+            ok = _move_with_recovery(robot, do_move, what, rec, log)
+        except Exception as exc:  # noqa: BLE001 - IK / reach / limit failure for this scripted pose: skip it, continue
+            log(f"[calib] {what} target={np.round(T[:3, 3], 3).tolist()} -> REJECT (unreachable: {str(exc).splitlines()[0]})")
+            samples.append(PoseSample(i, np.asarray(T, dtype=float), Detection(False, None, 0, float("nan"), "unreachable")))
+            continue
+        if not ok:
+            break
         if pause_s > 0:
             time.sleep(pause_s)
+        if hasattr(robot, "step") and not getattr(robot, "_realtime", True):
+            robot.step(SIM_SETTLE_S)            # non-realtime sim: let the controller settle on the target
         T_ee = reported_ee(np.asarray(robot.get_state()["ee_pose"], dtype=float))
         gray = camera.grab()
         det = detect(gray)
@@ -1337,7 +1469,13 @@ def main(argv=None) -> int:
     ap.add_argument("--pause-s", type=float, default=0.5, help="settle time before each capture")
     ap.add_argument("--board-center", default="0.45,0.0,0.0", help="base-frame point the scripted poses look at (x,y,z)")
     ap.add_argument("--height-m", default="0.25,0.45", help="camera height range over the board")
-    ap.add_argument("--tilt-deg", type=float, default=25.0)
+    ap.add_argument("--tilt-deg", type=float, default=25.0, help="largest tilt of the camera from straight down (viewing directions)")
+    ap.add_argument("--spread-m", type=float, default=SPREAD_M, help="lateral spread of the EE positions around the board (independent of the tilt)")
+    ap.add_argument("--hover-m", type=float, default=HOVER_M, help="approach: hover height above --board-center before the first pose")
+    ap.add_argument("--max-joint-delta-deg", type=float, default=MAX_JOINT_DELTA_DEG,
+                    help="largest single-joint change allowed between consecutive poses (larger: milder variant or skip)")
+    ap.add_argument("--cartesian", action="store_true",
+                    help="drive the poses with Cartesian moves instead of joint-space IK targets (NOT recommended on the arm)")
     ap.add_argument("--ruler-mm", type=float, default=RULER_MM, help="measured length of the printed 100 mm ruler")
     ap.add_argument("--squares", default=f"{BOARD_SQUARES[0]}x{BOARD_SQUARES[1]}",
                     help="ChArUco squares along x and y (WxH); more squares = more corners = a better-conditioned pose")
@@ -1437,7 +1575,7 @@ def main(argv=None) -> int:
                 center = (rig.T_base_board @ np.array([*np.array(board.size_m) / 2, 0, 1]))[:3].tolist()
             elif isinstance(rig, MujocoRig):
                 center = (rig.T_base_board @ np.array([*np.array(board.size_m) / 2, 0, 1]))[:3].tolist()
-            poses = scripted_poses(center, args.n_poses, (hmin, hmax), args.tilt_deg)
+            poses = scripted_poses(center, args.n_poses, (hmin, hmax), args.tilt_deg, lateral_m=args.spread_m)
             if args.robot_run:
                 print(f"[calib] {len(poses)} poses over {np.round(center, 3).tolist()}, heights {hmin}-{hmax} m, tilt +-{args.tilt_deg} deg, "
                       f"dynamics {args.dyn}. The ARM WILL MOVE through them.")
@@ -1449,8 +1587,29 @@ def main(argv=None) -> int:
             else:
                 detect = lambda g: detect_marker(g, board, args.gripper_marker_id, args.gripper_marker_mm / 1000.0, K, dist)  # noqa: E731
             reported = rig.reported_ee if isinstance(rig, FakeRig) else (lambda T: T)
-            approach_board(robot, center, args.dyn)      # home -> joint turn toward the board -> short move to hover
-            samples = visit_poses(robot, poses, camera, detect, args.dyn, 0.0 if args.fake else args.pause_s, reported, args.save_frames)
+            # joint-space driving (the arm's Cartesian motion generator trips discontinuity reflexes on short hops):
+            # every pose becomes an IK joint target on the MuJoCo FR3 model, seeded from the previous pose
+            planner = None if (isinstance(robot, FakeRobot) or args.cartesian) else JointPlanner()
+            joint_targets = None
+            try:
+                _, q_hover = approach_board(robot, center, args.dyn, planner, hover_m=args.hover_m)
+                if planner is not None:
+                    q0 = q_hover if q_hover is not None else np.asarray(robot.get_state()["q"], dtype=float)
+                    planned = plan_joint_poses(planner, poses, q0, center, args.max_joint_delta_deg)
+                    poses = [T for T, _ in planned]
+                    joint_targets = [q for _, q in planned]
+                    n_plan = sum(1 for q in joint_targets if q is not None)
+                    n_moves = sum(len(q) for q in joint_targets if q is not None)
+                    print(f"[calib] joint plan: {n_plan}/{len(poses)} poses have a joint solution, {n_moves} joint moves "
+                          f"of <= {args.max_joint_delta_deg:.0f} deg per joint")
+                    if n_plan < 3:
+                        print("[calib] FAILED: fewer than 3 plannable poses; check --board-center / --height-m")
+                        return 3
+                samples = visit_poses(robot, poses, camera, detect, args.dyn, 0.0 if args.fake else args.pause_s, reported,
+                                      args.save_frames, joint_targets=joint_targets)
+            finally:
+                if planner is not None:
+                    planner.close()
             n_ok = sum(1 for s in samples if s.detection.ok)
             if n_ok < 3:
                 print(f"[calib] FAILED: only {n_ok} usable poses")
