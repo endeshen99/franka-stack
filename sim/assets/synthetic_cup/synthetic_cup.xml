@@ -19,7 +19,7 @@
     <mesh name="synthetic_cup_c10" file="collision_10.obj"/>
   </asset>
   <worldbody>
-    <body name="synthetic_cup" pos="0.45 -0.25 0">
+    <body name="synthetic_cup" pos="0.1853 0.3738 0">
       <freejoint name="synthetic_cup_free"/>
       <inertial pos="1.39147e-18 2.31912e-19 0.0448492" quat="0.5048 0.5048 0.495154 -0.495154" mass="0.25" diaginertia="0.000144202 0.000224182 0.000246667"/>
       <geom name="synthetic_cup_visual" type="mesh" mesh="synthetic_cup_visual" material="synthetic_cup_mat" contype="0" conaffinity="0" group="1"/>

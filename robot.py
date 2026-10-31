@@ -54,11 +54,49 @@ REMOTE_NET = ipaddress.ip_network("10.168.0.0/16")
 AT_STATION_ENV = "FRANKA_AT_STATION"
 
 #: Standard Franka "ready" configuration.
-HOME_Q = np.array([0.0, -math.pi / 4, 0.0, -3 * math.pi / 4, 0.0, math.pi / 2, math.pi / 4])
+# --------------------------------------------------------------------------------------
+# Cell layout (the real table, measured 2026-10-30; the sim scene is built to the same numbers)
+# --------------------------------------------------------------------------------------
+#: Usable tabletop in the robot base frame [m]: a rectangle beside / in front of the base, NOT the deep strip
+#: ahead of it that the first sim scene assumed. z = TABLE_Z (0 until measured).
+TABLE_X = (-0.20, 0.38)
+TABLE_Y = (-0.10, 0.60)
+TABLE_Z = 0.0
+#: ChArUco calibration board on the table, base frame; its top surface is 25 mm above the table.
+BOARD_XY = (0.15, 0.38)
+BOARD_TOP_Z = TABLE_Z + 0.025
+#: The workspace frame: the base frame yawed by WORKSPACE_YAW about z. Tasks lay out their nominal object and
+#: target positions and randomisation boxes in this frame ("forward" = along the yaw, "lateral" = to its left),
+#: and HOME_Q turns joint 1 by the same angle, so the arm at home faces the box centre. Chosen by
+#: scripts/workspace_layout.py (max margin of the cube+target box inside TABLE_X x TABLE_Y, >= 3 cm each side):
+#: yaw 77.5 deg at reach 0.405 m gives 8.2 cm on the tightest side for both tasks' boxes, with the board 8.9 cm
+#: from the box centre. 0 deg / 0.45 m was the old "deep strip ahead" layout.
+WORKSPACE_YAW = math.radians(77.5)
+WORKSPACE_REACH = 0.405
 
-#: Approximate EE pose at HOME_Q for an FR3 with the standard hand (base frame).
-#: Only used by FakeRobot to seed its state; the real arm reports its own pose.
-HOME_POSE = np.array(
+
+def rot_z(yaw: float) -> np.ndarray:
+    c, s = math.cos(yaw), math.sin(yaw)
+    return np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])
+
+
+def workspace_to_base(forward: float, lateral: float, z: float = 0.0, yaw: float = WORKSPACE_YAW) -> np.ndarray:
+    """Workspace-frame point (forward along the yaw, lateral to its left, z up) -> base frame [m]."""
+    return rot_z(yaw) @ np.array([forward, lateral, z], dtype=float)
+
+
+def base_to_workspace(p: Sequence[float], yaw: float = WORKSPACE_YAW) -> np.ndarray:
+    return rot_z(-yaw) @ np.asarray(p, dtype=float).reshape(3)
+
+
+#: Home configuration: Franka's ready pose with joint 1 turned by WORKSPACE_YAW so the arm faces the workspace.
+HOME_Q = np.array([WORKSPACE_YAW, -math.pi / 4, 0.0, -3 * math.pi / 4, 0.0, math.pi / 2, math.pi / 4])
+
+#: EE pose at HOME_Q for an FR3 with the standard hand (base frame): the yaw-0 ready pose (EE 0.307 m ahead,
+#: 0.487 m up, fingers down, EE x along base x) rotated about the base z axis by WORKSPACE_YAW, which is exact
+#: because joint 1's axis is the base z axis. Only used by FakeRobot to seed its state and by the sim as a
+#: reference; the real arm reports its own pose.
+_HOME_POSE_YAW0 = np.array(
     [
         [1.0, 0.0, 0.0, 0.307],
         [0.0, -1.0, 0.0, 0.0],
@@ -66,6 +104,9 @@ HOME_POSE = np.array(
         [0.0, 0.0, 0.0, 1.0],
     ]
 )
+HOME_POSE = np.eye(4)
+HOME_POSE[:3, :3] = rot_z(WORKSPACE_YAW) @ _HOME_POSE_YAW0[:3, :3]
+HOME_POSE[:3, 3] = rot_z(WORKSPACE_YAW) @ _HOME_POSE_YAW0[:3, 3]
 
 DEFAULT_COLLISION_TORQUE_NM = 20.0   # Franka factory default (franky's own default is 20 Nm / 30 N)
 DEFAULT_COLLISION_FORCE_N = 20.0

@@ -9,7 +9,7 @@
     <mesh name="red_cube_c00" file="collision_00.obj"/>
   </asset>
   <worldbody>
-    <body name="red_cube" pos="0.45 -0.25 0">
+    <body name="red_cube" pos="0.1853 0.3738 0">
       <freejoint name="red_cube_free"/>
       <inertial pos="-1.61895e-17 3.11735e-17 0.0143955" quat="0.1077 0.577587 0.801896 -0.10843" mass="0.016" diaginertia="2.08749e-06 2.32286e-06 2.42837e-06"/>
       <geom name="red_cube_visual" type="mesh" mesh="red_cube_visual" material="red_cube_mat" contype="0" conaffinity="0" group="1"/>

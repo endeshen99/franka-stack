@@ -58,7 +58,9 @@ def test_reset_samples_within_ranges_and_parks_the_cup_and_scale(task):
         task.reset(rng)
         p, q = task.get_object_pose("cube")
         xs.append(p[0]); ys.append(p[1])
-        assert abs(p[0] - CUBE_XY[0]) <= RESET_RANGE + 1e-6 and abs(p[1] - CUBE_XY[1]) <= RESET_RANGE + 1e-6
+        off = R.base_to_workspace([p[0] - CUBE_XY[0], p[1] - CUBE_XY[1], 0.0])   # the reset square is workspace-aligned
+        assert abs(off[0]) <= RESET_RANGE + 1e-6 and abs(off[1]) <= RESET_RANGE + 1e-6
+        assert R.TABLE_X[0] < p[0] < R.TABLE_X[1] and R.TABLE_Y[0] < p[1] < R.TABLE_Y[1], "on the real table"
         assert abs(p[2] - CUBE_EDGE / 2) < 3e-3, "centre of an upright cube on the table"
         t, _ = task.get_object_pose("target")
         assert np.allclose(t[:2], TARGET_XY) and abs(t[2] - 0.001) < 1e-6
@@ -67,7 +69,7 @@ def test_reset_samples_within_ranges_and_parks_the_cup_and_scale(task):
         assert task.elapsed() < 1e-9
         m, d = task.robot.model, task.robot.data
         assert d.xpos[m.body("scale").id][2] < -0.3 and d.xpos[m.body("cup").id][2] < -0.3, "parked under the table"
-    assert max(xs) - min(xs) > 0.08 and max(ys) - min(ys) > 0.08
+    assert max(xs) - min(xs) > 0.06 and max(ys) - min(ys) > 0.06
     assert "cube" in task.description and "marker" in task.description
 
 

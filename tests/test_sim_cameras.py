@@ -29,7 +29,7 @@ def red_centroid(rgb: np.ndarray):
     return float(us.mean()), float(vs.mean()), int(len(us))
 
 
-@pytest.mark.parametrize("cam,shape", [("shoulder", (360, 640)), ("wrist", (480, 640))])
+@pytest.mark.parametrize("cam,shape", [("shoulder", (720, 1280)), ("wrist", (720, 1280))])
 def test_get_rgbd_shapes_and_dtypes(sim, cam, shape):
     f = sim.get_rgbd(cam)
     assert f["rgb"].shape == shape + (3,) and f["rgb"].dtype == np.uint8

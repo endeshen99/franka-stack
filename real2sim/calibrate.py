@@ -61,7 +61,7 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 sys.path.insert(0, REPO)
-from robot import HOME_POSE, HOME_Q, ROBOT_IP, FakeRobot, FrankaArm  # noqa: E402
+from robot import BOARD_TOP_Z, BOARD_XY, HOME_POSE, HOME_Q, ROBOT_IP, WORKSPACE_YAW, FakeRobot, FrankaArm, rot_z  # noqa: E402
 
 ZED_SERIAL = "38898172"            # Stereolabs ZED 2i, shoulder / tabletop
 D405_SERIAL = "412622272773"       # Intel RealSense D405, wrist
@@ -482,6 +482,8 @@ def detect_board(gray: np.ndarray, board: Board, K: np.ndarray, dist: Optional[n
         # per-corner precision when the board is small in the image, e.g. the shoulder camera a metre away
         mk_obj = {int(i): np.asarray(p, dtype=float).reshape(-1, 3) for i, p in zip(cb.getIds().ravel(), cb.getObjPoints())}
         for mid, c in zip(mk_ids.ravel(), mk_corners):
+            if int(mid) not in mk_obj:          # a marker that is not on the board (e.g. the gripper marker)
+                continue
             obj = np.vstack([obj, mk_obj[int(mid)]])
             img = np.vstack([img, np.asarray(c, dtype=float).reshape(-1, 2)])
     dist_arr = params.distCoeffs
@@ -694,20 +696,26 @@ class FakeRig:
 
     def __post_init__(self) -> None:
         self.rng = np.random.default_rng(self.seed)
-        # board face-up on the table 45 cm in front of the base: x along base x, y along base -y, z down
-        self.T_base_board = make_T(np.array([[1, 0, 0], [0, -1, 0], [0, 0, -1]], dtype=float), [0.35, 0.10, 0.0])
+        # board face-up where the real one is (robot.py BOARD_XY / BOARD_TOP_Z, centre): x along base x,
+        # y along base -y, z down; the board origin is its top-left corner
+        bw, bh = self.board.size_m
+        self.T_base_board = make_T(np.array([[1, 0, 0], [0, -1, 0], [0, 0, -1]], dtype=float),
+                                   [BOARD_XY[0] - bw / 2, BOARD_XY[1] + bh / 2, BOARD_TOP_Z])
         # wrist camera in the EE frame: 6 cm to the side, 15 cm back along the approach axis, looking along it
         self.T_ee_cam = make_T(rotvec_to_matrix([0.03, -0.05, 0.02]), [0.06, 0.012, -0.153])
-        # shoulder camera 1 m in front, 0.35 m to the side, 0.6 m up, looking at the workspace (OpenCV frame)
-        look_from, look_at = np.array([1.0, 0.35, 0.6]), np.array([0.35, 0.0, 0.0])
+        # shoulder camera 0.55 m beyond the board and 0.35 m to its left (workspace frame, i.e. across the table
+        # from the base like the real ZED), 0.6 m up, looking 10 cm short of the board centre (OpenCV frame)
+        centre = np.array([BOARD_XY[0], BOARD_XY[1], BOARD_TOP_Z])
+        look_at = centre + rot_z(WORKSPACE_YAW) @ np.array([-0.10, 0.0, 0.0])
+        look_from = centre + rot_z(WORKSPACE_YAW) @ np.array([0.55, 0.35, 0.0]) + np.array([0.0, 0.0, 0.6])
         z = look_at - look_from
         z /= np.linalg.norm(z)
         x = np.cross(z, [0, 0, 1.0])
         x /= np.linalg.norm(x)
         y = np.cross(z, x)
         self.T_base_cam = make_T(np.column_stack([x, y, z]), look_from)
-        # marker on the gripper, 9 cm up the hand, its face (+z) toward base +x+y, where the shoulder camera is,
-        # when the gripper points down (EE frame = base frame with y and z flipped)
+        # marker on the gripper, 9 cm up the hand, its face (+z) toward EE +x-y = workspace forward-left (where the
+        # shoulder camera is) when the gripper points down at home (EE frame = workspace frame with y, z flipped)
         mx = np.array([0.0, 0.0, -1.0])
         my = np.array([1.0, 1.0, 0.0]) / math.sqrt(2)
         self.T_ee_marker = make_T(np.column_stack([mx, my, np.cross(mx, my)]), [0.03, -0.03, -0.09])
@@ -779,12 +787,13 @@ class FakeShoulderCamera(FakeWristCamera):
 class MujocoRig:
     """--fake-renderer mujoco: the board as a textured box in the MuJoCo scene, SimRobot's wrist / shoulder cameras.
     Truth: T_ee_cam from the sim's true wrist camera pose, T_base_cam from the true shoulder camera pose.
-    The board's top face sits 2 mm above the table top (a coplanar face z-fights with the table texture) and the
-    scene's cup is parked off the board so nothing stands on the markers. The shoulder camera is rendered at the
+    The board is a box standing on the table with its top face at robot.py BOARD_TOP_Z, centred on BOARD_XY
+    (the real board; a face coplanar with the table would z-fight with its texture), and the scene's cup is
+    parked under the table so nothing stands on the markers. The shoulder camera is rendered at the
     ZED 2i's HD2K resolution (the scene's 640x360 leaves a 38 mm marker at 1 m under 10 px, undetectable)."""
 
-    BOARD_TOP_Z = 0.002          # board surface height above the table top (z = 0 in the scene)
-    CUP_PARK_XY = (0.45, -0.30)  # where the scene's free cup is moved so it does not stand on the board
+    BOARD_TOP_Z = BOARD_TOP_Z        # board surface height above the table top (z = 0 in the scene), robot.py
+    CUP_PARK = (0.35, 0.0, -0.5)     # where the scene's free cup is moved (under the table) so it is not on the board
     SHOULDER_SIZE = (2208, 1242)  # render size for the shoulder camera (ZED 2i HD2K); K is scaled to match
 
     def __init__(self, board: Board, offset_mm: Tuple[float, float, float] = (8.0, -6.0, 10.0), offset_deg: float = 3.0,
@@ -797,9 +806,9 @@ class MujocoRig:
         import mujoco
         from sim.sim_robot import SimRobot
         self.board = board
-        self.T_base_board = make_T(np.array([[1, 0, 0], [0, -1, 0], [0, 0, -1]], dtype=float),
-                                   [0.35, 0.10, self.BOARD_TOP_Z])
         w, h = board.size_m
+        self.T_base_board = make_T(np.array([[1, 0, 0], [0, -1, 0], [0, 0, -1]], dtype=float),
+                                   [BOARD_XY[0] - w / 2, BOARD_XY[1] + h / 2, self.BOARD_TOP_Z])
         cb, _ = board.cv()
         img = cb.generateImage((int(round(w * 8000)), int(round(h * 8000))), marginSize=0)   # 0.125 mm per texel
         self.tmp = tempfile.mkdtemp(prefix="calib_board_")
@@ -808,9 +817,11 @@ class MujocoRig:
         # detecting the rendered board and comparing its pose with T_base_board; a vertical flip mirrors it and
         # no marker is recognised)
         cv2.imwrite(os.path.join(self.tmp, "board.png"), img)
-        # box centre: board origin + (w/2, h/2) in the board frame, half-thickness below the surface
+        # box centre: board origin + (w/2, h/2) in the board frame, half-thickness below the surface (the box
+        # stands on the table: thickness = BOARD_TOP_Z)
         R, o = self.T_base_board[:3, :3], self.T_base_board[:3, 3]
-        centre = o + R @ np.array([w / 2, h / 2, 0.0015])
+        half_t = self.BOARD_TOP_Z / 2
+        centre = o + R @ np.array([w / 2, h / 2, half_t])
         q = quat_wxyz_from_matrix(R @ np.diag([1.0, -1.0, -1.0]))   # box x = board x, box y = -board y, box z = up
         xml = f"""<mujoco model="calib_board">
   <asset>
@@ -818,7 +829,7 @@ class MujocoRig:
     <material name="board_mat" texture="board_tex" texrepeat="1 1" texuniform="false" specular="0" shininess="0"/>
   </asset>
   <worldbody>
-    <geom name="calib_board" type="box" size="{w / 2:.4f} {h / 2:.4f} 0.0015" pos="{centre[0]:.4f} {centre[1]:.4f} {centre[2]:.4f}"
+    <geom name="calib_board" type="box" size="{w / 2:.4f} {h / 2:.4f} {half_t:.4f}" pos="{centre[0]:.4f} {centre[1]:.4f} {centre[2]:.4f}"
           quat="{q[0]:.6f} {q[1]:.6f} {q[2]:.6f} {q[3]:.6f}" material="board_mat" contype="0" conaffinity="0"/>
   </worldbody>
 </mujoco>"""
@@ -855,14 +866,14 @@ class MujocoRig:
         self.robot.close()
 
     def _park_cup(self, mujoco) -> None:
-        """Move the scene's free-floating cup off the board (its default spot is the middle of the board)."""
+        """Move the scene's free-floating cup under the table (its default spot is on the board)."""
         m, d = self.robot.model, self.robot.data
         try:
             j = m.joint("cup_free")
         except KeyError:
             return
         adr = m.jnt_qposadr[j.id]
-        d.qpos[adr:adr + 2] = self.CUP_PARK_XY
+        d.qpos[adr:adr + 3] = self.CUP_PARK
         d.qvel[m.jnt_dofadr[j.id]:m.jnt_dofadr[j.id] + 6] = 0.0
         mujoco.mj_forward(m, d)
 
@@ -1467,7 +1478,8 @@ def main(argv=None) -> int:
     ap.add_argument("--dyn", type=float, default=0.1, help="relative dynamics factor of the calibration moves")
     ap.add_argument("--n-poses", type=int, default=20)
     ap.add_argument("--pause-s", type=float, default=0.5, help="settle time before each capture")
-    ap.add_argument("--board-center", default="0.45,0.0,0.0", help="base-frame point the scripted poses look at (x,y,z)")
+    ap.add_argument("--board-center", default=f"{BOARD_XY[0]},{BOARD_XY[1]},{BOARD_TOP_Z}",
+                    help="base-frame point the scripted poses look at (x,y,z); default: the board on the cell table (robot.py BOARD_XY, BOARD_TOP_Z)")
     ap.add_argument("--height-m", default="0.25,0.45", help="camera height range over the board")
     ap.add_argument("--tilt-deg", type=float, default=25.0, help="largest tilt of the camera from straight down (viewing directions)")
     ap.add_argument("--spread-m", type=float, default=SPREAD_M, help="lateral spread of the EE positions around the board (independent of the tilt)")

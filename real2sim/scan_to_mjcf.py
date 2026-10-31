@@ -39,7 +39,11 @@ REPO_ROOT = os.path.dirname(_HERE)
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
+from robot import WORKSPACE_REACH, workspace_to_base  # noqa: E402
+
 DEFAULT_OUT = os.path.join(REPO_ROOT, "sim", "assets")
+# where an emitted body stands until a task moves it: the cube nominal on the cell table (robot.py workspace frame)
+DEFAULT_BODY_POS = tuple(round(float(v), 4) for v in workspace_to_base(WORKSPACE_REACH, -0.10, 0.0))
 DEFAULT_LOGS = os.path.join(REPO_ROOT, "logs")
 
 # MuJoCo friction triple (sliding, torsional, rolling) per material; torsional/rolling at MuJoCo defaults
@@ -711,7 +715,7 @@ def collision_min_z(hulls: Sequence[trimesh.Trimesh], prims: Sequence[Primitive]
 
 
 def emit(out_dir: str, name: str, cl: Cleaned, hulls: Sequence[trimesh.Trimesh], prims: Sequence[Primitive],
-         phys: Dict[str, Any], meta: Dict[str, Any], body_pos: Sequence[float] = (0.45, -0.25, 0.0),
+         phys: Dict[str, Any], meta: Dict[str, Any], body_pos: Sequence[float] = DEFAULT_BODY_POS,
          texture_max: int = 2048) -> str:
     """Write sim/assets/<name>/{visual.obj,<texture>.png,collision_XX.obj,<name>.xml,meta.json}; return the XML path.
 
@@ -809,7 +813,7 @@ def validate(xml_path: str, name: str, grasp_width: Optional[float] = None, holl
     """Drop test, grasp-and-lift test, optional hollow test; two PNGs. Returns the results dict."""
     import mujoco
 
-    from robot import HOME_POSE
+    from robot import WORKSPACE_YAW, rot_z
     from sim.sim_robot import SCENE_PATH, SimRobot, write_png
 
     log_dir = log_dir or os.path.join(DEFAULT_LOGS, f"scan_{name}")
@@ -819,6 +823,16 @@ def validate(xml_path: str, name: str, grasp_width: Optional[float] = None, holl
         extra_bodies.append(("sphere", 0.01, 0.02))   # kind, radius, mass_kg
     robot = SimRobot(verbose=False, extra_assets=[xml_path], extra_bodies=extra_bodies).connect(relative_dynamics_factor=1.0)
     m, d = robot.model, robot.data
+    # the scene's own cup stands at the cube nominal, where an emitted body is placed by default: park it under
+    # the table so the drop test lands on the tabletop (the tasks do the same)
+    try:
+        cj = m.joint("cup_free")
+        ca = m.jnt_qposadr[cj.id]
+        d.qpos[ca:ca + 3] = (0.35, 0.0, -0.5)
+        d.qvel[m.jnt_dofadr[cj.id]:m.jnt_dofadr[cj.id] + 6] = 0.0
+        mujoco.mj_forward(m, d)
+    except KeyError:
+        pass
     body = m.body(f"{name}/{name}")
     jnt = m.joint(f"{name}/{name}_free")
     qa, da = m.jnt_qposadr[jnt.id], m.jnt_dofadr[jnt.id]
@@ -881,7 +895,10 @@ def validate(xml_path: str, name: str, grasp_width: Optional[float] = None, holl
         except Exception:  # noqa: BLE001
             grasp_width = float(bounds_hi[1] - bounds_lo[1]) if bounds_hi is not None else 0.06
     grasp_z = max(top - 0.025, 0.02)                # pads 1.5-3.5 cm below the top; palm (EE + 3.25 cm) clears the rim
-    T = HOME_POSE.copy()
+    # fingers close along EE y and the expected width is the object's y extent, so grasp pointing down with EE y
+    # along base y: the half turn nearest to the home yaw (HOME_POSE itself is yawed by WORKSPACE_YAW)
+    T = np.eye(4)
+    T[:3, :3] = rot_z(round(WORKSPACE_YAW / math.pi) * math.pi) @ np.diag([1.0, -1.0, -1.0])
     T[:3, 3] = [p1[0], p1[1], grasp_z + 0.12]
     try:
         robot.move_ee(T)
@@ -988,7 +1005,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--friction", type=float, nargs="+", default=None, help="one (sliding) or three values")
     ap.add_argument("--grasp-width", type=float, default=None,
                     help="validation: expected width [m] between the fingers after grasping (checked to +-1 cm; default: the object's y extent)")
-    ap.add_argument("--body-pos", type=float, nargs=3, default=[0.45, -0.25, 0.0], help="body pos written into the fragment")
+    ap.add_argument("--body-pos", type=float, nargs=3, default=list(DEFAULT_BODY_POS),
+                    help="body pos written into the fragment (default: the cube nominal on the cell table)")
     ap.add_argument("--texture-max", type=int, default=2048, help="longest texture edge in the emitted PNG")
     ap.add_argument("--out", default=DEFAULT_OUT)
     ap.add_argument("--log-dir", default=None)

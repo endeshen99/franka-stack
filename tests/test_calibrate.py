@@ -262,7 +262,7 @@ def test_apply_to_sim_rewrites_the_shoulder_camera_and_the_wrist_pose(tmp_path, 
     tag = re.search(r'<camera name="shoulder"[^>]*>', xml).group(0)
     pos = np.array([float(v) for v in re.search(r'pos="([^"]*)"', tag).group(1).split()])
     xy = np.array([float(v) for v in re.search(r'xyaxes="([^"]*)"', tag).group(1).split()])
-    assert np.allclose(pos, T_bc[:3, 3], atol=1e-4) and 'fovy="77.55"' in tag
+    assert np.allclose(pos, T_bc[:3, 3], atol=1e-4) and 'fovy="67.91"' in tag
     R_mj = np.column_stack([xy[:3], xy[3:], np.cross(xy[:3], xy[3:])])
     assert np.allclose(R_mj @ np.diag([1, -1, -1]), T_bc[:3, :3], atol=1e-3), "MuJoCo camera axes = OpenCV axes with y,z flipped"
     sim = data["sim"]
@@ -335,7 +335,7 @@ def test_joint_planner_solves_the_default_poses_for_the_rig_and_the_real_board()
     import robot as R
     planner = C.JointPlanner()
     try:
-        for center in ([0.45, 0.025, 0.0], [0.15, 0.38, 0.025]):      # the fake rigs' board, the real board (2026-10-30)
+        for center in ([0.15, 0.38, 0.025], [0.45, 0.025, 0.0]):      # the real board (= the fake rigs', 2026-10-30), an off-axis spot
             poses = C.scripted_poses(center, 20)
             q_turn = np.asarray(R.HOME_Q, dtype=float).copy()
             q_turn[0] = math.atan2(center[1], center[0])

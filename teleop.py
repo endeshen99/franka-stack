@@ -6,8 +6,9 @@ y up, z backward (so forward is -z).
 
 Operator stance (fixed, no per-session re-zero)
 -----------------------------------------------
-The operator stands BESIDE the robot, parallel to it, facing the direction the arm reaches (robot +x).
-Hand forward = robot +x, hand left = robot +y, hand up = robot +z. The headset->base rotation is the
+The operator stands BESIDE the robot, parallel to it, facing the direction the arm reaches at home: the
+WORKSPACE frame (robot.py WORKSPACE_YAW about base z; +x of that frame is where the arm points at HOME_Q).
+Hand forward = workspace +x, hand left = workspace +y, hand up = +z. The headset->base rotation is the
 fixed, stance-based axis map ``DEFAULT_AXIS_MAP = "x:-z,y:-x,z:y"`` (base x = -headset z, base y =
 -headset x, base z = +headset y). There is no yaw re-zero any more: the joystick click is ignored and
 ``teleop_calib.json`` is not read (a loud warning is printed if one exists). The Quest tracking frame's
@@ -121,13 +122,13 @@ import numpy as np
 
 from robot import (DEFAULT_COLLISION_FORCE_N, DEFAULT_COLLISION_TORQUE_NM, DEFAULT_K_ROT, DEFAULT_K_TRANS,
                    DEFAULT_POSTURE_STIFFNESS, DEFAULT_TAU_FRAC, HOME_Q, SOFT_REFLEXES, classify_robot_errors, POSE_SERVO_MAX_EFFECTIVE_DYN, ROBOT_IP,
-                   SERVO_MODES, FakeRobot, FrankaArm, ee_delta_to_pose, matrix_to_quat, rotvec_to_matrix)
+                   SERVO_MODES, WORKSPACE_YAW, FakeRobot, FrankaArm, ee_delta_to_pose, matrix_to_quat, rot_z, rotvec_to_matrix)
 
 RIGHT = "r"
 #: Operator beside the robot, parallel to it, facing the arm's reach direction (+x): hand forward = +x,
 #: hand left = +y, hand up = +z. (The same map an operator standing behind the robot facing +x needs;
 #: facing the robot would need the 180 deg rotated "x:z,y:x,z:y", which inverts forward to -x.)
-STANCE = "beside the robot, facing the arm's +x"
+STANCE = "beside the robot, facing the direction the arm reaches at home (WORKSPACE_YAW)"
 DEFAULT_AXIS_MAP = "x:-z,y:-x,z:y"
 DEFAULT_CALIB_FILE = os.path.expanduser("~/franka-stack/teleop_calib.json")   # retired: only checked to warn
 DEFAULT_DOF = 4
@@ -466,7 +467,8 @@ class TeleopConfig:
     alpha: float = 0.3                 # smoothing weight on the newest raw target (1 = none)
     max_step_m: float = 0.02           # per servo tick
     max_step_deg: float = 5.0          # per servo tick
-    axis_map: str = DEFAULT_AXIS_MAP   # headset -> base: fixed, stance-based (no per-session yaw)
+    axis_map: str = DEFAULT_AXIS_MAP   # headset -> workspace: fixed, stance-based (no per-session yaw)
+    workspace_yaw: float = WORKSPACE_YAW   # workspace -> base yaw [rad] (robot.py): the direction the arm faces at home
     dof: int = DEFAULT_DOF             # 4: translation + gripper, orientation locked; 6: + relative orientation
     engage_max_m: float = ENGAGE_MAX_M
     engage_max_deg: float = ENGAGE_MAX_DEG
@@ -536,7 +538,9 @@ class Teleop:
         self.servo_error_count = 0
         self.step_id = ""              # set by CheckMode; written to the log
         self.t_start = time.time()
-        self.R_fixed = axis_map_to_matrix(cfg.axis_map)
+        self.R_map = axis_map_to_matrix(cfg.axis_map)                 # headset -> workspace (stance)
+        self.R_ws = rot_z(cfg.workspace_yaw)                           # workspace -> base (robot.py WORKSPACE_YAW)
+        self.R_fixed = self.R_ws @ self.R_map                          # headset -> base
         self.s = TeleopState()
         self._rj_warned = False
         self._lock = threading.Lock()
@@ -556,8 +560,13 @@ class Teleop:
     # ---- frame handling -----------------------------------------------------------------
     @property
     def R_hb(self) -> np.ndarray:
-        """Headset -> base rotation. Fixed by the stance axis map; no per-session yaw term exists."""
+        """Headset -> base rotation: the stance axis map (headset -> workspace) followed by the workspace yaw
+        (workspace -> base, robot.py WORKSPACE_YAW). No per-session yaw term exists."""
         return self.R_fixed
+
+    def to_workspace(self, d_base: np.ndarray) -> np.ndarray:
+        """Base-frame vector -> workspace frame (forward = the arm's facing direction at home)."""
+        return self.R_ws.T @ np.asarray(d_base, dtype=float)
 
     def _latch(self, ctrl_pos: np.ndarray, ctrl_rot: np.ndarray) -> None:
         self.s.ref_ctrl_pos = ctrl_pos.copy()
@@ -1115,10 +1124,11 @@ class CheckMode:
         return None
 
     def _delta(self) -> Optional[np.ndarray]:
+        """Commanded EE displacement since the latch, in the WORKSPACE frame (forward/left/up = +x/+y/+z)."""
         with self.tp._lock:
             if self.s.raw_target is None or self.s.ref_ee is None:
                 return None
-            return self.s.raw_target[:3, 3] - self.s.ref_ee[:3, 3]
+            return self.tp.to_workspace(self.s.raw_target[:3, 3] - self.s.ref_ee[:3, 3])
 
     def _record(self, name: str, passed: Optional[bool], measured: str, axis_obs=None) -> None:
         tag = {True: "PASS", False: "FAIL", None: "TIMEOUT"}[passed]
@@ -1277,7 +1287,7 @@ class CheckMode:
         try:
             self.step_grip(1, "grip", "grip", "Hold the side grip (RG).")
             self.step_axis(2, "forward", "forward", "Keep holding. After the countdown, move your hand FORWARD ~10 cm "
-                                                    "(the direction the arm reaches, robot +x).", 0)
+                                                    "(the direction the arm reaches at home).", 0)
             self.step_axis(3, "left", "left", "Keep holding. After the countdown, move LEFT ~10 cm (your left = robot +y).", 1)
             self.step_axis(4, "up", "up", "Keep holding. After the countdown, LIFT ~10 cm (robot +z).", 2)
             self.step_release(5)
@@ -1396,7 +1406,7 @@ class AlignmentCheck:
                 if np.linalg.norm(d_h) > np.linalg.norm(extreme):
                     extreme = d_h
                 if np.linalg.norm(d_h) >= self.HAND_MIN_M:
-                    d_b = self.tp.R_fixed @ d_h
+                    d_b = self.tp.R_map @ d_h               # workspace frame
                     i, sgn = dominant_axis(d_b)
                     obs = (i, sgn)
                     ok = i == desired and sgn > 0
@@ -1406,7 +1416,7 @@ class AlignmentCheck:
                     print(f"   {'PASS' if ok else 'FAIL'}: {msg}")
                     return
             time.sleep(0.02)
-        d_b = self.tp.R_fixed @ extreme
+        d_b = self.tp.R_map @ extreme                # workspace frame
         i, sgn = dominant_axis(d_b) if np.linalg.norm(extreme) > 0 else (desired, 1.0)
         self.results.append(StepResult(name, None, f"hand moved only {np.linalg.norm(extreme) * 100:.1f} cm "
                                                    f"(need {self.HAND_MIN_M * 100:.0f})", (i, sgn)))
@@ -1421,7 +1431,7 @@ class AlignmentCheck:
         print("Stand where you will teleoperate. Do NOT hold the grip. Three hand moves of ~10 cm, nothing is commanded.")
         print("=" * 78)
         try:
-            self.step(1, "forward", "Move your hand FORWARD (the direction the arm reaches, robot +x).", 0)
+            self.step(1, "forward", "Move your hand FORWARD (the direction the arm reaches at home).", 0)
             self.step(2, "left", "Move your hand LEFT (your left = robot +y).", 1)
             self.step(3, "up", "LIFT your hand (robot +z).", 2)
         finally:
@@ -1430,7 +1440,8 @@ class AlignmentCheck:
             tp.step_id = ""
         ok = len(self.results) == 3 and all(r.passed for r in self.results)
         if ok:
-            print(f"[teleop] alignment OK: forward/left/up -> +x/+y/+z with axis_map={tp.cfg.axis_map}")
+            print(f"[teleop] alignment OK: forward/left/up -> workspace +x/+y/+z with axis_map={tp.cfg.axis_map} "
+                  f"(workspace yaw {math.degrees(tp.cfg.workspace_yaw):.1f} deg)")
             return True
         obs = {k: r.axis_obs for k, r in zip(range(3), self.results) if r.axis_obs is not None}
         fit = suggest_axis_map(tp.cfg.axis_map, obs) if len(obs) == 3 else None
@@ -1922,6 +1933,9 @@ def main(argv=None) -> int:
     ap.add_argument("--align", action=argparse.BooleanOptionalAction, default=None,
                     help="run the forward/left/up alignment check before the clutch is allowed (default: on with a "
                          "real controller, off with --fake-controller / --check)")
+    ap.add_argument("--workspace-yaw", type=float, default=math.degrees(WORKSPACE_YAW), metavar="DEG",
+                    help="yaw of the workspace frame about base z (robot.py WORKSPACE_YAW): hand forward maps to this "
+                         "direction, the one the arm faces at home")
     ap.add_argument("--axis-map", default=None,
                     help=f'headset->base axes, e.g. "{DEFAULT_AXIS_MAP}" (base:signed headset axis). '
                          f"Default: the stance map for an operator {STANCE}. The calib file is NOT read.")
@@ -2020,9 +2034,11 @@ def main(argv=None) -> int:
                        ctrl_jump_m=args.ctrl_jump_m, ctrl_jump_deg=args.ctrl_jump_deg,
                        z_min=None if args.no_z_min else args.z_min, auto_recover=args.auto_recover,
                        input_hz=args.input_hz, servo_hz=args.servo_hz,
-                       trigger_on=args.trigger_on, trigger_off=args.trigger_off)
+                       trigger_on=args.trigger_on, trigger_off=args.trigger_off,
+                       workspace_yaw=math.radians(args.workspace_yaw))
     print(f"[teleop] dof={args.dof} ({'translation + gripper; orientation LOCKED to the latched EE orientation' if args.dof == 4 else 'orientation relative to the controller orientation at the latch'})")
-    print(f"[teleop] axis_map={axis_map} (from {src}); R_hb (headset->base) =\n{axis_map_to_matrix(axis_map)}")
+    print(f"[teleop] axis_map={axis_map} (from {src}); workspace yaw {args.workspace_yaw:.1f} deg; "
+          f"R_hb (headset->base) =\n{np.round(rot_z(math.radians(args.workspace_yaw)) @ axis_map_to_matrix(axis_map), 4)}")
     print(f"[teleop] speed caps: {caps['speed_mps']:.2f} m/s, {caps['rot_dps']:.0f} deg/s = {caps['step_m'] * 1000:.1f} mm / "
           f"{caps['step_deg']:.2f} deg per servo tick at {args.servo_hz:g} Hz (applied in the servo loop; smoothing alpha {args.alpha:g})")
     print(f"[teleop] guards: engage {args.engage_max_m * 1000:.0f} mm / {args.engage_max_deg:.0f} deg, "

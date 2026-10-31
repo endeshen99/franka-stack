@@ -33,7 +33,7 @@ def test_move_cap_rejects_long_moves_and_tells_the_agent_to_step(task):
     api = S.SkillAPI(task.robot, task)
     with pytest.raises(ValueError, match="exceeds the per-move cap.*break the path into steps"):
         api.move_ee([0.60, -0.30, 0.05], (1, 0, 0, 0))      # 0.61 m from home: a runaway command
-    api.move_ee([0.45, -0.10, 0.10], (1, 0, 0, 0))          # 0.42 m: a normal home-to-workspace reach
+    api.move_ee([0.185, 0.374, 0.10], (1, 0, 0, 0))         # 0.41 m: a normal home-to-workspace reach (cube nominal)
     with pytest.raises(ValueError, match="per-move cap"):
         api.move_ee_relative([0.0, 0.50, 0.0])
     loose = S.SkillAPI(task.robot, task, max_move_m=1.0)
@@ -112,7 +112,7 @@ def test_real_mode_dry_run_still_passes(tmp_path, capsys):
     import agent.runner as runner
     skill = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "agent", "skills", "cup_on_scale_sonnet_v2_honest.py")
     rc = runner.main(["--skill", skill, "--real", "--fake", "--auto-score", "s", "--trials", "1",
-                      "--log-dir", str(tmp_path), "--object-pose", "cup", "0.47,-0.10,0.045",
-                      "--object-pose", "scale", "0.45,0.15,0.02", "--max-move-m", "1.0"])
+                      "--log-dir", str(tmp_path), "--object-pose", "cup", "0.19,0.37,0.045",
+                      "--object-pose", "scale", "-0.06,0.43,0.02", "--max-move-m", "1.0"])
     out = capsys.readouterr().out
     assert rc == 0 and "1/1 succeeded" in out

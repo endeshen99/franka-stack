@@ -25,7 +25,7 @@ def write_skill(tmp_path, body: str) -> str:
 def base_args(tmp_path, skill: str, *extra: str):
     return ["--skill", skill, "--real", "--fake", "--auto-score", "s", "--trials", "2",
             "--log-dir", str(tmp_path / "logs"),
-            "--object-pose", "cup", "0.47,-0.10,0.045", "--object-pose", "scale", "0.45,0.15,0.02",
+            "--object-pose", "cup", "0.19,0.37,0.045", "--object-pose", "scale", "-0.06,0.43,0.02",
             "--max-move-m", "1.0", *extra]
 
 
@@ -34,11 +34,11 @@ def test_real_without_robot_run_refuses(tmp_path, capsys, monkeypatch):
     calls = []
     monkeypatch.setattr(real, "make_robot", lambda args: _Spy(calls))
     rc = runner.main(["--skill", skill, "--real", "--trials", "1", "--log-dir", str(tmp_path),
-                      "--object-pose", "cup", "0.47,-0.10,0.045"])
+                      "--object-pose", "cup", "0.19,0.37,0.045"])
     out = capsys.readouterr().out
     assert rc == 2 and "refusing to connect" in out and "--robot-run" in out
     assert calls == [], "nothing may touch the robot without --robot-run"
-    assert "cup" in out and "0.47" in out, "object poses are printed even when refusing"
+    assert "cup" in out and "0.19" in out, "object poses are printed even when refusing"
 
 
 class _Spy:
@@ -53,8 +53,8 @@ class _Spy:
 
 
 def test_parse_object_pose():
-    n, p, q = real.parse_object_pose("cup", "0.47,-0.10,0.045")
-    assert n == "cup" and np.allclose(p, [0.47, -0.10, 0.045]) and np.allclose(q, [0, 0, 0, 1])
+    n, p, q = real.parse_object_pose("cup", "0.19,0.37,0.045")
+    assert n == "cup" and np.allclose(p, [0.19, 0.37, 0.045]) and np.allclose(q, [0, 0, 0, 1])
     n, p, q = real.parse_object_pose("cup", "0.4, 0, 0.1, 0, 0, 2, 0")
     assert np.allclose(q, [0, 0, 1, 0]), "quaternion is normalised"
     for bad in ("0.4,0", "a,b,c", "1,2,3,4", "1,2,3,0,0,0,0"):
@@ -63,9 +63,9 @@ def test_parse_object_pose():
 
 
 def test_workspace_check():
-    real.check_workspace([0.45, -0.1, 0.05])
+    real.check_workspace([0.15, 0.35, 0.05])
     with pytest.raises(ValueError, match="below the table"):
-        real.check_workspace([0.45, -0.1, -0.02])
+        real.check_workspace([0.15, 0.35, -0.02])
     with pytest.raises(ValueError, match="from the base"):
         real.check_workspace([0.9, 0.3, 0.2])
     with pytest.raises(ValueError, match="above"):
@@ -85,7 +85,7 @@ def run():
     c1, q1 = get_object_pose('cup')
     if not (np.allclose(c0, c1) and np.allclose(q0, q1)):
         raise RuntimeError('pose changed after grasp')
-    if not np.allclose(c1, [0.47, -0.10, 0.045]):
+    if not np.allclose(c1, [0.19, 0.37, 0.045]):
         raise RuntimeError('not the typed pose')
     move_ee([s[0], s[1], 0.22]); release(); move_ee_relative([0, 0, 0.1]); sleep(0.05)
 """)
@@ -106,7 +106,7 @@ def run():
 
 
 def test_real_path_failures_are_scored_automatically(tmp_path, capsys):
-    below = write_skill(tmp_path, "def run():\n    move_ee([0.45, -0.1, -0.05])\n")
+    below = write_skill(tmp_path, "def run():\n    move_ee([0.15, 0.35, -0.05])\n")
     rc = runner.main(base_args(tmp_path, below, "--trials", "1"))
     out = capsys.readouterr().out
     assert rc == 1 and "exception: ValueError: workspace" in out and "below the table" in out
@@ -118,7 +118,7 @@ def test_real_path_failures_are_scored_automatically(tmp_path, capsys):
 
 
 def test_robot_errors_end_the_trial(tmp_path, capsys):
-    skill = write_skill(tmp_path, "def run():\n    move_ee([0.45, -0.1, 0.2])\n    move_ee([0.45, -0.1, 0.1])\n")
+    skill = write_skill(tmp_path, "def run():\n    move_ee([0.15, 0.35, 0.2])\n    move_ee([0.15, 0.35, 0.1])\n")
     fake = FakeRobot(verbose=False)
     orig = fake.move_ee
 
@@ -129,7 +129,7 @@ def test_robot_errors_end_the_trial(tmp_path, capsys):
     import argparse  # build args the way runner does, then inject the faulting FakeRobot
     ns = argparse.Namespace(skill=skill, task="cup_on_scale", trials=1, real=True, sim=False, seed=0, robot_run=False,
                             fake=True, ip="172.16.0.2", global_dyn=0.1, collision_nm=20.0, collision_n=20.0,
-                            object_pose=[["cup", "0.47,-0.10,0.045"], ["scale", "0.45,0.15,0.02"]], auto_score="s",
+                            object_pose=[["cup", "0.19,0.37,0.045"], ["scale", "-0.06,0.43,0.02"]], auto_score="s",
                             log_dir=str(tmp_path / "logs"), max_move_m=1.0, reach_tol_m=0.01, reach_tol_deg=5.0)
     rc = real.run_real(ns, robot=fake)
     out = capsys.readouterr().out

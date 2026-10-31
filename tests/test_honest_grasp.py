@@ -56,6 +56,7 @@ def test_honest_mode_freezes_pose_until_release(task):
     assert np.allclose(scale, task.get_object_pose("scale")[0]), "other objects frozen too (they did not move)"
     live = task.get_object_pose("cup")[0]
     assert live[2] > cup0[2] + 0.15, "the sim cup really is up in the hand"
+    api.move_ee([cup0[0], cup0[1], cup0[2] + 0.025])        # set it down (dropped from 20 cm it may topple)
     api.release()
     assert not api.is_grasped()
     task.robot.step(1.0)

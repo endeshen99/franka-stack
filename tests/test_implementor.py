@@ -40,7 +40,7 @@ def test_implementor_sandbox_rejects_get_object_pose_and_allows_cv2(task):
     assert "get_object_pose" not in ns and "get_rgbd" in ns and "pixel_to_base" in ns and "cv2" in ns
     run = S.load_skill("import cv2\ndef run():\n    return cv2.__version__ if False else 1\n", api) if False else None
     run = S.load_skill("import cv2\ndef run():\n    f = get_rgbd('shoulder')\n    return cv2.cvtColor(f['rgb'], cv2.COLOR_RGB2HSV).shape\n", api)
-    assert run() == (360, 640, 3)
+    assert run() == (720, 1280, 3)
     with pytest.raises(S.SkillSourceError):
         ns["__builtins__"]["__import__"]("os")
     docs = S.api_docs("implementor")
@@ -68,12 +68,12 @@ def test_pixel_to_base_through_api_and_captures(task):
     moments = [c["moment"] for c in api.captures]
     assert moments == ["first_move", "grasp"]
     for c in api.captures:
-        assert set(c["frames"]) == {"shoulder", "wrist"} and c["frames"]["wrist"]["rgb"].shape == (480, 640, 3)
+        assert set(c["frames"]) == {"shoulder", "wrist"} and c["frames"]["wrist"]["rgb"].shape == (720, 1280, 3)
     api.release()
 
 
 def test_run_trial_implementor_keeps_captures_only_on_failure(task):
-    bad = "def run():\n    get_rgbd('shoulder')\n    move_ee([0.45, -0.1, 0.25], (1, 0, 0, 0))\n"
+    bad = "def run():\n    get_rgbd('shoulder')\n    move_ee([0.19, 0.37, 0.25], (1, 0, 0, 0))\n"
     r = run_trial(task, bad, seed=0, mode="implementor")
     assert not r["success"] and [c["moment"] for c in r["captures"]] == ["first_move"]
     r = run_trial(task, "def run():\n    get_object_pose('cup')\n", seed=0, mode="implementor")

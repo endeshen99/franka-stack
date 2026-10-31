@@ -287,7 +287,7 @@ python agent/loop.py --task cup_on_scale --model claude-sonnet-5-5 --trials 20 -
 
 # real robot (NUC, station only)
 python agent/runner.py --real --robot-run --skill agent/skills/cup_on_scale_sonnet_v2_honest.py \
-    --object-pose cup 0.47,-0.10,0.045 --object-pose scale 0.45,0.15,0.02 --trials 10
+    --object-pose cup 0.19,0.37,0.045 --object-pose scale -0.059,0.428,0.02 --trials 10   # robot.py workspace nominals
 python agent/runner.py --real --fake --auto-score s --skill ... --object-pose ...     # dry run anywhere
 
 # scan -> asset

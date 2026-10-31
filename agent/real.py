@@ -25,11 +25,12 @@ from agent.runner import TRACE_KEEP, failure_mode  # noqa: E402
 from agent.skills_api import (MoveNotReached, OperatorStop, RobotError, SkillAPI, SkillSourceError,  # noqa: E402
                               SkillTimeout, load_skill)
 from robot import DEFAULT_COLLISION_FORCE_N, DEFAULT_COLLISION_TORQUE_NM, ROBOT_IP  # noqa: E402
+from robot import TABLE_X, TABLE_Y, TABLE_Z  # noqa: E402  (the real tabletop rectangle; the sim is built to it)
 from tasks import TASKS  # noqa: E402
 from tasks.base import Task  # noqa: E402
 
-TABLE_Z = 0.0          # robot base frame: table top (sim/scenes/table_cup.xml)
 MAX_REACH_M = 0.8      # beyond this the sim IK would have failed anyway
+TABLE_MARGIN_M = 0.05  # targets may overhang the table edge by this much (a hand reaching past the edge)
 MAX_Z_M = 1.0
 STATE_LOG_HZ = 10.0
 DEFAULT_LOG_DIR = os.path.join(REPO_ROOT, "logs")
@@ -69,6 +70,10 @@ def check_workspace(pos: np.ndarray) -> None:
     r = float(np.linalg.norm(pos))
     if r > MAX_REACH_M:
         raise ValueError(f"workspace: target {np.round(pos, 3).tolist()} is {r:.2f} m from the base (> {MAX_REACH_M} m)")
+    if not (TABLE_X[0] - TABLE_MARGIN_M <= pos[0] <= TABLE_X[1] + TABLE_MARGIN_M
+            and TABLE_Y[0] - TABLE_MARGIN_M <= pos[1] <= TABLE_Y[1] + TABLE_MARGIN_M):
+        raise ValueError(f"workspace: target {np.round(pos, 3).tolist()} is off the table (x {TABLE_X}, y {TABLE_Y}, "
+                         f"+-{TABLE_MARGIN_M} m)")
 
 
 class ManualTask(Task):

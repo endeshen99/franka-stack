@@ -95,7 +95,8 @@ def test_logger_writes_header_and_rows():
         robot = FakeRobot(verbose=False).connect()
         ctrl = Ctrl()
         # the hand is teleported 10 cm below: disable the controller-jump guard (tested in test_ctrl_jump_guard.py)
-        tp = T.Teleop(robot, ctrl, T.TeleopConfig(alpha=1.0, pos_scale=0.5, ctrl_jump_m=0.0, ctrl_jump_deg=0.0),
+        tp = T.Teleop(robot, ctrl, T.TeleopConfig(alpha=1.0, pos_scale=0.5, ctrl_jump_m=0.0, ctrl_jump_deg=0.0,
+                                                  workspace_yaw=0.0),      # the stance map alone: forward = base +x
                       verbose=False, logger=lg)
         tp.step_id = "2_forward"
         tp._input_step(time.time())                 # latch

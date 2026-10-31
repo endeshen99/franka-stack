@@ -17,7 +17,7 @@ stack on a laptop without franky.
 | `robot.py` | `FrankaArm` (franky.Robot + franky.Gripper wrapper) and `FakeRobot` with the same interface. Pose math helpers (`ee_delta_to_pose`, quaternion/matrix conversions). |
 | `cameras.py` | `Cameras`: ZED 2i left image via OpenCV (UVC side-by-side frame, left half cropped, no ZED SDK) plus a RealSense colour stream via `pyrealsense2` when present. |
 | `examples/wrist_wiggle.py` | Reads `q`, moves joint 7 by +0.035 rad with a slow `JointMotion`, prints `done`. |
-| `teleop.py` | Meta Quest right-controller teleop driving `FrankaArm`/`FakeRobot` through `servo()`. Clutch on the side grip (relative-on-engage), trigger = gripper, A/B = stop; `--dof 4` (default, orientation locked) or `6`; engage/tracking guards, `--require-home`, alignment check. Fixed stance map (operator beside the robot facing +x). |
+| `teleop.py` | Meta Quest right-controller teleop driving `FrankaArm`/`FakeRobot` through `servo()`. Clutch on the side grip (relative-on-engage), trigger = gripper, A/B = stop; `--dof 4` (default, orientation locked) or `6`; engage/tracking guards, `--require-home`, alignment check. Fixed stance map (operator beside the robot facing the workspace forward direction, `robot.py` WORKSPACE_YAW = 77.5 deg from +x, i.e. toward the objects). |
 | `third_party/oculus_reader/` | jborbik's maintained fork of RAIL's `oculus_reader` (Quest 3 support, OpenXR app). Installed editable into `.venv`. APK fetched from Git LFS, not installed on any headset. |
 | `third_party/oculus_reader_rail_berkeley/` | The original RAIL repo DROID pins as a submodule (legacy VrApi APK, Quest 1/2). Reference only. |
 | `sim/sim_robot.py` | `SimRobot`: MuJoCo backend with the `FrankaArm` interface (joint position actuators, DLS IK on the EE site, gripper futures). `build_model()` composes the scene. |
@@ -143,10 +143,12 @@ measured EE pose are latched as a pair; the target is the latched EE pose plus t
   through the stance map must be dominated by robot +x / +y / +z, i.e. the directions as you experience
   them from beside the robot. Nothing is commanded. A failure prints the measured directions, the map
   that would fit them, and the fix: if up is right but the horizontal axes are rotated the Quest tracking
-  frame is yawed, so recenter the headset (hold the Oculus button) while facing +x and re-run; if up or
+  frame is yawed, so recenter the headset (hold the Oculus button) while facing the objects (the workspace
+  forward direction, 77.5 deg from base +x) and re-run; if up or
   the handedness is wrong the stance map does not match where you stand (`--axis-map`). Exit code 3.
 
-**Session procedure.** Stand beside the robot facing +x. Recenter the headset facing +x. Start
+**Session procedure.** Stand beside the robot facing the objects (the arm's home direction, `WORKSPACE_YAW`;
+`--workspace-yaw DEG` overrides it). Recenter the headset facing the same way. Start
 `teleop.py --robot-run --home-first` (4-DOF); confirm the homing move at the prompt, or home the arm
 yourself and start without the flag. Pass the home check and the alignment check. Grip, move a little,
 release. Only then work. Add `--tracking-report` to get the tracking statistics printed at exit. `--check --fake-controller` is the longer offline self-test (grip,
@@ -280,7 +282,11 @@ same APK to apply, but it is untested. The original VrApi APK is at
 `FakeRobot` runs on `SimRobot`. The arm is MuJoCo Menagerie's FR3 with the Panda hand attached at
 the flange (Menagerie's `franka_fr3` has no gripper); the EE site reproduces `O_T_EE` (flange +
 0.1034 m, hand rotated -45 deg), and at `HOME_Q` it lands on `HOME_POSE`. The robot base frame is
-the world origin, so sim and real coordinates agree.
+the world origin, so sim and real coordinates agree. The cell (`robot.py`, measured 2026-10-30): the
+usable tabletop is x -0.20..0.38, y -0.10..0.60 (`TABLE_X`, `TABLE_Y`; the sim table has the same extents),
+and joint 1 at home is turned by `WORKSPACE_YAW` = 77.5 deg so the arm faces that table. Tasks lay their
+objects out in the workspace frame (base frame yawed by `WORKSPACE_YAW`; `workspace_to_base()`), chosen by
+`scripts/workspace_layout.py` to keep every randomised object >= 8 cm from the table edges.
 
 ```bash
 /opt/homebrew/bin/python3.10 -m venv .venv            # or any Python 3.10-3.12
@@ -410,11 +416,14 @@ steps until the external vertical force (zeroed at the call; franky `O_F_ext_hat
 place objects. In `--real` mode, pressing Enter during a trial is a **software stop**: `robot.stop()` is
 called and the trial is recorded as `operator_stop`. It is not a substitute for the E-stop.
 
-On the NUC (brakes released, FCI active, hand on the E-stop):
+At the station (brakes released, FCI active, `FRANKA_AT_STATION=1` in a terminal opened at the E-stop):
 
 ```bash
-python agent/runner.py --real --robot-run --skill agent/skills/cup_on_scale_sonnet_v1.py \
-    --object-pose cup 0.47,-0.10,0.045 --object-pose scale 0.45,0.15,0.02 --trials 10
+python agent/runner.py --real --robot-run --skill agent/skills/cup_on_scale_sonnet_v2_honest.py \
+    --object-pose cup 0.19,0.37,0.045 --object-pose scale -0.059,0.428,0.02 --trials 10
+# the scanned cube onto the marker (poses are base-frame nominals from robot.py's workspace frame)
+python agent/runner.py --real --robot-run --task cube_on_target --skill agent/skills/cube_on_target_sonnet_zeroshot.py \
+    --object-pose cube 0.185,0.374,0.0145 --object-pose target -0.059,0.428,0.001 --global-dyn 0.1 --trials 5
 ```
 
 `agent/generated/` is gitignored, so the loop's `best_skill.py` is committed verbatim as

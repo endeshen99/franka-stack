@@ -16,7 +16,7 @@ from agent import skills_api as S  # noqa: E402
 from agent.runner import failure_mode, run_trial, run_trials  # noqa: E402
 from sim.sim_robot import SimRobot  # noqa: E402
 from tasks import make_task  # noqa: E402
-from tasks.cup_on_scale import CUP_X, CUP_Y, SCALE_CENTER, CupOnScale  # noqa: E402
+from tasks.cup_on_scale import CUP_X, CUP_Y, SCALE_CENTER, CupOnScale  # noqa: E402  (CUP_X/CUP_Y: workspace frame)
 
 REF_SKILL = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "agent", "reference_skill.py")
 
@@ -49,8 +49,10 @@ def test_reset_samples_within_ranges(task):
     for _ in range(30):
         task.reset(rng)
         p, q = task.get_object_pose("cup")
-        xs.append(p[0]); ys.append(p[1])
-        assert CUP_X[0] - 1e-6 <= p[0] <= CUP_X[1] + 1e-6 and CUP_Y[0] - 1e-6 <= p[1] <= CUP_Y[1] + 1e-6
+        w = R.base_to_workspace(p)                 # the reset box is axis-aligned with the workspace frame
+        xs.append(w[0]); ys.append(w[1])
+        assert CUP_X[0] - 1e-6 <= w[0] <= CUP_X[1] + 1e-6 and CUP_Y[0] - 1e-6 <= w[1] <= CUP_Y[1] + 1e-6
+        assert R.TABLE_X[0] < p[0] < R.TABLE_X[1] and R.TABLE_Y[0] < p[1] < R.TABLE_Y[1], "on the real table rectangle"
         assert abs(p[2] - 0.045) < 2e-3, "upright on the table"
         st = task.robot.get_state()
         assert np.allclose(st["q"], R.HOME_Q, atol=5e-3) and st["gripper_width"] > 0.079

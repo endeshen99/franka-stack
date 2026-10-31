@@ -10,7 +10,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import teleop as T  # noqa: E402
-from robot import FakeRobot  # noqa: E402
+from robot import WORKSPACE_YAW, FakeRobot, rot_z  # noqa: E402
 
 
 class ScriptedController:
@@ -27,10 +27,12 @@ class ScriptedController:
         pass
 
 
-def make(cfg=None):
+def make(cfg=None, workspace_yaw=0.0):
     robot = FakeRobot(verbose=False).connect()
     ctrl = ScriptedController()
-    tp = T.Teleop(robot, ctrl, cfg or T.TeleopConfig(alpha=1.0), verbose=False)
+    cfg = cfg or T.TeleopConfig(alpha=1.0)
+    cfg.workspace_yaw = workspace_yaw            # default: the stance map alone (hand forward = base +x)
+    tp = T.Teleop(robot, ctrl, cfg, verbose=False)
     # these tests teleport the scripted controller on purpose; the controller-jump guard has its own tests
     tp.cfg.ctrl_jump_m = tp.cfg.ctrl_jump_deg = 0.0
     return robot, ctrl, tp
@@ -44,6 +46,22 @@ def test_axis_map_default_matches_operator_beside_robot_facing_plus_x():
     assert np.allclose(R @ [1, 0, 0], [0, -1, 0])   # headset right  (+x) -> base -y
     assert np.allclose(R @ [0, 1, 0], [0, 0, 1])    # headset up     (+y) -> base +z
     assert np.allclose(R @ R.T, np.eye(3)) and np.isclose(np.linalg.det(R), 1.0)
+
+
+def test_workspace_yaw_turns_hand_forward_toward_the_objects():
+    # robot.py: the arm faces the table box at home (joint 1 = WORKSPACE_YAW); hand forward follows that direction
+    assert math.isclose(T.TeleopConfig().workspace_yaw, WORKSPACE_YAW)
+    robot, ctrl, tp = make(T.TeleopConfig(alpha=1.0, pos_scale=0.5), workspace_yaw=WORKSPACE_YAW)
+    assert np.allclose(tp.R_hb, rot_z(WORKSPACE_YAW) @ T.axis_map_to_matrix(T.DEFAULT_AXIS_MAP))
+    ee0 = robot.get_state()["ee_pose"].copy()
+    ctrl.buttons["RG"] = True
+    tp._input_step(time.time())
+    ctrl.pose[:3, 3] = [0.0, 0.0, -0.10]
+    tp._input_step(time.time())
+    raw = tp.s.raw_target
+    d = raw[:3, 3] - ee0[:3, 3]
+    assert np.allclose(d, rot_z(WORKSPACE_YAW) @ [0.05, 0, 0], atol=1e-9), "forward 10 cm * 0.5 along the workspace forward axis"
+    assert np.allclose(tp.to_workspace(d), [0.05, 0, 0], atol=1e-9)
 
 
 def test_rotvec_roundtrip():

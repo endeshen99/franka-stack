@@ -14,10 +14,15 @@ def run():
     place_z = marker_top + 0.02
     hover = 0.10
 
-    # align the fingers with the cube's faces: yaw of the cube about z, folded into [-45, 45) deg
-    x, y, z, w = cube_quat
-    yaw = math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))
-    yaw = (yaw + math.pi / 4) % (math.pi / 2) - math.pi / 4
+    # align the fingers with the cube's faces: the cube is symmetric every 90 deg, so fold its yaw into
+    # [-45, 45) deg of the gripper's CURRENT yaw (at home the arm faces the objects, robot.py WORKSPACE_YAW);
+    # folding around base +x instead would wind joint 7 toward its limit
+    def yaw_of(q):
+        x, y, z, w = q
+        return math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))
+    _, ee_quat = get_ee_pose()
+    yaw_ee = yaw_of(ee_quat)
+    yaw = yaw_ee + ((yaw_of(cube_quat) - yaw_ee + math.pi / 4) % (math.pi / 2) - math.pi / 4)
     # top-down orientation is quat_xyzw (1, 0, 0, 0) = a half turn about x; rotating it about the base z axis by
     # yaw gives q = qz(yaw) * qx(pi) = (cos(yaw/2), sin(yaw/2), 0, 0) in xyzw
     c, s = math.cos(yaw / 2), math.sin(yaw / 2)

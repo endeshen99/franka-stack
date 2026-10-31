@@ -4,6 +4,18 @@ Conventions: robot base frame = world origin; +x away from the base
 connectors (logo side), +z up. Poses in meters. One "evaluation" = N
 trials with independent resets; success rate = successes / N.
 
+Cell layout (robot.py, measured 2026-10-30): the usable tabletop is the rectangle
+x -0.20..0.38, y -0.10..0.60 (TABLE_X x TABLE_Y) at z = TABLE_Z (0 until measured);
+the sim table is built to the same extents, so "fell off the table" means the same
+in both worlds. Tasks lay their objects out in the WORKSPACE frame = base frame
+yawed by WORKSPACE_YAW = 77.5 deg about z ("forward" along the yaw, "lateral" to
+its left), at the nominal reach WORKSPACE_REACH = 0.405 m; HOME_Q turns joint 1 by
+the same yaw so the arm faces the box at home. Chosen by scripts/workspace_layout.py:
+the full randomised cube+target box (and cup_on_scale's box) keeps >= 8.2 cm from
+every table edge (>= 3 cm required). Base-frame positions below are
+workspace_to_base(forward, lateral). The ChArUco board sits at (0.15, 0.38), 8.9 cm
+from the box centre (0.063, 0.401).
+
 ## cup_on_scale (v0, placeholder cylinder)
 
 Goal: pick up the cup and place it upright on the scale.
@@ -12,9 +24,10 @@ Objects:
 - cup: cylinder r=0.03 m, h=0.09 m, m=0.25 kg (placeholder for scanned cup)
 - scale: fixed box 0.10 x 0.10 x 0.02 m, top at table height + 0.02
 
-Reset distribution:
-- cup center: x ~ U(0.40, 0.55), y ~ U(-0.15, -0.05), upright, yaw ~ U(-pi, pi)
-- scale center: fixed at (0.45, 0.15); later randomized
+Reset distribution (workspace frame; reach d = WORKSPACE_REACH = 0.405):
+- cup center: forward ~ U(d - 0.05, d + 0.10), lateral ~ U(-0.15, -0.05), upright, yaw ~ U(-pi, pi)
+  (base frame: a box around (0.19, 0.37))
+- scale center: fixed at (d, +0.15) = base (-0.059, 0.428); later randomized
 - robot: HOME_Q, gripper open
 
 Success predicate (checked 1 s after the skill returns, robot stopped):
@@ -50,13 +63,15 @@ Objects:
 - cube: sim/assets/red_cube/red_cube.xml (Scaniverse scan, edge 0.029 m, m=0.016 kg
   ESTIMATED; body origin at the base centre, get_object_pose returns the centre)
 - target: flat marker 0.10 x 0.10 x 0.002 m (sim/assets/target_marker/target_marker.xml),
-  top at table_z + 0.002, at a typed pose (default centre (0.45, 0.15))
+  top at table_z + 0.002, at a typed pose (default: workspace (d, +0.15) = base (-0.059, 0.428))
 
-Parameters (constructor / typed on the real robot): table_z (default 0.0 = the sim
-table top), target_xy (0.45, 0.15), cube nominal (0.45, -0.10), reset_range 0.08.
+Parameters (constructor / typed on the real robot): table_z (default TABLE_Z), target_xy
+(base frame, default workspace (d, +0.15)), cube nominal (base frame, default workspace
+(d, -0.10) = (0.185, 0.374)), reset_range 0.08.
 
 Reset distribution:
-- cube centre: nominal + U(-0.08, 0.08) in x and y, upright on the table, yaw ~ U(-pi, pi)
+- cube centre: nominal + U(-0.08, 0.08) along and across the workspace forward axis
+  (the square is axis-aligned with the workspace frame), upright on the table, yaw ~ U(-pi, pi)
 - target: fixed at the typed pose
 - robot: HOME_Q, gripper open
 

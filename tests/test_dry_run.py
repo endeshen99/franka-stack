@@ -35,8 +35,10 @@ def test_ee_delta_to_pose_base_frame():
     T = R.HOME_POSE.copy()
     T2 = R.ee_delta_to_pose(T, dpos=[0.01, -0.02, 0.03], drot=[0, 0, math.pi / 2])
     assert np.allclose(T2[:3, 3], T[:3, 3] + [0.01, -0.02, 0.03])
-    # rotation about base z by 90 deg: base-frame x axis of EE (was +x) becomes +y
-    assert np.allclose(T2[:3, 0], [0, 1, 0], atol=1e-9)
+    # rotation about base z by 90 deg turns the EE's base-frame x axis by 90 deg (HOME_POSE itself is yawed by
+    # WORKSPACE_YAW, so it is not +x to begin with)
+    assert np.allclose(T2[:3, 0], R.rot_z(math.pi / 2) @ T[:3, 0], atol=1e-9)
+    assert np.allclose(R.rot_z(-R.WORKSPACE_YAW) @ T[:3, 0], [1, 0, 0], atol=1e-9), "at yaw 0 the EE x axis is base +x"
     # zero delta is identity
     assert np.allclose(R.ee_delta_to_pose(T, [0, 0, 0], [0, 0, 0]), T)
 

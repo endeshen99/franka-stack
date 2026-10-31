@@ -23,8 +23,8 @@
   "friction": null,
   "grasp_width": 0.06,
   "body_pos": [
-   0.45,
-   -0.25,
+   0.1853,
+   0.3738,
    0.0
   ],
   "out": "/Users/ende/robo/franka-stack/sim/assets",

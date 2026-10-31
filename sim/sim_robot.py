@@ -87,7 +87,9 @@ GRIPPER_MAX_FORCE = 70.0     # Franka Hand continuous force [N]
 
 # Wrist camera: Intel RealSense D405 on the hand. UNCALIBRATED-NOMINAL: 5 cm behind the flange along the
 # hand's -z, 6 cm to the camera side (+x of the hand), looking along the gripper approach axis (+z of the
-# hand). HFOV 87 deg at 640x480 -> fovy 70.9 deg; valid depth 0.07-0.50 m (enforced by sim/depth_noise.py).
+# hand). Intrinsics: the D405's colour intrinsics were NOT recorded on the real camera (real2sim/cameras.md says to
+# read them from pyrealsense2 at run time), so the DATASHEET field of view is used: 87 x 58 deg (H x V) at 1280x720,
+# i.e. fovy 58 deg at the real stream size; valid depth 0.07-0.50 m (enforced by sim/depth_noise.py).
 WRIST_CAM_POS = (0.06, 0.0, -0.05)
 WRIST_CAM_QUAT = (0.0, 1.0, 0.0, 0.0)     # wxyz: 180 deg about x -> camera -z (its view axis) = hand +z
 #: real2sim/calibrate.py --apply-to-sim stores the calibrated wrist camera pose (hand frame) under "sim" here;
@@ -109,8 +111,8 @@ def wrist_camera_pose(calib_path: Optional[str] = None) -> tuple:
         except (OSError, ValueError) as exc:  # a broken file must not break the sim
             print(f"[SimRobot] ignoring unreadable calibration {path}: {exc}")
     return tuple(WRIST_CAM_POS), tuple(WRIST_CAM_QUAT), "nominal"
-WRIST_CAM_FOVY = 70.9
-WRIST_CAM_RES = (640, 480)
+WRIST_CAM_FOVY = 58.0          # datasheet vertical FOV (see above); replace with 2*atan(h/2/fy) once recorded
+WRIST_CAM_RES = (1280, 720)
 WRIST_DEPTH_RANGE = (0.07, 0.50)
 CAMERAS = {"shoulder": "ZED 2i, tabletop, nominal pose", "wrist": "RealSense D405 on the hand, nominal pose"}
 

@@ -43,6 +43,7 @@ def make(robot=None, **cfg):
     cfg.setdefault("controller_timeout_s", 10.0)
     cfg.setdefault("ctrl_jump_m", 0.0)            # the leash tests teleport the hand 10 cm on purpose
     cfg.setdefault("ctrl_jump_deg", 0.0)
+    cfg.setdefault("workspace_yaw", 0.0)          # the stance map alone: hand forward = base +x
     tp = T.Teleop(robot, ctrl, T.TeleopConfig(**cfg), verbose=False)
     return robot, ctrl, tp
 
