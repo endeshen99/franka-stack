@@ -372,6 +372,8 @@ class ScriptedCheckController:
         self.anchor = self.home.copy()   # hand position when the current phase started
         self.grip = False
         self.lost = False                # True: the hand teleports 60 cm mid-sweep (headset tracking lost)
+        self.wrong_first = 0             # N: the first N attempts of every forward/left/up step go along the wrong axis
+        self._phase_counts: Dict[str, int] = {}
         # real tracking jitters at the sub-mm level; without it the stale-pose watchdog
         # (controller_timeout_s) would drop the clutch while the fake hand is still
         self.jitter = jitter_m
@@ -380,6 +382,7 @@ class ScriptedCheckController:
     def set_phase(self, name: str) -> None:
         self.phase, self.t_phase = name, time.time()
         self.anchor = self.pos.copy()
+        self._phase_counts[name] = self._phase_counts.get(name, 0) + 1
 
     @staticmethod
     def _ramp(t: float, t0: float, dur: float) -> float:
@@ -393,7 +396,10 @@ class ScriptedCheckController:
         if p == "grip":
             self.grip = t > self.reaction
         elif p in ("forward", "left", "up"):
-            pos += self.axes[p] * self.HAND * self._ramp(t, self.reaction, 1.5)
+            axis = self.axes[p]
+            if self._phase_counts.get(p, 1) <= self.wrong_first:      # a flubbed attempt: mostly the wrong axis
+                axis = 0.4 * axis + self.axes["up" if p != "up" else "forward"]
+            pos += axis * self.HAND * self._ramp(t, self.reaction, 1.5)
             self.grip = True
         elif p == "still":
             pass                         # hold where the hand is (jitter only)
@@ -1447,9 +1453,11 @@ class AlignmentCheck:
 
     HAND_MIN_M = 0.06
     COUNTDOWN_S = 2.0
+    ATTEMPTS = 3             # a failed or timed-out move is simply redone; only the last attempt counts
 
-    def __init__(self, tp: Teleop, timeout: float = 30.0) -> None:
+    def __init__(self, tp: Teleop, timeout: float = 30.0, attempts: Optional[int] = None) -> None:
         self.tp, self.timeout = tp, timeout
+        self.attempts = int(attempts or self.ATTEMPTS)
         self.results: List[StepResult] = []
 
     def _phase(self, name: str) -> None:
@@ -1461,9 +1469,18 @@ class AlignmentCheck:
             return None if self.tp.s.last_pose is None else self.tp.s.last_pose[:3, 3].copy()
 
     def step(self, n: int, name: str, text: str, desired: int) -> None:
+        for attempt in range(1, self.attempts + 1):
+            self._step_once(n, name, text, desired, attempt)
+            if self.results[-1].passed or self.tp.s.stop_requested:
+                return
+            if attempt < self.attempts:
+                self.results.pop()
+                print(f"   retry {attempt + 1}/{self.attempts}: one flat, single-axis move of ~10 cm, from rest")
+
+    def _step_once(self, n: int, name: str, text: str, desired: int, attempt: int = 1) -> None:
         self.tp.step_id = f"align_{name}"
-        print(f"\n[align {n}/3] {text}")
-        for k in range(int(round(self.COUNTDOWN_S)), 0, -1):
+        print(f"\n[align {n}/3] {text}" if attempt == 1 else f"[align {n}/3, attempt {attempt}] {text}")
+        for k in range(int(round(self.COUNTDOWN_S)) if attempt == 1 else 1, 0, -1):
             print(f"   get ready... {k}")
             time.sleep(1.0)
         t0 = time.time()
@@ -1565,10 +1582,21 @@ class TrackingCheck:
     MIN_RATE_HZ = 20.0       # distinct pose updates per second while still (the stream runs at 30-60 Hz)
     SWEEP_MIN_M = 0.15       # the slow sweep must get at least this far from the start
     RETURN_MAX_M = 0.03      # and come back this close to it
+    ATTEMPTS = 3             # a failed step is simply redone; only the last attempt counts
 
-    def __init__(self, tp: Teleop, timeout: float = 30.0) -> None:
+    def __init__(self, tp: Teleop, timeout: float = 30.0, attempts: Optional[int] = None) -> None:
         self.tp, self.timeout = tp, timeout
+        self.attempts = int(attempts or self.ATTEMPTS)
         self.results: List[StepResult] = []
+
+    def _with_retries(self, fn, hint: str) -> None:
+        for attempt in range(1, self.attempts + 1):
+            fn()
+            if self.results[-1].passed or self.tp.s.stop_requested:
+                return
+            if attempt < self.attempts:
+                self.results.pop()
+                print(f"   retry {attempt + 1}/{self.attempts}: {hint}")
 
     def _phase(self, name: str) -> None:
         if hasattr(self.tp.ctrl, "set_phase"):
@@ -1665,9 +1693,9 @@ class TrackingCheck:
         print("TRACKING CHECK  (is the headset tracking the controller? nothing is commanded)")
         print("=" * 78)
         try:
-            self.step_still()
+            self._with_retries(self.step_still, "hold the controller still, arm supported if it helps")
             if self.results and self.results[-1].passed:
-                self.step_sweep()
+                self._with_retries(self.step_sweep, "one slow move of ~20 cm out and back to where it started")
         finally:
             with tp._lock:
                 tp.s.align_mode = False
@@ -2180,6 +2208,7 @@ def main(argv=None) -> int:
     ap.add_argument("--calib-file", default=DEFAULT_CALIB_FILE,
                     help="retired teleop_calib.json: only inspected to warn if it still exists")
     ap.add_argument("--step-timeout", type=float, default=30.0, help="--check / alignment: seconds per step")
+    ap.add_argument("--check-attempts", type=int, default=3, help="tracking / alignment checks: attempts per step before refusing to start")
     ap.add_argument("--log", default=None, metavar="PATH",
                     help="CSV log, one row per servo tick (default: logs/teleop_YYYYmmdd_HHMMSS.csv)")
     ap.add_argument("--input-hz", type=float, default=60.0)
@@ -2304,14 +2333,14 @@ def main(argv=None) -> int:
     if align or track:
         tp.start()
     if track:
-        if not TrackingCheck(tp, timeout=args.step_timeout).run():
+        if not TrackingCheck(tp, timeout=args.step_timeout, attempts=args.check_attempts).run():
             tp.shutdown()
             robot.close()
             return 3
     else:
         print("[teleop] tracking check skipped" + (" (synthetic controller)" if args.fake_controller else " (--no-tracking-check)"))
     if align:
-        if not AlignmentCheck(tp, timeout=args.step_timeout).run():
+        if not AlignmentCheck(tp, timeout=args.step_timeout, attempts=args.check_attempts).run():
             tp.shutdown()
             robot.close()
             return 3

@@ -147,7 +147,8 @@ measured EE pose are latched as a pair; the target is the latched EE pose plus t
   flag, so this is how a headset that is not tracking is caught: lying on its back or with the lenses covered
   it re-solves its own position and the controller teleports 50-70 cm with the stream still at 30 Hz
   (2026-11-29). On failure it names the cause and the fix (wear the headset, or stand it upright facing you
-  with the lenses clear, lights on, wait 10 s after moving it, keep the controller in front of it). Exit code 3.
+  with the lenses clear, lights on, wait 10 s after moving it, keep the controller in front of it). Exit code 3. Each
+  step gets `--check-attempts` 3 tries (a shorter countdown and a hint on a retry); only the last attempt counts.
 * Alignment check (default with a real controller; `--no-align` skips): before the clutch can ever
   engage, move the hand forward / left / up ~10 cm with the grip *not* held. Each displacement mapped
   through the stance map must be dominated by robot +x / +y / +z, i.e. the directions as you experience

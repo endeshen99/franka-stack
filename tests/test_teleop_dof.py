@@ -299,6 +299,42 @@ def test_tracking_check_fails_when_the_controller_teleports_mid_sweep():
     assert "still  PASS" in out and "sweep  FAIL" in out
 
 
+def test_alignment_retries_a_flubbed_move_and_passes_on_the_second_attempt():
+    robot = FakeRobot(verbose=False).connect()
+    ctrl = T.ScriptedCheckController(reaction_s=0.1, axis_map=T.BESIDE_AXIS_MAP)
+    ctrl.wrong_first = 1                                    # first attempt of every axis step goes mostly up
+    tp = T.Teleop(robot, ctrl, T.TeleopConfig(axis_map=T.BESIDE_AXIS_MAP, input_hz=120.0), verbose=False)
+    T.AlignmentCheck.COUNTDOWN_S = 0.0
+    tp.start()
+    try:
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            ok = T.AlignmentCheck(tp, timeout=6.0, attempts=3).run()
+    finally:
+        tp.shutdown()
+    out = buf.getvalue()
+    assert ok, out
+    assert out.count("retry 2/3") == 3 and "attempt 2" in out, out       # every step flubbed once, then passed
+    assert out.count("FAIL") == 3 and out.count("PASS") == 3 and "retry 3" not in out
+
+
+def test_alignment_gives_up_after_the_configured_attempts():
+    robot = FakeRobot(verbose=False).connect()
+    ctrl = T.ScriptedCheckController(reaction_s=0.1, axis_map=T.BESIDE_AXIS_MAP)
+    ctrl.wrong_first = 5
+    tp = T.Teleop(robot, ctrl, T.TeleopConfig(axis_map=T.BESIDE_AXIS_MAP, input_hz=120.0), verbose=False)
+    T.AlignmentCheck.COUNTDOWN_S = 0.0
+    tp.start()
+    try:
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            ok = T.AlignmentCheck(tp, timeout=6.0, attempts=2).run()
+    finally:
+        tp.shutdown()
+    out = buf.getvalue()
+    assert not ok and "ALIGNMENT FAILED" in out and out.count("retry 2/2") == 3 and "retry 3" not in out
+
+
 def test_alignment_passes_from_the_beside_stance_and_commands_nothing():
     ok, out, servo_calls, tp = _run_alignment(T.BESIDE_AXIS_MAP)
     assert ok, out
