@@ -213,6 +213,50 @@ _FR3_DQ_ENV_A = np.array([0.30, 0.20, 0.20, 0.30, 0.35, 0.35, 0.35])
 _FR3_DQ_ENV_K = np.array([12.0, 5.17, 7.00, 8.00, 34.0, 11.0, 34.0])
 
 
+# FR3 kinematics (Craig's modified DH as published by Franka; flange 0.107 m beyond joint 7; the standard Hand's EE
+# frame 0.1034 m further along z, turned -45 deg about it). Validated against 142 logged (q, O_T_EE) pairs from the
+# arm on 2026-11-29: 0.06 mm / 0.12 deg worst case. Used for the teleop joint-limit guard (a Jacobian column tells
+# which Cartesian push drives a given joint), never to command the arm: the robot reports its own pose.
+FR3_DH = ((0.0, 0.333, 0.0), (0.0, 0.0, -math.pi / 2), (0.0, 0.316, math.pi / 2), (0.0825, 0.0, math.pi / 2),
+          (-0.0825, 0.384, -math.pi / 2), (0.0, 0.0, math.pi / 2), (0.088, 0.0, math.pi / 2))   # (a, d, alpha)
+FR3_FLANGE_D = 0.107
+HAND_F_T_EE = np.array([[math.cos(-math.pi / 4), -math.sin(-math.pi / 4), 0.0, 0.0],
+                        [math.sin(-math.pi / 4), math.cos(-math.pi / 4), 0.0, 0.0],
+                        [0.0, 0.0, 1.0, 0.1034],
+                        [0.0, 0.0, 0.0, 1.0]])
+
+
+def _dh(a: float, d: float, alpha: float, theta: float) -> np.ndarray:
+    ca, sa, ct, st = math.cos(alpha), math.sin(alpha), math.cos(theta), math.sin(theta)
+    return np.array([[ct, -st, 0.0, a], [st * ca, ct * ca, -sa, -d * sa], [st * sa, ct * sa, ca, d * ca], [0.0, 0.0, 0.0, 1.0]])
+
+
+def fr3_fk(q, F_T_EE: Optional[np.ndarray] = None, _frames: bool = False):
+    """EE pose (4x4, base frame) at joint positions ``q``; ``F_T_EE`` defaults to the standard Hand's EE frame."""
+    q = np.asarray(q, dtype=float).reshape(7)
+    T = np.eye(4)
+    frames = [T]
+    for (a, d, alpha), th in zip(FR3_DH, q):
+        T = T @ _dh(a, d, alpha, th)
+        frames.append(T)
+    T = T @ _dh(0.0, FR3_FLANGE_D, 0.0, 0.0) @ (HAND_F_T_EE if F_T_EE is None else F_T_EE)
+    return (T, frames) if _frames else T
+
+
+def fr3_jacobian(q, F_T_EE: Optional[np.ndarray] = None) -> np.ndarray:
+    """Geometric (zero) Jacobian 6x7 at the EE point in the base frame: rows 0-2 linear, 3-5 angular, so that
+    ``J @ dq`` is the EE twist and ``J.T @ wrench`` the joint torques of a Cartesian wrench at the EE."""
+    T_ee, frames = fr3_fk(q, F_T_EE, _frames=True)
+    p = T_ee[:3, 3]
+    J = np.zeros((6, 7))
+    for i in range(7):
+        z = frames[i + 1][:3, 2]           # joint i rotates about the z axis of frame i (modified DH: after its own transform)
+        o = frames[i + 1][:3, 3]
+        J[:3, i] = np.cross(z, p - o)
+        J[3:, i] = z
+    return J
+
+
 def fr3_joint_velocity_limits(q) -> Tuple[np.ndarray, np.ndarray]:
     """(lower, upper) joint velocity limits [rad/s] at joint positions ``q`` (lower <= 0 <= upper), libfranka's
     FR3 position-dependent envelope: ``upper = min(DQ_MAX, max(0, -a + sqrt(k * (q_max - q))))`` and the mirror

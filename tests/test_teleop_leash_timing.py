@@ -202,7 +202,8 @@ def test_fr3_velocity_envelope_matches_libfranka_and_collapses_at_a_position_lim
 
 def test_dq_leash_uses_the_position_dependent_limit_toward_a_joint_limit_only():
     robot = DqFake(verbose=False, servo_alpha=0.1).connect()
-    robot, ctrl, tp = make(robot, pos_scale=1.0, leash_m=0.03, max_step_m=1.0, dq_leash_start=0.5, dq_leash_full=0.8)
+    robot, ctrl, tp = make(robot, pos_scale=1.0, leash_m=0.03, max_step_m=1.0, dq_leash_start=0.5, dq_leash_full=0.8,
+                           qlim_soft_deg=0.0)               # the velocity leash alone (the limit guard has its own tests)
     engage(ctrl, tp)
     ctrl.pose[:3, 3] += [0, 0, -0.10]
     tp._input_step(time.time())
@@ -271,8 +272,9 @@ def test_leashes_keep_serving_the_frozen_target_after_the_grip_is_released():
     assert tp.s.dq_leash_active and tp.s.dq_leash_joint == 5 and tp.s.dq_leash_count == 1
     assert np.linalg.norm(new[:3, 3] - actual[:3, 3]) < np.linalg.norm(goal[:3, 3] - actual[:3, 3]) - 1e-6
     assert np.allclose(tp.s.target, goal), "the frozen goal is not rewritten by the leash"
-    # calm again: the goal is reached
+    # calm again (and the joint back in range): the goal is reached
     robot.dq[:] = 0.0
+    robot._q = T.HOME_Q.copy()
     for _ in range(300):
         tp._servo_step()
     assert np.linalg.norm(robot.get_state()["ee_pose"][:3, 3] - goal[:3, 3]) < 1e-3
@@ -302,6 +304,78 @@ def test_frankaarm_stop_after_a_reflex_does_not_raise():
     with contextlib.redirect_stdout(io.StringIO()) as buf:
         arm._end_tracking()                                 # must swallow the reflex and clear the tracking motion
     assert arm._tracking is None and "already ended" in buf.getvalue()
+
+
+def test_fr3_kinematics_match_home_pose_and_finite_difference_jacobian():
+    Th = R.fr3_fk(T.HOME_Q)
+    assert np.allclose(Th[:3, 3], [0.307, 0.0, 0.487], atol=2e-3), Th[:3, 3]
+    assert np.allclose(Th[:3, 2], [0, 0, -1], atol=1e-3), "fingers down at home"
+    q = T.HOME_Q + np.array([0.3, -0.2, 0.1, 0.4, -0.5, 0.2, 0.6])
+    J = R.fr3_jacobian(q)
+    eps = 1e-6
+    for j in range(7):
+        dq = np.zeros(7); dq[j] = eps
+        Tp, Tm = R.fr3_fk(q + dq), R.fr3_fk(q - dq)
+        v = (Tp[:3, 3] - Tm[:3, 3]) / (2 * eps)
+        w = T.matrix_to_rotvec(Tp[:3, :3] @ Tm[:3, :3].T) / (2 * eps)
+        assert np.allclose(J[:3, j], v, atol=1e-5) and np.allclose(J[3:, j], w, atol=1e-5), f"joint {j + 1}"
+
+
+def test_joint_limit_guard_holds_then_pushes_out_and_never_touches_the_way_out():
+    robot, ctrl, tp = make(k_trans=600.0, k_rot=30.0, qlim_soft_deg=15.0, qlim_hard_deg=5.0, qlim_push=0.1)
+    K = np.array([600.0] * 3 + [30.0] * 3)
+    def tau(lead, q, j):
+        return float(R.fr3_jacobian(q)[:, j] @ (K * lead))
+    # far from every limit: untouched
+    lead = np.array([0.02, 0.0, 0.0, 0.0, 0.1, 0.0])
+    out, j, mode = tp._joint_limit_guard(lead.copy(), T.HOME_Q.copy())
+    assert j == -1 and mode == "" and np.array_equal(out, lead)
+    # joint 6 10 deg from its upper limit (between soft and hard): the toward-limit torque is halved
+    q = T.HOME_Q.copy(); q[5] = R.FR3_Q_MAX[5] - math.radians(10.0)
+    u = R.fr3_jacobian(q)[:, 5]
+    lead_in = 0.02 * u / np.linalg.norm(u)                  # a lead that drives joint 6 positive (toward the limit)
+    assert tau(lead_in, q, 5) > 0
+    out, j, mode = tp._joint_limit_guard(lead_in.copy(), q)
+    assert j == 5 and mode == "hold" and np.isclose(tau(out, q, 5), 0.5 * tau(lead_in, q, 5), rtol=1e-6)
+    # the same lead the other way (away from the limit): untouched
+    out, j, mode = tp._joint_limit_guard(-lead_in.copy(), q)
+    assert mode == "" and np.array_equal(out, -lead_in)
+    # 3 deg from the limit: pushed out with 5 % of 12 Nm, whatever the hand asks
+    q[5] = R.FR3_Q_MAX[5] - math.radians(3.0)
+    for lead in (lead_in, -lead_in, np.zeros(6)):
+        out, j, mode = tp._joint_limit_guard(lead.copy(), q)
+        assert j == 5 and mode == "push" and np.isclose(tau(out, q, 5), -0.1 * 12.0, rtol=1e-6)
+    # past the limit too
+    q[5] = R.FR3_Q_MAX[5] + math.radians(4.0)
+    out, j, mode = tp._joint_limit_guard(lead_in.copy(), q)
+    assert mode == "push" and tau(out, q, 5) < 0
+    # a LOWER limit: joint 4 (elbow) near -3.05 -> the push is positive, 5 % of 87 Nm
+    q = T.HOME_Q.copy(); q[3] = R.FR3_Q_MIN[3] + math.radians(2.0)
+    out, j, mode = tp._joint_limit_guard(np.zeros(6), q)
+    assert j == 3 and mode == "push" and np.isclose(tau(out, q, 3), +0.1 * 87.0, rtol=1e-6)
+
+
+def test_joint_limit_guard_acts_in_the_servo_step_and_is_logged(tmp_path):
+    robot = DqFake(verbose=False, servo_alpha=0.1).connect()
+    robot, ctrl, tp = make(robot, pos_scale=1.0, leash_m=0.03, max_step_m=1.0)
+    engage(ctrl, tp)
+    ctrl.pose[:3, 3] += [0, 0, -0.10]
+    tp._input_step(time.time())
+    robot._q = T.HOME_Q.copy(); robot._q[5] = R.FR3_Q_MAX[5] - math.radians(2.0)
+    with contextlib.redirect_stdout(io.StringIO()) as buf:
+        new = tp._servo_step()
+    assert tp.s.qlim_mode == "push" and tp.s.qlim_joint == 5 and tp.s.qlim_count == 1
+    assert "JOINT-LIMIT GUARD: joint 6 is 2 deg from its position limit" in buf.getvalue()
+    st = tp._status(1.0, 60.0, 30.0)
+    assert "qlim=j6(push)" in st and "tilt=" in st
+    with contextlib.redirect_stdout(io.StringIO()) as buf:
+        rc = T.main(["--dry-run", "--fake-controller", "--duration", "0.5", "--qlim-soft-deg", "12", "--log", str(tmp_path / "l.csv"),
+                     "--tracking-report"])
+    out = buf.getvalue()
+    assert rc == 0 and "joint-limit guard 12/5 deg" in out and "joint-limit guard: 0 servo ticks" in out
+    with open(tmp_path / "l.csv", newline="") as fh:
+        rows = list(csv.DictReader(fh))
+    assert "qlim_count" in rows[0] and "tilt_deg" in rows[0] and abs(float(rows[-1]["tilt_deg"])) < 1.0
 
 
 def test_dq_leash_also_removes_the_rotation_lead_in_6dof_and_zero_disables():
