@@ -398,13 +398,17 @@ class ScriptedCheckController:
 
     HAND = 0.10  # m, requested hand travel per axis step
 
-    def __init__(self, reaction_s: float = 0.4, jitter_m: float = 2e-4, axis_map: str = BESIDE_AXIS_MAP) -> None:
+    def __init__(self, reaction_s: float = 0.4, jitter_m: float = 2e-4, axis_map: str = BESIDE_AXIS_MAP,
+                 frame_yaw_deg: float = 0.0) -> None:
         self.phase, self.t_phase = "idle", time.time()
         self.reaction = reaction_s
         # hand moves in the headset frame of the operator this map describes (default: a headset recentred facing
-        # the reach direction, forward = -z); --check passes them to the configured map so the self-test is map-agnostic
+        # the reach direction, forward = -z); --check passes them to the configured map so the self-test is map-agnostic.
+        # frame_yaw_deg: the headset's tracking frame is yawed by this about the vertical (a true forward move is
+        # reported rotated by it), which the alignment check must detect and correct.
         R = axis_map_to_matrix(axis_map)                     # headset -> workspace
-        self.axes = {"forward": R.T @ np.array([1.0, 0, 0]), "left": R.T @ np.array([0, 1.0, 0]), "up": R.T @ np.array([0, 0, 1.0])}
+        Ry = rot_z(math.radians(frame_yaw_deg))
+        self.axes = {"forward": R.T @ Ry @ np.array([1.0, 0, 0]), "left": R.T @ Ry @ np.array([0, 1.0, 0]), "up": R.T @ np.array([0, 0, 1.0])}
         self.home = np.array([0.1, 1.2, -0.4])
         self.pos = self.home.copy()      # current (un-jittered) hand position
         self.anchor = self.home.copy()   # hand position when the current phase started
@@ -567,6 +571,8 @@ class TeleopConfig:
     qlim_push: float = QLIM_PUSH
     k_trans: float = DEFAULT_K_TRANS         # impedance gains, as configured on the robot (the guard's torque model)
     k_rot: float = DEFAULT_K_ROT
+    headset_yaw: float = 0.0                 # per-session yaw correction of the headset tracking frame [rad] (--headset-yaw;
+                                             # the alignment check measures and applies it when the horizontal axes come out rotated)
     ctrl_jump_m: float = CTRL_JUMP_M   # controller-jump guard thresholds between consecutive input ticks (0 = off)
     ctrl_jump_deg: float = CTRL_JUMP_DEG
     z_min: Optional[float] = Z_MIN     # workspace floor for the commanded EE z [m]; None disables
@@ -649,9 +655,8 @@ class Teleop:
         self.servo_error_count = 0
         self.step_id = ""              # set by CheckMode; written to the log
         self.t_start = time.time()
-        self.R_map = axis_map_to_matrix(cfg.axis_map)                 # headset -> workspace (stance)
         self.R_ws = rot_z(cfg.workspace_yaw)                           # workspace -> base (robot.py WORKSPACE_YAW)
-        self.R_fixed = self.R_ws @ self.R_map                          # headset -> base
+        self.set_headset_yaw(cfg.headset_yaw)                          # sets R_map (headset -> workspace) and R_fixed
         self.s = TeleopState()
         self._lock = threading.Lock()
         self._running = False
@@ -669,6 +674,14 @@ class Teleop:
         self._qlim_last_print_t = 0.0
 
     # ---- frame handling -----------------------------------------------------------------
+    def set_headset_yaw(self, yaw_rad: float) -> None:
+        """Apply a yaw correction of the headset tracking frame (about the vertical): the Quest's frame is whatever
+        it last recentred to, so when the alignment check finds forward/left rotated by a consistent angle this
+        turns the stance map by the opposite angle for the session. Only valid between grips."""
+        self.cfg.headset_yaw = float(yaw_rad)
+        self.R_map = rot_z(self.cfg.headset_yaw) @ axis_map_to_matrix(self.cfg.axis_map)   # headset -> workspace
+        self.R_fixed = self.R_ws @ self.R_map                                              # headset -> base
+
     @property
     def R_hb(self) -> np.ndarray:
         """Headset -> base rotation: the stance axis map (headset -> workspace) followed by the workspace yaw
@@ -1337,6 +1350,7 @@ class StepResult:
     passed: Optional[bool]       # None = timeout / not evaluated
     measured: str
     axis_obs: Optional[Tuple[int, float]] = None   # (dominant base axis idx, sign) for axis steps
+    delta: Optional[np.ndarray] = None             # measured hand displacement in the workspace frame [m]
 
 
 def dominant_axis(d: np.ndarray) -> Tuple[int, float]:
@@ -1664,11 +1678,35 @@ class AlignmentCheck:
     HAND_MIN_M = 0.06
     COUNTDOWN_S = 2.0
     ATTEMPTS = 3             # a failed or timed-out move is simply redone; only the last attempt counts
+    YAW_MIN_DEG = 10.0       # a smaller rotation of the horizontal axes is operator wobble, not a yawed headset frame
+    YAW_AGREE_DEG = 25.0     # forward and left must imply the same yaw within this
 
-    def __init__(self, tp: Teleop, timeout: float = 30.0, attempts: Optional[int] = None) -> None:
+    def __init__(self, tp: Teleop, timeout: float = 30.0, attempts: Optional[int] = None, auto_yaw: bool = True) -> None:
         self.tp, self.timeout = tp, timeout
         self.attempts = int(attempts or self.ATTEMPTS)
+        self.auto_yaw = auto_yaw            # measure a consistent horizontal rotation, apply it, re-check once
+        self.yaw_applied_deg: Optional[float] = None
         self.results: List[StepResult] = []
+
+    def estimate_frame_yaw(self) -> Optional[float]:
+        """Yaw [rad] by which the measured forward/left moves are rotated about the vertical (None when the two
+        disagree, are too small, too vertical, or the rotation is below YAW_MIN_DEG)."""
+        by_name = {r.name: r for r in self.results if r.delta is not None}
+        ests = []
+        for name, expected in (("forward", 0.0), ("left", math.pi / 2)):
+            r = by_name.get(name)
+            if r is None:
+                return None
+            d = r.delta
+            horiz = math.hypot(d[0], d[1])
+            if horiz < 0.04 or abs(d[2]) > horiz:
+                return None
+            ests.append((math.atan2(d[1], d[0]) - expected + math.pi) % (2 * math.pi) - math.pi)
+        diff = (ests[0] - ests[1] + math.pi) % (2 * math.pi) - math.pi
+        if abs(diff) > math.radians(self.YAW_AGREE_DEG):
+            return None
+        yaw = math.atan2(sum(math.sin(e) for e in ests), sum(math.cos(e) for e in ests))
+        return yaw if abs(yaw) >= math.radians(self.YAW_MIN_DEG) else None
 
     def _phase(self, name: str) -> None:
         if hasattr(self.tp.ctrl, "set_phase"):
@@ -1719,7 +1757,7 @@ class AlignmentCheck:
                     ok = i == desired and sgn > 0
                     msg = (f"hand moved {np.linalg.norm(d_h) * 100:.1f} cm -> base {fmt_delta(d_b)}, "
                            f"expected +{AXIS_NAMES[desired]}, moved most along {'+' if sgn > 0 else '-'}{AXIS_NAMES[i]}")
-                    self.results.append(StepResult(name, ok, msg, obs))
+                    self.results.append(StepResult(name, ok, msg, obs, d_b.copy()))
                     print(f"   {'PASS' if ok else 'FAIL'}: {msg}")
                     return
             time.sleep(0.02)
@@ -1730,11 +1768,30 @@ class AlignmentCheck:
         print(f"   TIMEOUT: {self.results[-1].measured}")
 
     def run(self) -> bool:
+        ok = self._run_once()
+        if ok or not self.auto_yaw or self.yaw_applied_deg is not None:
+            return ok
+        yaw = self.estimate_frame_yaw()
+        if yaw is None:
+            return False
+        tp = self.tp
+        up_ok = len(self.results) == 3 and self.results[2].passed is True
+        print(f"[teleop] forward and left both came out rotated by {math.degrees(yaw):+.0f} deg about the vertical"
+              + (" (up is right)" if up_ok else "") + ": the headset's tracking frame is yawed relative to the robot. "
+              f"Applying a {-math.degrees(yaw):+.0f} deg headset-yaw correction for this session and re-checking "
+              f"(pass --headset-yaw {math.degrees(tp.cfg.headset_yaw - yaw):.0f} next time to start with it).")
+        tp.set_headset_yaw(tp.cfg.headset_yaw - yaw)
+        self.yaw_applied_deg = -math.degrees(yaw)
+        self.results = []
+        return self._run_once()
+
+    def _run_once(self) -> bool:
         tp = self.tp
         with tp._lock:
             tp.s.align_mode = True
         print("=" * 78)
-        print(f"ALIGNMENT CHECK  axis_map={tp.cfg.axis_map}  (operator {STANCE})")
+        print(f"ALIGNMENT CHECK  axis_map={tp.cfg.axis_map}  (operator {STANCE})"
+              + (f"  headset yaw {math.degrees(tp.cfg.headset_yaw):+.0f} deg" if tp.cfg.headset_yaw else ""))
         print("Stand where you will teleoperate. Do NOT hold the grip. Three hand moves of ~10 cm, nothing is commanded.")
         print("=" * 78)
         try:
@@ -1748,8 +1805,11 @@ class AlignmentCheck:
         ok = len(self.results) == 3 and all(r.passed for r in self.results)
         if ok:
             print(f"[teleop] alignment OK: forward/left/up -> workspace +x/+y/+z with axis_map={tp.cfg.axis_map} "
-                  f"(workspace yaw {math.degrees(tp.cfg.workspace_yaw):.1f} deg)")
+                  f"(workspace yaw {math.degrees(tp.cfg.workspace_yaw):.1f} deg"
+                  + (f", headset yaw {math.degrees(tp.cfg.headset_yaw):+.0f} deg" if tp.cfg.headset_yaw else "") + ")")
             return True
+        if self.auto_yaw and self.yaw_applied_deg is None and self.estimate_frame_yaw() is not None:
+            return False                        # run() prints the yaw finding and re-checks; no failure banner yet
         obs = {k: r.axis_obs for k, r in zip(range(3), self.results) if r.axis_obs is not None}
         fit = suggest_axis_map(tp.cfg.axis_map, obs) if len(obs) == 3 else None
         up_ok = len(self.results) == 3 and self.results[2].passed is True
@@ -2446,6 +2506,9 @@ def main(argv=None) -> int:
     ap.add_argument("--workspace-yaw", type=float, default=math.degrees(WORKSPACE_YAW), metavar="DEG",
                     help="yaw of the workspace frame about base z (robot.py WORKSPACE_YAW): hand forward maps to this "
                          "direction, the one the arm faces at home")
+    ap.add_argument("--headset-yaw", type=float, default=0.0, metavar="DEG",
+                    help="yaw correction of the headset tracking frame about the vertical [deg]; the alignment check "
+                         "measures and applies one itself when forward/left come out rotated (and prints the value)")
     ap.add_argument("--axis-map", default=None,
                     help=f'headset->base axes, e.g. "{DEFAULT_AXIS_MAP}" (base:signed headset axis). '
                          f"Default: the stance map for an operator {STANCE}. The calib file is NOT read.")
@@ -2544,7 +2607,7 @@ def main(argv=None) -> int:
                        track_max_m=args.track_max_m, track_max_deg=args.track_max_deg, leash_m=args.leash_m,
                        dq_leash_start=args.dq_leash_start, dq_leash_full=args.dq_leash_full, leash_deg=args.leash_deg,
                        qlim_soft_deg=args.qlim_soft_deg, qlim_hard_deg=args.qlim_hard_deg, qlim_push=args.qlim_push,
-                       k_trans=args.k_trans, k_rot=args.k_rot,
+                       k_trans=args.k_trans, k_rot=args.k_rot, headset_yaw=math.radians(args.headset_yaw),
                        ctrl_jump_m=args.ctrl_jump_m, ctrl_jump_deg=args.ctrl_jump_deg,
                        z_min=None if args.no_z_min else args.z_min, auto_recover=args.auto_recover,
                        input_hz=args.input_hz, servo_hz=args.servo_hz,
@@ -2553,8 +2616,9 @@ def main(argv=None) -> int:
                        gripper_jog_segment_m=args.gripper_jog_segment_mm / 1000.0,
                        workspace_yaw=math.radians(args.workspace_yaw))
     print(f"[teleop] dof={args.dof} ({'translation + gripper; orientation LOCKED to the latched EE orientation' if args.dof == 4 else 'orientation relative to the controller orientation at the latch'})")
-    print(f"[teleop] axis_map={axis_map} (from {src}); workspace yaw {args.workspace_yaw:.1f} deg; "
-          f"R_hb (headset->base) =\n{np.round(rot_z(math.radians(args.workspace_yaw)) @ axis_map_to_matrix(axis_map), 4)}")
+    print(f"[teleop] axis_map={axis_map} (from {src}); workspace yaw {args.workspace_yaw:.1f} deg; headset yaw "
+          f"{args.headset_yaw:+.0f} deg; R_hb (headset->base) =\n"
+          f"{np.round(rot_z(math.radians(args.workspace_yaw)) @ rot_z(math.radians(args.headset_yaw)) @ axis_map_to_matrix(axis_map), 4)}")
     print(f"[teleop] speed caps: {caps['speed_mps']:.2f} m/s, {caps['rot_dps']:.0f} deg/s = {caps['step_m'] * 1000:.1f} mm / "
           f"{caps['step_deg']:.2f} deg per servo tick at {args.servo_hz:g} Hz (applied in the servo loop; smoothing alpha {args.alpha:g})")
     print(f"[teleop] guards: engage {args.engage_max_m * 1000:.0f} mm / {args.engage_max_deg:.0f} deg, "

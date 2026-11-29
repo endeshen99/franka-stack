@@ -162,6 +162,12 @@ measured EE pose are latched as a pair; the target is the latched EE pose plus t
   the arm comes back as soon as the hand does. The status line shows `dq=NN%(jN)` (and `(LEASH)` while held),
   the log has `dq_frac`, `dq_leash_count` and `q1..q7`, and the tracking report prints the held ticks and the
   peak fraction.
+* Headset yaw (`--headset-yaw DEG`, default 0): the Quest's tracking frame is whatever it last recentred to, and
+  a headset stood at an angle reports hand moves rotated about the vertical (station 2026-11-29 15:39/15:42:
+  forward came out at +49 deg, left at +44 deg, up fine, twice, recentring did not change it). When the
+  alignment check finds forward and left rotated by the same angle (within 25 deg, at least 10 deg) it applies
+  the opposite yaw to the stance map for the session, says so, prints the `--headset-yaw` value to start with
+  next time, and re-runs the three moves once to confirm. Nothing is baked into the axis map.
 * `--require-home` (default; `--no-require-home` to override): refuse to start unless all joints are
   within `--home-tol-deg 5` of HOME_Q, printing current vs expected joints.
 * `--home-first`: after connecting and before the home / alignment checks, print current vs HOME_Q, wait

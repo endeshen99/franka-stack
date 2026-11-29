@@ -335,6 +335,67 @@ def test_alignment_gives_up_after_the_configured_attempts():
     assert not ok and "ALIGNMENT FAILED" in out and out.count("retry 2/2") == 3 and "retry 3" not in out
 
 
+def test_alignment_measures_a_yawed_headset_frame_applies_the_correction_and_passes_on_the_recheck():
+    robot = FakeRobot(verbose=False).connect()
+    ctrl = T.ScriptedCheckController(reaction_s=0.1, axis_map=T.BESIDE_AXIS_MAP, frame_yaw_deg=45.0)
+    tp = T.Teleop(robot, ctrl, T.TeleopConfig(axis_map=T.BESIDE_AXIS_MAP, input_hz=120.0), verbose=False)
+    T.AlignmentCheck.COUNTDOWN_S = 0.0
+    tp.start()
+    try:
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            chk = T.AlignmentCheck(tp, timeout=6.0, attempts=1)
+            ok = chk.run()
+    finally:
+        tp.shutdown()
+    out = buf.getvalue()
+    assert ok, out
+    assert "rotated by +45 deg" in out and "Applying a -45 deg headset-yaw correction" in out and "--headset-yaw -45" in out, out
+    assert abs(math.degrees(tp.cfg.headset_yaw) + 45.0) < 1.0 and abs(chk.yaw_applied_deg + 45.0) < 1.0
+    assert out.count("ALIGNMENT CHECK") == 2 and "headset yaw -45 deg" in out and "ALIGNMENT FAILED" not in out
+    # the corrected map is what the clutch uses: a true forward move of the (yawed) hand maps to workspace +x
+    d_h = ctrl.axes["forward"]
+    assert np.allclose(tp.R_map @ d_h, [1.0, 0.0, 0.0], atol=5e-3)        # the scripted moves jitter by a fraction of a degree
+    # without auto-yaw the same session fails
+    robot2 = FakeRobot(verbose=False).connect()
+    ctrl2 = T.ScriptedCheckController(reaction_s=0.1, axis_map=T.BESIDE_AXIS_MAP, frame_yaw_deg=45.0)
+    tp2 = T.Teleop(robot2, ctrl2, T.TeleopConfig(axis_map=T.BESIDE_AXIS_MAP, input_hz=120.0), verbose=False)
+    tp2.start()
+    try:
+        with contextlib.redirect_stdout(io.StringIO()) as buf2:
+            ok2 = T.AlignmentCheck(tp2, timeout=6.0, attempts=1, auto_yaw=False).run()
+    finally:
+        tp2.shutdown()
+    assert not ok2 and "ALIGNMENT FAILED" in buf2.getvalue()
+    # --headset-yaw given up front: passes first time
+    robot3 = FakeRobot(verbose=False).connect()
+    ctrl3 = T.ScriptedCheckController(reaction_s=0.1, axis_map=T.BESIDE_AXIS_MAP, frame_yaw_deg=45.0)
+    tp3 = T.Teleop(robot3, ctrl3, T.TeleopConfig(axis_map=T.BESIDE_AXIS_MAP, input_hz=120.0, headset_yaw=math.radians(-45.0)), verbose=False)
+    tp3.start()
+    try:
+        with contextlib.redirect_stdout(io.StringIO()) as buf3:
+            ok3 = T.AlignmentCheck(tp3, timeout=6.0, attempts=1).run()
+    finally:
+        tp3.shutdown()
+    assert ok3 and buf3.getvalue().count("ALIGNMENT CHECK") == 1
+
+
+def test_frame_yaw_estimate_rejects_disagreement_wobble_and_vertical_moves():
+    tp = T.Teleop(FakeRobot(verbose=False).connect(), None, T.TeleopConfig(), verbose=False)
+    chk = T.AlignmentCheck(tp, timeout=1.0)
+    def res(name, d, ok=False):
+        return T.StepResult(name, ok, "", None, np.asarray(d, dtype=float))
+    chk.results = [res("forward", [0.037, 0.042, 0.02]), res("left", [-0.044, 0.046, 0.004], True), res("up", [-0.03, 0, 0.05], True)]
+    est = chk.estimate_frame_yaw()
+    assert est is not None and 40 < math.degrees(est) < 50, est            # the 15:42 station numbers
+    chk.results = [res("forward", [0.06, 0.005, 0.0]), res("left", [0.0, 0.06, 0.0], True)]
+    assert chk.estimate_frame_yaw() is None, "5 deg is wobble"
+    chk.results = [res("forward", [0.0, 0.06, 0.0]), res("left", [0.06, 0.0, 0.0])]
+    assert chk.estimate_frame_yaw() is None, "forward +90, left -90: a mirror, not a yaw"
+    chk.results = [res("forward", [0.01, 0.01, 0.06]), res("left", [0.0, 0.06, 0.0], True)]
+    assert chk.estimate_frame_yaw() is None, "a mostly vertical move says nothing about yaw"
+
+
 def test_alignment_passes_from_the_beside_stance_and_commands_nothing():
     ok, out, servo_calls, tp = _run_alignment(T.BESIDE_AXIS_MAP)
     assert ok, out
@@ -342,10 +403,24 @@ def test_alignment_passes_from_the_beside_stance_and_commands_nothing():
     assert out.count("PASS") == 3 and not tp.s.align_mode
 
 
-def test_alignment_fails_loudly_when_the_headset_frame_does_not_match_the_map():
-    # a headset recentred facing +x under the 180 deg map (the station default): forward lands on -x
+def test_alignment_under_the_wrong_180deg_map_is_a_yaw_and_is_corrected_or_fails_loudly_without_auto_yaw():
+    # a headset recentred facing +x under the 180 deg map (the station default): forward lands on -x. That is a
+    # consistent 180 deg yaw, so the check corrects it for the session (the mapping is then identical to the
+    # BESIDE map) and passes on the re-check; nothing is commanded either way.
     ok, out, servo_calls, tp = _run_alignment(T.DEFAULT_AXIS_MAP)
-    assert not ok and servo_calls == []
-    assert "ALIGNMENT FAILED" in out and "forward" in out and "moved most along -x" in out
-    assert f"map that fits what you did: {T.BESIDE_AXIS_MAP}" in out
-    assert "headset tracking frame is yawed" in out, "up passed, horizontal rotated -> recenter advice"
+    assert ok and servo_calls == [] and tp.s.latch_count == 0, out
+    assert "moved most along -x" in out and "rotated by" in out and "180 deg" in out and out.count("ALIGNMENT CHECK") == 2
+    assert abs(abs(math.degrees(tp.cfg.headset_yaw)) - 180.0) < 2.0
+    # with auto-yaw off it still fails loudly and suggests the map / the recentre
+    robot = FakeRobot(verbose=False).connect()
+    ctrl = T.ScriptedCheckController(reaction_s=0.1)
+    tp2 = T.Teleop(robot, ctrl, T.TeleopConfig(axis_map=T.DEFAULT_AXIS_MAP, input_hz=120.0), verbose=False)
+    tp2.start()
+    try:
+        with contextlib.redirect_stdout(io.StringIO()) as buf:
+            ok2 = T.AlignmentCheck(tp2, timeout=6.0, auto_yaw=False).run()
+    finally:
+        tp2.shutdown()
+    out2 = buf.getvalue()
+    assert not ok2 and "ALIGNMENT FAILED" in out2 and f"map that fits what you did: {T.BESIDE_AXIS_MAP}" in out2
+    assert "headset tracking frame is yawed" in out2, "up passed, horizontal rotated -> recenter advice"
