@@ -167,6 +167,7 @@ def _press(tp, ctrl, button, t_down, t_up, dt=0.016):
 
 def test_gripper_tap_a_clamps_on_release_and_holds_tap_b_opens():
     robot, ctrl, tp, calls = _gripper_rig(gripper_force=35.0, gripper_open_width=0.06, gripper_speed=0.1)
+    robot.gripper_wait = lambda timeout=None: True
     t = 1000.0
     ctrl.buttons["A"] = True
     for i in range(10):                                      # a 0.16 s tap: nothing while down
@@ -190,42 +191,63 @@ def test_gripper_tap_a_clamps_on_release_and_holds_tap_b_opens():
     assert calls[-1] == ("grasp", 0.0, 35.0, 0.1) and len(calls) == 3 and tp.s.gripper_closed
 
 
-def test_gripper_hold_a_jogs_closed_in_one_move_and_stops_on_release_hold_b_likewise():
-    robot, ctrl, tp, calls = _gripper_rig(gripper_jog_speed=0.015, gripper_tap_s=0.15)
+def test_gripper_hold_a_jogs_closed_in_exact_steps_and_lets_the_last_finish_hold_b_likewise():
+    robot, ctrl, tp, calls = _gripper_rig(gripper_jog_speed=0.010, gripper_jog_segment_m=0.015, gripper_tap_s=0.15)
+    done = {"v": None}                                       # what gripper_wait(0) reports: None = still running
+    robot.gripper_wait = lambda timeout=None: done["v"]
     t = 1000.0
     ctrl.buttons["A"] = True
     tp._input_step(t)
     tp._input_step(t + 0.1)
     assert calls == [] and tp.s.gripper_jog == ""           # still within the tap window
-    tp._input_step(t + 0.2)                                  # held past gripper_tap_s: ONE slow move to closed
-    assert calls == [("move", 0.0, 0.015)] and tp.s.gripper_jog == "closing" and not tp.s.gripper_closed
+    tp._input_step(t + 0.2)                                  # held past gripper_tap_s: first 15 mm step from 8 cm
+    assert len(calls) == 1 and calls[0][0] == "move" and abs(calls[0][1] - 0.065) < 1e-9 and calls[0][2] == 0.010
+    assert tp.s.gripper_jog == "closing" and not tp.s.gripper_closed
     tp._input_step(t + 1.5)
-    tp._input_step(t + 3.0)
-    assert len(calls) == 1, "no further commands while held: no pauses"
+    assert len(calls) == 1, "the next step waits for the previous one to COMPLETE"
+    done["v"] = True
+    tp._input_step(t + 1.6)
+    assert len(calls) == 2 and abs(calls[-1][1] - 0.050) < 1e-9
+    done["v"] = None
     ctrl.buttons["A"] = False
-    tp._input_step(t + 3.2)                                  # let go: stop() (the Hand honours it 0.5-2 s later)
-    assert calls[-1] == ("stop",) and len(calls) == 2 and not tp.s.gripper_closed and tp.s.gripper_jog == ""
-    _press(tp, ctrl, "A", t + 4.0, t + 4.1)                  # a tap clamps from there
+    tp._input_step(t + 1.8)                                  # let go: nothing sent (a stop would only queue), the step finishes
+    assert len(calls) == 2 and not tp.s.gripper_closed and tp.s.gripper_jog == ""
+    done["v"] = True
+    _press(tp, ctrl, "A", t + 2.5, t + 2.6)                  # a tap clamps from there
     assert calls[-1][0] == "grasp" and tp.s.gripper_closed
+    robot._gripper_width = 0.03                              # the (mocked) clamp closed on a 3 cm object
     ctrl.buttons["B"] = True
-    tp._input_step(t + 5.0)
-    tp._input_step(t + 5.2)                                  # held: one slow move to open, the clamp is released
-    assert calls[-1] == ("move", 0.08, 0.015) and tp.s.gripper_jog == "opening" and not tp.s.gripper_closed
-    tp._input_step(t + 6.0)
-    assert calls[-1] == ("move", 0.08, 0.015)
+    tp._input_step(t + 3.5)
+    tp._input_step(t + 3.7)                                  # held: first step from the measured width, the clamp is released
+    assert calls[-1][0] == "move" and abs(calls[-1][1] - 0.045) < 1e-9 and tp.s.gripper_jog == "opening" and not tp.s.gripper_closed
+    tp._input_step(t + 3.8)
+    assert abs(calls[-1][1] - 0.060) < 1e-9, "step complete -> the next opens 15 mm further"
     ctrl.buttons["B"] = False
-    tp._input_step(t + 6.2)                                  # let go: one stop, then nothing
-    assert calls[-1] == ("stop",)
+    tp._input_step(t + 4.0)                                  # let go: nothing sent
     n = len(calls)
-    tp._input_step(t + 7.0)
-    assert len(calls) == n and tp.s.gripper_jog == "" and not tp.s.gripper_closed
-    _press(tp, ctrl, "B", t + 7.5, t + 7.6)                  # a tap opens fully at full speed
+    tp._input_step(t + 5.0)
+    assert len(calls) == n and ("stop",) not in calls and tp.s.gripper_jog == "" and not tp.s.gripper_closed
+    _press(tp, ctrl, "B", t + 5.5, t + 5.6)                  # a tap opens fully at full speed
     assert calls[-1] == ("move", 0.08, 0.1)
     ctrl.buttons["rightTrig"] = (1.0,)                       # the trigger does nothing
     ctrl.buttons["RTr"] = True
-    tp._input_step(t + 8.0)
-    tp._input_step(t + 8.5)
+    tp._input_step(t + 6.0)
+    tp._input_step(t + 6.5)
     assert len(calls) == n + 1 and not tp.s.gripper_closed
+
+
+def test_gripper_jog_clips_at_closed_and_open():
+    robot, ctrl, tp, calls = _gripper_rig(gripper_jog_speed=0.1, gripper_jog_segment_m=0.03, gripper_tap_s=0.15)
+    robot.gripper_wait = lambda timeout=None: True           # every step completes at once
+    t = 1000.0
+    ctrl.buttons["A"] = True
+    for i in range(12):
+        tp._input_step(t + 0.2 + i * 0.1)
+    ctrl.buttons["A"] = False
+    tp._input_step(t + 5.0)
+    widths = [c[1] for c in calls if c[0] == "move"]
+    assert np.allclose(widths, [0.05, 0.02, 0.0]), f"stops issuing at closed: {widths}"
+    assert ("stop",) not in calls
 
 
 def test_fake_robot_gripper_stop_holds_the_fingers_partway():

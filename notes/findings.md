@@ -191,3 +191,33 @@ tuned artefact). The previous zero-shot skill had hovered then descended to +0.4
 
 Real run at the new layout (station only): `--object-pose cube 0.185,0.374,0.0145 --object-pose target
 -0.059,0.428,0.001`; see README "Running on the arm".
+
+## 2026-11-29 — the Franka Hand cannot be interrupted while the arm is connected; teleop gripper = tap A / tap B
+
+Station session with the coffee kit. The hold-to-close trigger lagged and dropped the object on release, so the
+gripper moved to A = grasp, B = release, joystick click = stop (dd6e4eb). The operator then wanted a slow, stoppable
+jog on a held button. Seven probes of the Hand alone (`scripts/gripper_probe{,2..7}.py`, each run by the operator
+at the station) measured what the Hand can do:
+
+| property | measured |
+|---|---|
+| commanded speed honoured | 0.01-0.04 m/s yes (x1.05); 0.1 asked gives 0.063 (travel speed 50 mm/s per finger per the manual) |
+| start-up per command | 0.24-0.25 s, also for a queued command; queuing 6 deep made it worse (replies coalesced, 8 s for 4 s of travel) |
+| `stop()` with only the gripper connected | lands 0.3-2.0 s later (median 0.8 s), 11 of 13 |
+| `stop()` with `franky.Robot` connected (FCI, no motion) | lost 17 of 18: returns when the move ends |
+| superseding `move` / `grasp` with the arm connected | queue behind the running move, run after it |
+| grasp force | manual: 30-70 N adjustable; libfranka #111: "applies at least 30 N" |
+
+So with the arm connected, which teleop needs, a Hand move always runs to its target and the next command starts
+0.24 s after it ends. "Smooth and stoppable" does not exist: one long move is smooth but ends only at the end of
+travel; chained short moves stop within one segment but pause 0.24 s between them (pause share
+0.24 / (segment/speed + 0.24)). A streamed width target with a follower would only move the trade-off to the
+release (a bounce back to the target after the running segment). Franka: "the Franka Hand does not support
+commands in real-time" (libfranka #151, April 2025; "no updates yet" March 2026); `stop()` unreliability is
+libfranka #111 (2021, closed unfixed 2025). DROID and most teleop setups use a Robotiq 2F-85.
+
+Decision: tap A (force grasp, 30 N default = the Hand's floor) and tap B (open fully) are the gripper; a held A/B is
+a coarse pre-shape in 15 mm exact steps at 10 mm/s (14 % paused), nothing is sent on release. If a task needs
+finger control that follows the hand, the fix is a different gripper (Robotiq 2F-85 or a Dynamixel gripper), not
+software. Also found on the way: a `std::async` future dropped by the gripper thread would block it (kept alive
+now), and the Quest only tracks the controller when the headset sees it (tracking check added, 2979bb8).

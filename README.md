@@ -176,7 +176,7 @@ flags); the start-up line `[teleop] speed caps: ...` prints both forms.
 Options: `--pos-scale 0.75 --rot-scale 1.0 --alpha 0.3 --max-speed-mps 0.6 --max-rot-speed-dps 150
 --axis-map "x:z,y:x,z:y" --servo-hz 30 --input-hz 60 --collision-nm 20 --collision-n 20
 --servo-mode impedance|pose --k-trans 600 --k-rot 30 --tau-frac 1.5 --error-clip-m 0.03 --error-clip-deg 10
---posture-stiffness 2 --gripper-force 20 --open-width 0.08 --gripper-speed 0.1 --gripper-jog-speed 0.015 --gripper-tap-s 0.15
+--posture-stiffness 2 --gripper-force 30 --open-width 0.08 --gripper-speed 0.1 --gripper-jog-speed 0.010 --gripper-jog-segment-mm 15 --gripper-tap-s 0.15
 --engage-max-m 0.05 --engage-max-deg 30
 --track-max-m 0.10 --track-max-deg 45 --leash-m 0.03 --ctrl-jump-m 0.05 --ctrl-jump-deg 20 --z-min 0.01
 --auto-recover --home-tol-deg 5 --home-dyn 0.5`
@@ -492,23 +492,25 @@ Notes:
   grows with speed (clean at `--robot-dyn 0.05`, `cartesian_motion_generator_acceleration_discontinuity`
   at 0.15). The tracking motion is franky 2.0's documented API for online references and has no
   such check. `--robot-dyn` still governs `home()`/`wrist_wiggle` JointMotions.
-* Gripper (2026-11-29): **tap A** grasps and holds (`--gripper-force`, 20 N; the Hand's maximum is 70 N, a full
-  kettle wants 40-60), **tap B** releases to `--open-width` (0.08 m, the full stroke). **Hold A** (longer than
-  `--gripper-tap-s` 0.15) and the fingers close slowly (`--gripper-jog-speed` 0.015 m/s) for as long as it is down;
-  **hold B** and they open slowly; let go of either and they stop (about a centimetre later, see below), so the
-  width can sit anywhere between closed and open (a tap of A then clamps from there). A jog is one move to
-  the end of travel at the jog speed, and letting go sends `stop()`. Measured with `scripts/gripper_probe.py`,
-  `_probe2.py`, `_probe3.py` (2026-11-29): the Hand runs at the commanded speed (0.01-0.04 m/s honoured,
-  ~0.065 m/s top), idles 0.25 s between commands (so a jog chained from short moves paused visibly at every
-  step and was dropped), and honours `stop()` or a pre-empting move 0.5-2 s later (median 0.8 s, once only at
-  the end of travel), so the coast after a release is typically ~1.3 cm at 15 mm/s, occasionally 3 cm, and a
-  missed stop runs to the end of travel (a `move` blocked by an object just stops there). The
-  **joystick click** is the software stop (A/B used to be; the index trigger used to be a hold-to-close gripper
-  and now does nothing). A while holding does nothing; nothing but B ever opens the fingers, not a clutch drop,
-  a guard trip or the stop. Commands are non-blocking; a tap acts on release (a second tap within 0.3 s is
-  ignored). The floor is the Franka Hand: its command reaction (~0.1 s) plus finger travel at `--gripper-speed`
-  0.1 m/s, so a tap-close from fully open takes about 0.5-0.8 s; a smaller `--open-width` shortens it.
-  `gripper_stop()` (libfranka `Gripper::stop`) exists on both robots but is not used by teleop.
+* Gripper (2026-11-29): **tap A** grasps and holds (`--gripper-force`, 30 N; the Hand's range is 30-70 N and it
+  applies 30 N even when asked for less; a full kettle wants 40-60), **tap B** releases to `--open-width` (0.08 m,
+  the full stroke). That is the way to use it. **Hold A** (longer than `--gripper-tap-s` 0.15) and the fingers
+  close slowly (`--gripper-jog-speed` 0.010 m/s) in `--gripper-jog-segment-mm` 15 mm steps for as long as it is
+  down; **hold B** and they open the same way; let go of either and the current step finishes, so the width can be
+  pre-shaped anywhere between closed and open within one step (a tap of A then clamps from there). The **joystick
+  click** is the software stop (A/B used to be; the index trigger used to be a hold-to-close gripper and now does
+  nothing). A while holding does nothing; nothing but B ever opens the fingers, not a clutch drop, a guard trip
+  or the stop.
+  Why steps and not a smooth jog with a stop: measured with `scripts/gripper_probe1-7.py` (2026-11-29, see
+  `notes/findings.md`): with the arm connected over FCI nothing interrupts a running Hand command (`stop()`, a
+  superseding move and a superseding grasp all queue behind it, 17 of 18 trials; without the arm connection
+  `stop()` lands in 0.3-2 s), every move starts 0.24 s after the previous one ends (also when queued; queuing
+  deeper makes it worse), speeds of 0.01-0.04 m/s are honoured (~0.065 m/s top), and a move reaches its target
+  exactly. So the only controllable jog is short exact moves with the Hand's 0.24 s pause between them; the
+  pause share is 0.24 / (segment / speed + 0.24), 14 % at the defaults, and the segment is the release overshoot.
+  Franka's maintainers: "the Franka Hand does not support commands in real-time" (libfranka #151, 2025, no
+  update as of 2026-03); `stop()` unreliability is libfranka #111 (2021, closed unfixed 2025). DROID and most
+  teleop labs use a Robotiq 2F-85 instead.
 * Exceptions from asynchronous motions surface on the next `move()`/`wait()`.
   After a reflex, call `recover()` (it also forgets the impedance tracking motion, so the next `servo()` starts a
   fresh one); teleop does this automatically on the next grip press for soft reflexes only, see
