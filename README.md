@@ -175,7 +175,7 @@ flags); the start-up line `[teleop] speed caps: ...` prints both forms.
 Options: `--pos-scale 0.75 --rot-scale 1.0 --alpha 0.3 --max-speed-mps 0.6 --max-rot-speed-dps 150
 --axis-map "x:z,y:x,z:y" --servo-hz 30 --input-hz 60 --collision-nm 20 --collision-n 20
 --servo-mode impedance|pose --k-trans 600 --k-rot 30 --tau-frac 1.5 --error-clip-m 0.03 --error-clip-deg 10
---posture-stiffness 2 --gripper-force 20 --open-width 0.08 --gripper-speed 0.1 --gripper-jog-speed 0.02 --gripper-jog-step 0.005 --gripper-tap-s 0.3
+--posture-stiffness 2 --gripper-force 20 --open-width 0.08 --gripper-speed 0.1 --gripper-jog-speed 0.015 --gripper-jog-segment-s 0.8 --gripper-tap-s 0.15
 --engage-max-m 0.05 --engage-max-deg 30
 --track-max-m 0.10 --track-max-deg 45 --leash-m 0.03 --ctrl-jump-m 0.05 --ctrl-jump-deg 20 --z-min 0.01
 --auto-recover --home-tol-deg 5 --home-dyn 0.5`
@@ -493,11 +493,15 @@ Notes:
   such check. `--robot-dyn` still governs `home()`/`wrist_wiggle` JointMotions.
 * Gripper (2026-11-29): **tap A** grasps and holds (`--gripper-force`, 20 N; the Hand's maximum is 70 N, a full
   kettle wants 40-60), **tap B** releases to `--open-width` (0.08 m, the full stroke). **Hold A** (longer than
-  `--gripper-tap-s` 0.3) and the fingers close slowly (`--gripper-jog-speed` 0.02 m/s) for as long as it is down;
+  `--gripper-tap-s` 0.15) and the fingers close slowly (`--gripper-jog-speed` 0.015 m/s) for as long as it is down;
   **hold B** and they open slowly; let go of either and they stay where they are, so the width can sit anywhere
-  between closed and open (a tap of A then clamps from there). A jog is a chain of `--gripper-jog-step` 5 mm
-  moves, because the Hand cannot be stopped mid-move through franky: `gripper_stop()` queues behind the running
-  command (2026-11-29: the fingers ran on to 8 cm after it), so short moves are what makes "let go = stay" true. The
+  between closed and open (a tap of A then clamps from there). A jog is a chain of moves of
+  `--gripper-jog-segment-s` 0.8 s x jog speed (12 mm), each issued when the previous one completes, because that
+  is the only thing the Hand does on time. Measured with `scripts/gripper_probe.py`, `_probe2.py`, `_probe3.py`
+  (2026-11-29): the Hand runs at the commanded speed (0.01-0.04 m/s honoured, ~0.065 m/s top), a command costs
+  0.25 s before the fingers move, and `stop()` or a pre-empting move lands 0.5-2 s later (median 0.8 s, once not
+  before the end of travel), so a continuous move with a stop on release coasts an unpredictable 1-3 cm while a
+  finished segment is exact. The trade is a 0.25 s pause between segments. The
   **joystick click** is the software stop (A/B used to be; the index trigger used to be a hold-to-close gripper
   and now does nothing). A while holding does nothing; nothing but B ever opens the fingers, not a clutch drop,
   a guard trip or the stop. Commands are non-blocking; a tap acts on release (a second tap within 0.3 s is
