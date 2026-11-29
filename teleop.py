@@ -61,6 +61,12 @@ Leash (``--leash-m``, 0.03): the commanded target position may never be more tha
 *measured* EE. Excess is held back, not dropped: the raw (hand) target keeps the full displacement and the
 commanded target advances as the arm catches up, so a stalled loop or a fast hand cannot park the spring
 reference far from the arm (the spring is then at its clip anyway, pulling with its maximum force).
+Rotation leash (``--leash-deg``, 10): the same for orientation: the commanded orientation may never lead the
+measured one by more than this (held back, not dropped). Without it a 6-DOF wrist turn wound the reference up to
+33 deg ahead of the arm (station 2026-11-29 15:14) and the whole of it was released into the arm on letting go.
+Both leashes and the joint-velocity leash below also run AFTER the grip is released: the frozen target keeps
+pulling the arm the last few mm / deg, and that settling is leashed too (the 15:14 fault was joint 6 creeping
+into its range end 20 s after the release, with nothing watching).
 Joint-velocity leash (``--dq-leash-start`` 0.5, ``--dq-leash-full`` 0.8; 0 disables): every servo tick reads
 the joint positions and velocities and computes each joint's velocity limit IN THE DIRECTION IT IS MOVING from
 libfranka's FR3 envelope (``robot.fr3_joint_velocity_limits``: the nominal 2.62-5.26 rad/s far from a position
@@ -178,6 +184,7 @@ TRACK_MAX_M = 0.10           # tracking guard: measured EE vs last commanded tar
 TRACK_MAX_DEG = 45.0         # tracking guard [deg]
 HOME_TOL_DEG = 5.0           # --require-home: per-joint tolerance around HOME_Q
 LEASH_M = 0.03               # --leash-m: the commanded target may lead the measured EE by at most this [m]
+LEASH_DEG = 10.0             # --leash-deg: ... and the commanded orientation by at most this [deg]
 DQ_LEASH_START = 0.5         # --dq-leash-start: fraction of a joint's velocity limit at which the lead starts shrinking
 DQ_LEASH_FULL = 0.8          # --dq-leash-full: fraction at which the reference is placed on the arm (zero lead)
 MAX_SPEED_MPS = 0.6          # --max-speed-mps: commanded target speed cap, applied per servo tick (20 mm at 30 Hz)
@@ -477,6 +484,7 @@ class TeleopLogger:
         # joint-velocity leash: fastest joint as a fraction of its limit (while clutched), held ticks (cumulative)
         "dq_frac", "dq_leash_count",
         "q1", "q2", "q3", "q4", "q5", "q6", "q7",
+        "leash_held_deg", "hold",      # rotation leash hold-back; hold = the released target was still being served
     ]
     COUNTER_COLUMNS = ("ctrl_jump_count", "recover_count", "zmin_clamp_count", "dq_leash_count")
     TIMING_COLUMNS = ("dt_ms", "tick_ms", "ctrl_read_ms", "state_read_ms", "servo_ms", "log_ms", "grip_read_ms")
@@ -537,6 +545,7 @@ class TeleopConfig:
     track_max_m: float = TRACK_MAX_M
     track_max_deg: float = TRACK_MAX_DEG
     leash_m: float = LEASH_M           # commanded target may lead the measured EE by at most this (0 = off)
+    leash_deg: float = LEASH_DEG       # ... and the commanded orientation by at most this [deg] (0 = off)
     dq_leash_start: float = DQ_LEASH_START   # joint-velocity leash: lead shrinks from this fraction of FR3_DQ_MAX (0 = off)
     dq_leash_full: float = DQ_LEASH_FULL     # ... to zero at this fraction (reference placed on the arm)
     ctrl_jump_m: float = CTRL_JUMP_M   # controller-jump guard thresholds between consecutive input ticks (0 = off)
@@ -597,6 +606,8 @@ class TeleopState:
     last_ctrl_jump: Tuple[float, float] = (0.0, 0.0)   # (m, deg) of the last one
     ctrl_read_ms_last: float = 0.0
     leash_held_m: float = 0.0                     # how much of the target the leash held back on the last tick
+    leash_held_deg: float = 0.0                   # the same for the rotation leash
+    hold: bool = False                            # grip released: the frozen target is still served through the leashes
     dq_frac: float = 0.0                          # fastest joint / its velocity limit on the last servo tick
     dq_leash_joint: int = -1                      # that joint (0-based)
     dq_leash_scale: float = 1.0                   # lead multiplier applied on the last tick (1 = untouched, 0 = on the arm)
@@ -656,6 +667,7 @@ class Teleop:
         self.s.target = actual.copy()
         self.s.raw_target = actual.copy()
         self.s.latch_count += 1
+        self.s.hold = False
         self.s.engage_pending = True   # the next servo tick runs the engage guard before commanding
 
     def _compute_raw_target(self, ctrl_pos: np.ndarray, ctrl_rot: np.ndarray) -> np.ndarray:
@@ -679,7 +691,7 @@ class Teleop:
         s.ctrl_read_ms_max = max(s.ctrl_read_ms_max, s.ctrl_read_ms_last)
         if pose is None or not buttons:
             if s.clutch and now - s.last_pose_change_t > self.cfg.controller_timeout_s:
-                s.clutch = False
+                s.clutch, s.hold = False, True
             return
         s.input_count += 1
         s.last_buttons = buttons
@@ -693,7 +705,7 @@ class Teleop:
 
         if buttons.get("RJ"):                      # joystick click = the software stop (A/B until 2026-11-29)
             s.rezero_count += 1                      # the CSV column keeps its name; it now counts stop clicks
-            s.stop_requested, s.clutch = True, False  # clutch off: no further servo targets before robot.stop()
+            s.stop_requested, s.clutch, s.hold = True, False, False  # clutch off: no further servo targets before robot.stop()
             return
 
         ctrl_pos, ctrl_rot = pose[:3, 3], pose[:3, :3]
@@ -711,7 +723,7 @@ class Teleop:
             self._latch(ctrl_pos, ctrl_rot)
             s.clutch = True
         elif not grip and s.clutch:
-            s.clutch = False
+            s.clutch, s.hold = False, True       # the frozen target is served through the leashes until the next latch
         if s.clutch:
             s.raw_target = self._compute_raw_target(ctrl_pos, ctrl_rot)
 
@@ -869,7 +881,7 @@ class Teleop:
     def _refuse(self, kind: str, msg: str, stop_robot: bool) -> None:
         """Drop the clutch, block the grip until released, optionally stop the controller; print loudly."""
         s = self.s
-        s.clutch, s.grip_blocked, s.raw_target = False, True, None
+        s.clutch, s.grip_blocked, s.raw_target, s.hold = False, True, None, False
         s.guard_trips += 1
         s.last_guard = f"{kind}: {msg}"
         print(f"[teleop] {kind.upper()} GUARD: {msg} -> clutch refused, nothing commanded; "
@@ -890,15 +902,20 @@ class Teleop:
     def _servo_step(self, st: Optional[Dict] = None) -> Optional[np.ndarray]:
         s, cfg = self.s, self.cfg
         with self._lock:
-            if not s.clutch or s.raw_target is None or s.target is None:
+            holding = s.hold and not s.clutch and s.target is not None and not s.stop_requested
+            if not holding and (not s.clutch or s.raw_target is None or s.target is None):
                 return None
-            raw, prev = s.raw_target.copy(), s.target.copy()
-            engaging = s.engage_pending
+            raw, prev = (s.target.copy() if holding else s.raw_target.copy()), s.target.copy()
+            engaging = s.engage_pending and not holding
         if st is None:
             t0 = time.perf_counter()
             st = self.robot.get_state()
             self._tm["state_ms"] = (self._tm.get("state_ms") or 0.0) + (time.perf_counter() - t0) * 1000.0
         actual = np.asarray(st["ee_pose"], dtype=float)
+        if holding:
+            # grip released: the frozen target keeps pulling the arm the last few mm / deg. Serve it through the
+            # leashes (position, rotation, joint velocity) exactly like a live target, but never move it.
+            return self._serve(prev, prev, actual, st, raw_is_goal=True)
         if engaging:
             # engage guard: the very first command after a latch must start where the arm is
             dp, da = self._pose_error(raw, actual)
@@ -920,8 +937,16 @@ class Teleop:
                                              f"{cfg.track_max_deg:.0f} deg); controller stopped",
                                  stop_robot=True)
                 return None
+        return self._serve(raw, prev, actual, st)
+
+    def _serve(self, raw: np.ndarray, prev: np.ndarray, actual: np.ndarray, st: Dict,
+               raw_is_goal: bool = False) -> np.ndarray:
+        """Advance the commanded target from ``prev`` toward ``raw`` (smoothing, per-tick caps), apply the
+        leashes relative to the measured pose ``actual`` and the z floor, command it. With ``raw_is_goal``
+        (grip released) nothing advances: ``raw`` is the frozen target and only the leashes act on it."""
+        s, cfg = self.s, self.cfg
         # exponential smoothing toward the raw target
-        a = cfg.alpha
+        a = 1.0 if raw_is_goal else cfg.alpha
         pos = (1 - a) * prev[:3, 3] + a * raw[:3, 3]
         rv = matrix_to_rotvec(raw[:3, :3] @ prev[:3, :3].T) * a
         R = rotvec_to_matrix(rv) @ prev[:3, :3]
@@ -949,6 +974,15 @@ class Teleop:
             if dist > cfg.leash_m:
                 held = dist - cfg.leash_m
                 new[:3, 3] = actual[:3, 3] + ahead * (cfg.leash_m / dist)
+        # rotation leash: the commanded orientation may never lead the measured one by more than leash_deg
+        held_deg = 0.0
+        if cfg.leash_deg > 0:
+            rv_lead = matrix_to_rotvec(new[:3, :3] @ actual[:3, :3].T)
+            lead = float(np.linalg.norm(rv_lead))
+            max_lead = math.radians(cfg.leash_deg)
+            if lead > max_lead:
+                held_deg = math.degrees(lead - max_lead)
+                new[:3, :3] = rotvec_to_matrix(rv_lead * (max_lead / lead)) @ actual[:3, :3]
         # joint-velocity leash: when a joint nears its velocity limit, shrink the lead of the reference over the
         # measured pose (translation AND rotation) down to nothing, so the spring stops pulling before libfranka's
         # joint_velocity_violation reflex (a hard fault) fires. The raw hand target is kept, like the leash above.
@@ -994,9 +1028,11 @@ class Teleop:
                       f"{raw[2, 3]:.3f} m). Lowering further does nothing; pick by closing the gripper. "
                       f"(clamped ticks so far: {s.zmin_clamp_count + 1})")
         with self._lock:
-            s.target = new
+            if not raw_is_goal:
+                s.target = new               # while holding, the frozen goal stays; only the command is leashed
             s.servo_count += 1
             s.leash_held_m = held
+            s.leash_held_deg = held_deg
             s.dq_frac, s.dq_leash_joint, s.dq_leash_scale = dq_frac, dq_joint, dq_scale
             s.dq_leash_active = dq_scale < 1.0
             if s.dq_leash_active:
@@ -1033,6 +1069,7 @@ class Teleop:
             self.servo_error_count += 1
             with self._lock:
                 was_clutched, self.s.clutch = self.s.clutch, False
+                self.s.hold = False              # the controller is gone; stop serving the frozen target
                 self.s.grip_blocked = True       # a still-held grip must not re-latch into the error
             print(f"[teleop] servo error: {exc}" + (" -> clutch released; release and re-press the grip to continue"
                                                      if was_clutched else ""))
@@ -1076,8 +1113,11 @@ class Teleop:
             counts = (s.input_count, s.servo_count, s.rezero_count, s.latch_count)
             ctrl_ms = s.ctrl_read_ms_max if s.input_count else None
             s.ctrl_read_ms_max = 0.0
-            leash_mm = s.leash_held_m * 1000.0 if clutch else None
-            dq_frac = s.dq_frac if clutch else None
+            serving = clutch or s.hold
+            leash_mm = s.leash_held_m * 1000.0 if serving else None
+            leash_deg = s.leash_held_deg if serving else None
+            hold = s.hold
+            dq_frac = s.dq_frac if serving else None
             jumps, recovers, zclamps, dql = s.ctrl_jump_count, s.recover_count, s.zmin_clamp_count, s.dq_leash_count
         tnow = time.perf_counter()
         dt_ms = None if self._tick_t0 is None or self._prev_tick_t0 is None else (self._tick_t0 - self._prev_tick_t0) * 1000.0
@@ -1114,7 +1154,8 @@ class Teleop:
                bool(st.get("has_errors", False)), st.get("errors", ""),
                dt_ms, tick_ms, ctrl_ms, self._tm.get("state_ms"), self._tm.get("servo_ms"), self._log_ms_prev,
                grip_ms, leash_mm, jumps, recovers, zclamps, dq_frac, dql,
-               *(np.round(np.asarray(st["q"], dtype=float).reshape(7), 4).tolist() if st.get("q") is not None else [None] * 7)]
+               *(np.round(np.asarray(st["q"], dtype=float).reshape(7), 4).tolist() if st.get("q") is not None else [None] * 7),
+               leash_deg, hold]
         t0 = time.perf_counter()
         self.logger.write(row)
         self._log_ms_prev = (time.perf_counter() - t0) * 1000.0
@@ -1129,12 +1170,18 @@ class Teleop:
         else:
             tgt, trv = None, None
         gw = st.get("gripper_width", float("nan"))
-        return (f"t={t_loop:5.1f}s clutch={'ON ' if s.clutch else 'off'}{'(blocked)' if s.grip_blocked else ''} "
+        qm = ""
+        if st.get("q") is not None:      # the joint nearest a position limit, as degrees of margin (shows a wound-up wrist)
+            q = np.asarray(st["q"], dtype=float).reshape(7)
+            margin = np.minimum(q - FR3_Q_MIN, FR3_Q_MAX - q)
+            j = int(np.argmin(margin))
+            qm = f" qmargin=j{j + 1}:{math.degrees(margin[j]):.0f}deg"
+        return (f"t={t_loop:5.1f}s clutch={'ON ' if s.clutch else ('hold' if s.hold else 'off')}{'(blocked)' if s.grip_blocked else ''} "
                 f"target={tgt} actual={act} "
                 f"rot_err_deg={trv} gripper={s.gripper_jog or ('HELD' if s.gripper_closed else 'open')} w={gw:.3f} "
                 f"in={hz_in:.0f}Hz servo={hz_servo:.0f}Hz dof={self.cfg.dof} guard_trips={s.guard_trips} "
-                f"leash_held={s.leash_held_m * 1000:.0f}mm dq={s.dq_frac * 100:.0f}%"
-                f"{f'(j{s.dq_leash_joint + 1})' if s.dq_leash_joint >= 0 else ''}{'(LEASH)' if s.dq_leash_active else ''} "
+                f"leash_held={s.leash_held_m * 1000:.0f}mm/{s.leash_held_deg:.0f}deg dq={s.dq_frac * 100:.0f}%"
+                f"{f'(j{s.dq_leash_joint + 1})' if s.dq_leash_joint >= 0 else ''}{'(LEASH)' if s.dq_leash_active else ''}{qm} "
                 f"ctrl_jumps={s.ctrl_jump_count} recoveries={s.recover_count} "
                 f"zmin={'CLAMP' if s.zmin_active else 'ok'}")
 
@@ -2272,6 +2319,9 @@ def main(argv=None) -> int:
     ap.add_argument("--leash-m", type=float, default=LEASH_M,
                     help="the commanded target may never be more than this far ahead of the measured EE [m]; the "
                          "excess is held back (not dropped) and released as the arm catches up (0 disables)")
+    ap.add_argument("--leash-deg", type=float, default=LEASH_DEG,
+                    help="the commanded orientation may never lead the measured one by more than this [deg]; the excess is "
+                         "held back like --leash-m (0 disables)")
     ap.add_argument("--dq-leash-start", type=float, default=DQ_LEASH_START,
                     help="joint-velocity leash: when the fastest joint passes this fraction of its velocity limit (the FR3 "
                          "position-dependent limit in its direction of motion, zero at a joint position limit) the "
@@ -2397,7 +2447,7 @@ def main(argv=None) -> int:
                        max_step_m=args.max_step_m, max_step_deg=args.max_step_deg, axis_map=axis_map, dof=args.dof,
                        engage_max_m=args.engage_max_m, engage_max_deg=args.engage_max_deg,
                        track_max_m=args.track_max_m, track_max_deg=args.track_max_deg, leash_m=args.leash_m,
-                       dq_leash_start=args.dq_leash_start, dq_leash_full=args.dq_leash_full,
+                       dq_leash_start=args.dq_leash_start, dq_leash_full=args.dq_leash_full, leash_deg=args.leash_deg,
                        ctrl_jump_m=args.ctrl_jump_m, ctrl_jump_deg=args.ctrl_jump_deg,
                        z_min=None if args.no_z_min else args.z_min, auto_recover=args.auto_recover,
                        input_hz=args.input_hz, servo_hz=args.servo_hz,
@@ -2411,7 +2461,7 @@ def main(argv=None) -> int:
     print(f"[teleop] speed caps: {caps['speed_mps']:.2f} m/s, {caps['rot_dps']:.0f} deg/s = {caps['step_m'] * 1000:.1f} mm / "
           f"{caps['step_deg']:.2f} deg per servo tick at {args.servo_hz:g} Hz (applied in the servo loop; smoothing alpha {args.alpha:g})")
     print(f"[teleop] guards: engage {args.engage_max_m * 1000:.0f} mm / {args.engage_max_deg:.0f} deg, "
-          f"tracking {args.track_max_m * 1000:.0f} mm / {args.track_max_deg:.0f} deg; leash {args.leash_m * 1000:.0f} mm; "
+          f"tracking {args.track_max_m * 1000:.0f} mm / {args.track_max_deg:.0f} deg; leash {args.leash_m * 1000:.0f} mm / {args.leash_deg:.0f} deg; "
           f"joint-velocity leash {args.dq_leash_start * 100:.0f}-{args.dq_leash_full * 100:.0f} % of the joint limits; "
           f"controller jump {args.ctrl_jump_m * 1000:.0f} mm / {args.ctrl_jump_deg:.0f} deg per input tick; "
           f"z-min {'off' if args.no_z_min else f'{args.z_min:.3f} m'}; "

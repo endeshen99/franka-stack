@@ -222,9 +222,91 @@ def test_dq_leash_uses_the_position_dependent_limit_toward_a_joint_limit_only():
     assert np.isclose(tp.s.dq_frac, 0.30 / 2.62, atol=1e-6)
 
 
+def test_rotation_leash_caps_the_orientation_lead_and_holds_the_rest_back():
+    robot = DqFake(verbose=False, servo_alpha=0.1).connect()
+    robot, ctrl, tp = make(robot, dof=6, rot_scale=1.0, max_step_deg=90.0, leash_deg=10.0)
+    engage(ctrl, tp)
+    c, s_ = math.cos(math.radians(30)), math.sin(math.radians(30))
+    ctrl.pose[:3, :3] = np.array([[c, -s_, 0], [s_, c, 0], [0, 0, 1]]) @ ctrl.pose[:3, :3]   # 30 deg turn of the hand
+    tp._input_step(time.time())
+    actual = robot.get_state()["ee_pose"].copy()
+    new = tp._servo_step()
+    lead = math.degrees(np.linalg.norm(T.matrix_to_rotvec(new[:3, :3] @ actual[:3, :3].T)))
+    assert np.isclose(lead, 10.0, atol=1e-6) and np.isclose(tp.s.leash_held_deg, 20.0, atol=0.5)
+    raw_lead = math.degrees(np.linalg.norm(T.matrix_to_rotvec(tp.s.raw_target[:3, :3] @ actual[:3, :3].T)))
+    assert raw_lead > 29, "the hand's full turn is kept in the raw target"
+    for _ in range(400):
+        tp._input_step(time.time())
+        actual = robot.get_state()["ee_pose"].copy()
+        new = tp._servo_step()
+        assert math.degrees(np.linalg.norm(T.matrix_to_rotvec(new[:3, :3] @ actual[:3, :3].T))) <= 10.0 + 1e-6
+    err = math.degrees(np.linalg.norm(T.matrix_to_rotvec(tp.s.raw_target[:3, :3] @ robot.get_state()["ee_pose"][:3, :3].T)))
+    assert err < 0.5 and tp.s.leash_held_deg == 0.0, "the arm gets the whole 30 deg in the end"
+
+
+def test_leashes_keep_serving_the_frozen_target_after_the_grip_is_released():
+    robot = DqFake(verbose=False, servo_alpha=0.1).connect()
+    robot, ctrl, tp = make(robot, pos_scale=1.0, leash_m=0.03, max_step_m=1.0, dq_leash_start=0.5, dq_leash_full=0.8)
+    engage(ctrl, tp)
+    ee0 = tp.s.ref_ee[:3, 3].copy()
+    ctrl.pose[:3, 3] += [0, 0, -0.10]
+    tp._input_step(time.time())
+    tp._servo_step()                                        # commanded 3 cm ahead, arm starts moving
+    ctrl.buttons["RG"] = False                              # let go: the target freezes where it was commanded
+    tp._input_step(time.time())
+    assert not tp.s.clutch and tp.s.hold
+    goal = tp.s.target.copy()
+    n0 = tp.s.servo_count
+    # calm joints: the frozen goal is served as is, and never moves
+    new = tp._servo_step()
+    assert new is not None and np.allclose(new, goal) and np.allclose(tp.s.target, goal) and tp.s.servo_count == n0 + 1
+    assert "hold" in tp._status(1.0, 60.0, 30.0)
+    # a joint racing toward its limit during the settle: the command collapses onto the arm, the goal is kept
+    robot._q = T.HOME_Q.copy()
+    robot._q[5] = 4.45                                      # joint 6 70 mrad from its upper limit (4.5205) ...
+    robot.dq[5] = +0.35                                     # ... moving into it at 0.35 rad/s (allowed 0.53 there -> 66 %)
+    actual = robot.get_state()["ee_pose"].copy()
+    with contextlib.redirect_stdout(io.StringIO()):
+        new = tp._servo_step()
+    assert tp.s.dq_leash_active and tp.s.dq_leash_joint == 5 and tp.s.dq_leash_count == 1
+    assert np.linalg.norm(new[:3, 3] - actual[:3, 3]) < np.linalg.norm(goal[:3, 3] - actual[:3, 3]) - 1e-6
+    assert np.allclose(tp.s.target, goal), "the frozen goal is not rewritten by the leash"
+    # calm again: the goal is reached
+    robot.dq[:] = 0.0
+    for _ in range(300):
+        tp._servo_step()
+    assert np.linalg.norm(robot.get_state()["ee_pose"][:3, 3] - goal[:3, 3]) < 1e-3
+    # a new latch ends the hold
+    ctrl.buttons["RG"] = True
+    tp._input_step(time.time())
+    assert tp.s.clutch and not tp.s.hold
+    # a servo error ends it too (the controller is gone)
+    ctrl.buttons["RG"] = False
+    tp._input_step(time.time())
+    assert tp.s.hold
+    robot.servo = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("motion aborted by reflex"))
+    with contextlib.redirect_stdout(io.StringIO()):
+        tp._servo_tick()
+    assert not tp.s.hold and tp.s.grip_blocked
+
+
+def test_frankaarm_stop_after_a_reflex_does_not_raise():
+    arm = R.FrankaArm.__new__(R.FrankaArm)
+    class Robot:
+        is_in_control = False
+        def join_motion(self):
+            raise RuntimeError('libfranka: Move command aborted: motion aborted by reflex! ["joint_velocity_violation"]')
+        def stop(self): pass
+    arm._tracking, arm._franky, arm._robot = object(), None, Robot()
+    arm._require = lambda: arm._robot
+    with contextlib.redirect_stdout(io.StringIO()) as buf:
+        arm._end_tracking()                                 # must swallow the reflex and clear the tracking motion
+    assert arm._tracking is None and "already ended" in buf.getvalue()
+
+
 def test_dq_leash_also_removes_the_rotation_lead_in_6dof_and_zero_disables():
     robot = DqFake(verbose=False, servo_alpha=0.1).connect()
-    robot, ctrl, tp = make(robot, dof=6, rot_scale=1.0, max_step_deg=90.0, dq_leash_start=0.5, dq_leash_full=0.8)
+    robot, ctrl, tp = make(robot, dof=6, rot_scale=1.0, max_step_deg=90.0, dq_leash_start=0.5, dq_leash_full=0.8, leash_deg=0.0)
     engage(ctrl, tp)
     c, s_ = math.cos(math.radians(20)), math.sin(math.radians(20))
     ctrl.pose[:3, :3] = np.array([[c, -s_, 0], [s_, c, 0], [0, 0, 1]]) @ ctrl.pose[:3, :3]   # 20 deg turn of the hand

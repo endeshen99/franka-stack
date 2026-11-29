@@ -124,7 +124,7 @@ def test_dof4_engage_with_any_controller_orientation_commands_no_orientation_del
 def test_dof6_relative_on_engage_30deg_twist_gives_30deg_and_zero_first_tick_error():
     rng = np.random.default_rng(2)
     for _ in range(8):
-        robot, ctrl, tp = make(dof=6, rot_scale=1.0, max_step_deg=90.0)
+        robot, ctrl, tp = make(dof=6, rot_scale=1.0, max_step_deg=90.0, leash_deg=0.0)
         rv = rng.normal(size=3)
         rv *= rng.uniform(0.5, 3.1) / np.linalg.norm(rv)
         R_hold = T.rotvec_to_matrix(rv)                       # however the controller is held at grip

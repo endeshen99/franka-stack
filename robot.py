@@ -868,8 +868,14 @@ class FrankaArm:
                 robot.move(fk.TorqueStopMotion(), asynchronous=True)
             robot.join_motion()
         except Exception as exc:
-            if "preempted" in str(exc).lower():
+            msg = str(exc).lower()
+            if "preempted" in msg:
                 return  # control ended abruptly before the stop was queued; nothing to ramp
+            if "reflex" in msg or "aborted" in msg:
+                # the controller already died with a reflex (joint_velocity_violation, ...): there is nothing
+                # left to ramp down, and the fault is reported through error_string(); shutdown must complete
+                print(f"[FrankaArm] tracking controller had already ended: {exc}")
+                return
             raise
 
     def set_servo_dynamics(self, factor: float) -> None:

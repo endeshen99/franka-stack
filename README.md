@@ -135,6 +135,11 @@ measured EE pose are latched as a pair; the target is the latched EE pose plus t
   ahead of the *measured* EE. The excess is held back, not dropped: the raw hand target keeps the full
   displacement and the commanded target advances as the arm catches up. A loop stall or a fast hand can
   therefore not park the spring reference far from the arm.
+* Rotation leash (`--leash-deg 10`, 0 disables): the same for orientation. A 6-DOF wrist turn used to wind the
+  reference up to 33 deg ahead of the arm, the spring saturated at its 10 deg clip, and letting go released all
+  of it into the arm. All three leashes also keep running after the grip is released (status `clutch=hold`): the
+  frozen target still pulls the arm the last few mm / deg, and that settling is leashed too. The third fault on
+  2026-11-29 (15:14) was joint 6 creeping into its range end 20 s after a release, unwatched.
 * Joint-velocity leash (`--dq-leash-start 0.5 --dq-leash-full 0.8`; 0 disables): every servo tick reads the
   joint positions and velocities and computes each joint's velocity limit in its direction of motion from
   libfranka's FR3 envelope (`robot.fr3_joint_velocity_limits`: nominally 2.62-5.26 rad/s, shrinking to zero at
@@ -190,7 +195,7 @@ Options: `--pos-scale 0.75 --rot-scale 1.0 --alpha 0.3 --max-speed-mps 0.6 --max
 --servo-mode impedance|pose --k-trans 600 --k-rot 30 --tau-frac 1.5 --error-clip-m 0.03 --error-clip-deg 10
 --posture-stiffness 2 --gripper-force 30 --open-width 0.08 --gripper-speed 0.1 --gripper-jog-speed 0.010 --gripper-jog-segment-mm 15 --gripper-tap-s 0.15
 --engage-max-m 0.05 --engage-max-deg 30
---track-max-m 0.10 --track-max-deg 45 --leash-m 0.03 --dq-leash-start 0.5 --dq-leash-full 0.8 --ctrl-jump-m 0.05 --ctrl-jump-deg 20 --z-min 0.01
+--track-max-m 0.10 --track-max-deg 45 --leash-m 0.03 --leash-deg 10 --dq-leash-start 0.5 --dq-leash-full 0.8 --ctrl-jump-m 0.05 --ctrl-jump-deg 20 --z-min 0.01
 --auto-recover --home-tol-deg 5 --home-dyn 0.5`
 (600/30 and posture 2 are the 4-DOF settings proven on the arm 2026-10-29, `logs/teleop_dof4_tau10_k600_1554.csv`,
 at tau_frac 1.0; the default was raised to 1.5 the same evening, see "Commanded-torque budget")
