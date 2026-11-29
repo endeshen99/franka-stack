@@ -71,8 +71,8 @@ BOARD_TOP_Z = TABLE_Z + 0.025
 #: scripts/workspace_layout.py (max margin of the cube+target box inside TABLE_X x TABLE_Y, >= 3 cm each side):
 #: yaw 77.5 deg at reach 0.405 m gives 8.2 cm on the tightest side for both tasks' boxes, with the board 8.9 cm
 #: from the box centre. 0 deg / 0.45 m was the old "deep strip ahead" layout.
-WORKSPACE_YAW = math.radians(77.5)
-WORKSPACE_REACH = 0.405
+WORKSPACE_YAW = math.radians(0.0)      # 2026-11-29: factory home again; the table was extended ahead of and beside
+WORKSPACE_REACH = 0.45                 # the base (TABLE_X/Y above are the OLD table and are re-measured next)
 
 
 def rot_z(yaw: float) -> np.ndarray:
@@ -592,9 +592,22 @@ class FrankaArm:
         the connection); it is refreshed right after the command completes.
         """
         pending = None                       # (franky BoolFuture, GripperFuture) of the in-flight command
+        superseded: list = []                # franky futures of superseded commands, kept alive until they finish: a
+        #                                      std::async future blocks in its destructor until its task ends, so
+        #                                      dropping the running move's future here would stall this thread (and
+        #                                      the stop it is about to send) until the Hand finished the move
         next_poll = time.monotonic()
         failures = 0
         while not self._gripper_stop.is_set():
+            if superseded:
+                still = []
+                for f in superseded:
+                    try:
+                        if not f.wait(0.0):
+                            still.append(f)
+                    except Exception:  # noqa: BLE001
+                        pass
+                superseded = still
             # 1. commands: run on this thread, never on the caller's
             try:
                 timeout = 0.02 if pending is not None else max(0.0, next_poll - time.monotonic())
@@ -605,11 +618,12 @@ class FrankaArm:
                 fn, gfut = job
                 if pending is not None:
                     pending[1].set(False, "superseded by a newer gripper command")
+                    superseded.append(pending[0])
                     pending = None
                 try:
                     with self._gripper_io_lock:
-                        ffut = fn(self._gripper)
-                    pending = (ffut, gfut)
+                        new_fut = fn(self._gripper)
+                    pending = (new_fut, gfut)
                 except Exception as exc:
                     with self._gripper_cache_lock:
                         self._gripper_last_result, self._gripper_last_error = False, str(exc)
