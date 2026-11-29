@@ -141,6 +141,13 @@ measured EE pose are latched as a pair; the target is the latched EE pose plus t
   for Enter ("Arm will move to HOME"; `q` quits with exit code 4, nothing moved), then `robot.home()` as a
   blocking JointMotion at `--home-dyn 0.5` x `--robot-dyn` (0.05 of full dynamics by default). The home
   check that follows is satisfied by it. This moves the arm: hand on the E-stop.
+* Tracking check (default with a real controller; `--no-tracking-check` skips): before the alignment moves,
+  hold the controller still for 2 s (at most 1 cm of wander, a live stream) and sweep it slowly about 20 cm
+  and back (must return within 3 cm, no controller-jump trips). oculus_reader gives poses only, no validity
+  flag, so this is how a headset that is not tracking is caught: lying on its back or with the lenses covered
+  it re-solves its own position and the controller teleports 50-70 cm with the stream still at 30 Hz
+  (2026-11-29). On failure it names the cause and the fix (wear the headset, or stand it upright facing you
+  with the lenses clear, lights on, wait 10 s after moving it, keep the controller in front of it). Exit code 3.
 * Alignment check (default with a real controller; `--no-align` skips): before the clutch can ever
   engage, move the hand forward / left / up ~10 cm with the grip *not* held. Each displacement mapped
   through the stance map must be dominated by robot +x / +y / +z, i.e. the directions as you experience
@@ -153,7 +160,7 @@ measured EE pose are latched as a pair; the target is the latched EE pose plus t
 **Session procedure.** Stand beside the robot facing the objects (the arm's home direction, `WORKSPACE_YAW`;
 `--workspace-yaw DEG` overrides it). Recenter the headset facing the same way. Start
 `teleop.py --robot-run --home-first` (4-DOF); confirm the homing move at the prompt, or home the arm
-yourself and start without the flag. Pass the home check and the alignment check. Grip, move a little,
+yourself and start without the flag. Pass the home check, the tracking check and the alignment check. Grip, move a little,
 release. Only then work. Add `--tracking-report` to get the tracking statistics printed at exit. `--check --fake-controller` is the longer offline self-test (grip,
 forward/left/up through the full clutch path, release, re-grip, trigger, A/B) on FakeRobot.
 

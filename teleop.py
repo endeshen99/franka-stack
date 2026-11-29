@@ -54,7 +54,10 @@ Guards
   hand), Quest tracking is treated as lost: the target is frozen where it is, the clutch dropped, the jump
   printed, and the grip must be released and re-pressed (which latches fresh at the new pose). The
   thresholds scale with the elapsed ticks when the input thread itself was late (a stalled loop must not
-  look like a glitch). Jumps are counted in the log (``ctrl_jump_count``) and the tracking report. Seen on
+  look like a glitch). Jumps are counted in the log (``ctrl_jump_count``) and the tracking report. The tracking
+  check (``TrackingCheck``, before the alignment check: hold still 2 s, slow 20 cm sweep and back, no jumps)
+  refuses to start when the headset is not tracking the controller steadily (2026-11-29: a headset lying on
+  its back teleported the controller 50-70 cm at every move with the stream running at 30 Hz). Seen on
   2026-10-29 16:40: a 135 mm step between two input ticks mid-clutch (``logs/teleop_dof6_s05_1640.csv``).
 * Workspace floor (``--z-min``, 0.01 m): the commanded target's z (O_T_EE origin, base frame; with the Hand's
   default EE frame that is the fingertip centre) is clamped to z_min. Like the leash, the raw hand target keeps
@@ -351,6 +354,7 @@ class ScriptedCheckController:
         self.anchor = self.home.copy()   # hand position when the current phase started
         self.grip = False
         self.trig = False
+        self.lost = False                # True: the hand teleports 60 cm mid-sweep (headset tracking lost)
         # real tracking jitters at the sub-mm level; without it the stale-pose watchdog
         # (controller_timeout_s) would drop the clutch while the fake hand is still
         self.jitter = jitter_m
@@ -375,6 +379,14 @@ class ScriptedCheckController:
             axis = {"forward": np.array([0, 0, -1.0]), "left": np.array([-1.0, 0, 0]), "up": np.array([0, 1.0, 0])}[p]
             pos += axis * self.HAND * self._ramp(t, self.reaction, 1.5)
             self.grip = True
+        elif p == "still":
+            pass                         # hold where the hand is (jitter only)
+        elif p == "sweep":
+            # slowly 20 cm forward (headset -z) over 1.5 s, pause, and back over 1.5 s
+            out = self._ramp(t, self.reaction, 1.5) - self._ramp(t, self.reaction + 1.8, 1.5)
+            pos += np.array([0, 0, -1.0]) * 0.20 * out
+            if self.lost and t > self.reaction + 0.5:
+                pos += np.array([0.5, -0.3, 0.2])     # one re-localisation: a persistent 60 cm offset
         elif p == "release":
             self.grip = t < self.reaction
             # wave the hand around while released (ramped in so the motion stays continuous)
@@ -1472,6 +1484,158 @@ class AlignmentCheck:
         return False
 
 
+class TrackingCheck:
+    """Prove the headset is tracking the controller before the alignment moves and before any command is possible.
+
+    oculus_reader hands over poses only (no validity flag), so this is behavioural. Two steps with the grip NOT
+    engaged: (1) hold the controller still for STILL_S: the pose stream must keep coming (>= MIN_RATE_HZ distinct
+    updates) and the position may wander at most STILL_MAX_M; (2) sweep the hand slowly ~20 cm away and back: it
+    must reach SWEEP_MIN_M and return to within RETURN_MAX_M of the start. In both steps the controller-jump guard
+    (``--ctrl-jump-m`` per input tick, counted in ``ctrl_jump_count``) must not trip: a headset that cannot see
+    the controller, or is re-solving its own position (lying on its back looking at the ceiling, lenses covered,
+    just moved), teleports the controller tens of centimetres with no stall in the stream, which is exactly what
+    the alignment moves then fail on. Nothing is sent to the robot. On failure the cause is named and the
+    caller refuses to start (exit code 3, like the alignment check).
+    """
+
+    COUNTDOWN_S = 2.0
+    STILL_S = 2.0
+    STILL_MAX_M = 0.010      # resting wander allowed over STILL_S (real tracking: ~1 mm)
+    MIN_RATE_HZ = 20.0       # distinct pose updates per second while still (the stream runs at 30-60 Hz)
+    SWEEP_MIN_M = 0.15       # the slow sweep must get at least this far from the start
+    RETURN_MAX_M = 0.03      # and come back this close to it
+
+    def __init__(self, tp: Teleop, timeout: float = 30.0) -> None:
+        self.tp, self.timeout = tp, timeout
+        self.results: List[StepResult] = []
+
+    def _phase(self, name: str) -> None:
+        if hasattr(self.tp.ctrl, "set_phase"):
+            self.tp.ctrl.set_phase(name)
+
+    def _hand(self) -> Optional[np.ndarray]:
+        with self.tp._lock:
+            return None if self.tp.s.last_pose is None else self.tp.s.last_pose[:3, 3].copy()
+
+    def _jumps(self) -> int:
+        with self.tp._lock:
+            return int(self.tp.s.ctrl_jump_count)
+
+    def _countdown(self, n: int, text: str) -> Optional[np.ndarray]:
+        print(f"\n[tracking {n}/2] {text}")
+        for k in range(int(round(self.COUNTDOWN_S)), 0, -1):
+            print(f"   get ready... {k}")
+            time.sleep(1.0)
+        t0 = time.time()
+        while self._hand() is None and time.time() - t0 < self.timeout:
+            time.sleep(0.02)
+        hand0 = self._hand()
+        if hand0 is None:
+            print("   TIMEOUT: no controller pose received")
+        return hand0
+
+    def step_still(self) -> None:
+        self.tp.step_id = "track_still"
+        hand0 = self._countdown(1, f"HOLD the controller still for {self.STILL_S:.0f} s (grip NOT held; nothing is commanded).")
+        if hand0 is None:
+            self.results.append(StepResult("still", None, "no controller pose"))
+            return
+        print("   GO - hold still.")
+        self._phase("still")
+        j0 = self._jumps()
+        pts, last, updates = [hand0], hand0, 0
+        t0 = time.time()
+        while time.time() - t0 < self.STILL_S and not self.tp.s.stop_requested:
+            h = self._hand()
+            if h is not None:
+                if np.any(h != last):
+                    updates += 1
+                    last = h
+                pts.append(h)
+            time.sleep(0.005)
+        arr = np.asarray(pts)
+        wander = float(np.max(np.linalg.norm(arr - arr.mean(axis=0), axis=1)))
+        rate = updates / max(time.time() - t0, 1e-6)
+        jumps = self._jumps() - j0
+        ok = wander <= self.STILL_MAX_M and rate >= self.MIN_RATE_HZ and jumps == 0
+        msg = f"held still: wandered {wander * 1000:.0f} mm, {rate:.0f} pose updates/s, {jumps} jumps"
+        self.results.append(StepResult("still", ok, msg))
+        print(f"   {'PASS' if ok else 'FAIL'}: {msg}")
+
+    def step_sweep(self) -> None:
+        self.tp.step_id = "track_sweep"
+        hand0 = self._countdown(2, "Move the controller SLOWLY about 20 cm in any direction and bring it back "
+                                   "(grip NOT held; nothing is commanded).")
+        if hand0 is None:
+            self.results.append(StepResult("sweep", None, "no controller pose"))
+            return
+        print("   GO - move out and back.")
+        self._phase("sweep")
+        j0 = self._jumps()
+        extreme, reached, back_m = 0.0, False, None
+        t0 = time.time()
+        while time.time() - t0 < self.timeout and not self.tp.s.stop_requested:
+            h = self._hand()
+            if h is not None:
+                d = float(np.linalg.norm(h - hand0))
+                extreme = max(extreme, d)
+                reached = reached or d >= self.SWEEP_MIN_M
+                if reached and d <= self.RETURN_MAX_M:
+                    back_m = d
+                    break
+            time.sleep(0.02)
+        jumps = self._jumps() - j0
+        if back_m is None:
+            ok = False
+            msg = (f"sweep reached {extreme * 100:.0f} cm" + (" but did not come back within "
+                   f"{self.RETURN_MAX_M * 100:.0f} cm of the start" if reached else
+                   f" (need {self.SWEEP_MIN_M * 100:.0f})") + f", {jumps} jumps")
+        else:
+            ok = jumps == 0
+            msg = f"sweep reached {extreme * 100:.0f} cm and came back to {back_m * 100:.1f} cm of the start, {jumps} jumps"
+        self.results.append(StepResult("sweep", ok, msg))
+        print(f"   {'PASS' if ok else 'FAIL'}: {msg}")
+
+    def run(self) -> bool:
+        tp = self.tp
+        with tp._lock:
+            tp.s.align_mode = True                      # the grip is ignored while this runs
+        print("=" * 78)
+        print("TRACKING CHECK  (is the headset tracking the controller? nothing is commanded)")
+        print("=" * 78)
+        try:
+            self.step_still()
+            if self.results and self.results[-1].passed:
+                self.step_sweep()
+        finally:
+            with tp._lock:
+                tp.s.align_mode = False
+            tp.step_id = ""
+        ok = len(self.results) == 2 and all(r.passed for r in self.results)
+        if ok:
+            print(f"[teleop] tracking OK: {self.results[0].measured}; {self.results[1].measured}")
+            return True
+        print("!" * 78)
+        print("[teleop] TRACKING FAILED - refusing to start. Measured:")
+        for r in self.results:
+            print(f"    {r.name:6s} {'PASS' if r.passed else ('TIMEOUT' if r.passed is None else 'FAIL'):8s} {r.measured}")
+        jumps = sum(1 for r in self.results if r.passed is False and " 0 jumps" not in r.measured)
+        if jumps:
+            print("    The controller pose JUMPED (more than --ctrl-jump-m in one input tick) with no stall in the stream: "
+                  "the headset is re-solving its own position or cannot see the controller.")
+        elif self.results and self.results[0].passed is False and "updates/s" in self.results[0].measured:
+            print("    The controller wandered while held still, or the pose stream is too slow: the headset is not "
+                  "tracking it steadily.")
+        elif len(self.results) == 2:
+            print("    The hand did not come back to where it started: the tracking frame drifted during a 20 cm move.")
+        print("    Fix: WEAR the headset (passthrough), or stand it upright facing you and the robot with the lenses clear "
+              "(nothing within 30 cm), lights on, and wait 10 s after moving it. Keep the controller in front of it at "
+              "arm's length, your body not between them. Then re-run.")
+        print("    Use --no-tracking-check to skip this check (not recommended).")
+        print("!" * 78)
+        return False
+
+
 def speed_caps(servo_hz: float, max_speed_mps: Optional[float] = None, max_rot_speed_dps: Optional[float] = None,
                max_step_m: Optional[float] = None, max_step_deg: Optional[float] = None) -> Dict[str, float]:
     """Resolve the user-facing speed caps into the per-servo-tick steps the servo loop clamps with.
@@ -1940,6 +2104,9 @@ def main(argv=None) -> int:
     ap.add_argument("--align", action=argparse.BooleanOptionalAction, default=None,
                     help="run the forward/left/up alignment check before the clutch is allowed (default: on with a "
                          "real controller, off with --fake-controller / --check)")
+    ap.add_argument("--tracking-check", action=argparse.BooleanOptionalAction, default=None,
+                    help="before the alignment check: hold still 2 s + a slow 20 cm sweep must show a steady, jump-free "
+                         "controller pose (default: same as --align)")
     ap.add_argument("--workspace-yaw", type=float, default=math.degrees(WORKSPACE_YAW), metavar="DEG",
                     help="yaw of the workspace frame about base z (robot.py WORKSPACE_YAW): hand forward maps to this "
                          "direction, the one the arm faces at home")
@@ -2068,8 +2235,17 @@ def main(argv=None) -> int:
         return 0 if all_pass else 1
 
     align = args.align if args.align is not None else not args.fake_controller
-    if align:
+    track = args.tracking_check if args.tracking_check is not None else align
+    if align or track:
         tp.start()
+    if track:
+        if not TrackingCheck(tp, timeout=args.step_timeout).run():
+            tp.shutdown()
+            robot.close()
+            return 3
+    else:
+        print("[teleop] tracking check skipped" + (" (synthetic controller)" if args.fake_controller else " (--no-tracking-check)"))
+    if align:
         if not AlignmentCheck(tp, timeout=args.step_timeout).run():
             tp.shutdown()
             robot.close()

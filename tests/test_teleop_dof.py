@@ -265,6 +265,40 @@ def _run_alignment(axis_map):
     return ok, buf.getvalue(), servo_calls, tp
 
 
+def _run_tracking(lost=False):
+    robot = FakeRobot(verbose=False).connect()
+    ctrl = T.ScriptedCheckController(reaction_s=0.1)
+    ctrl.lost = lost
+    tp = T.Teleop(robot, ctrl, T.TeleopConfig(axis_map=T.BESIDE_AXIS_MAP, input_hz=120.0), verbose=False)
+    servo_calls = []
+    robot.servo = lambda pose, dynamics=None: servo_calls.append(pose)
+    T.TrackingCheck.COUNTDOWN_S = 0.0
+    T.TrackingCheck.STILL_S = 0.5
+    tp.start()
+    try:
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            ok = T.TrackingCheck(tp, timeout=8.0).run()
+    finally:
+        tp.shutdown()
+    return ok, buf.getvalue(), servo_calls, tp
+
+
+def test_tracking_check_passes_with_a_steadily_tracked_controller_and_commands_nothing():
+    ok, out, servo_calls, tp = _run_tracking()
+    assert ok, out
+    assert servo_calls == [] and tp.s.latch_count == 0 and not tp.s.align_mode
+    assert out.count("PASS") == 2 and "tracking OK" in out and tp.s.ctrl_jump_count == 0
+
+
+def test_tracking_check_fails_when_the_controller_teleports_mid_sweep():
+    ok, out, servo_calls, tp = _run_tracking(lost=True)
+    assert not ok and servo_calls == []
+    assert "TRACKING FAILED" in out and "JUMPED" in out and "WEAR the headset" in out
+    assert tp.s.ctrl_jump_count >= 1, out
+    assert "still  PASS" in out and "sweep  FAIL" in out
+
+
 def test_alignment_passes_from_the_beside_stance_and_commands_nothing():
     ok, out, servo_calls, tp = _run_alignment(T.BESIDE_AXIS_MAP)
     assert ok, out
