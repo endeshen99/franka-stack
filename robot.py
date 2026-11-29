@@ -865,6 +865,10 @@ class FrankaArm:
     def gripper_open(self, speed: float = GRIPPER_SPEED) -> "GripperFuture":
         return self._submit_gripper(lambda g: g.open_async(float(speed)))
 
+    def gripper_stop(self) -> "GripperFuture":
+        """Stop a running move/grasp where it is (libfranka Gripper::stop); the fingers hold that width."""
+        return self._submit_gripper(lambda g: g.stop_async())
+
     def gripper_wait(self, timeout: Optional[float] = None) -> Optional[bool]:
         fut = self._gripper_future
         if fut is None:
@@ -954,6 +958,7 @@ class FakeRobot:
         self._pose = HOME_POSE.copy()
         self._target_pose = HOME_POSE.copy()
         self._gripper_width = 0.08
+        self._gripper_cancel = threading.Event()      # gripper_stop(): interrupts the background finger motion
         self._gripper_thread: Optional[threading.Thread] = None
         self._gripper_lock = threading.Lock()
         self._t0 = time.time()
@@ -1075,14 +1080,19 @@ class FakeRobot:
     def _gripper_bg(self, width: float, speed: float, label: str) -> "FakeFuture":
         fut = FakeFuture()
 
+        cancel = self._gripper_cancel = threading.Event()
+
         def run():
             with self._gripper_lock:
                 start = self._gripper_width
             dist = abs(width - start)
-            dur = min(dist / max(speed, 1e-6), 2.0)
-            steps = max(int(dur / 0.05), 1)
+            dur = min(dist / max(speed, 1e-6), 10.0)
+            steps = max(int(dur / 0.02), 1)
             for i in range(1, steps + 1):
-                time.sleep(dur / steps)
+                if cancel.wait(dur / steps):
+                    self._say(f"{label} stopped at width={self._gripper_width:.4f}")
+                    fut.set(False)
+                    return
                 with self._gripper_lock:
                     self._gripper_width = start + (width - start) * i / steps
             self._say(f"{label} done -> width={width:.4f}")
@@ -1104,6 +1114,17 @@ class FakeRobot:
 
     def gripper_open(self, speed: float = 0.05) -> "FakeFuture":
         return self.gripper_move(0.08, speed)
+
+    def gripper_stop(self) -> "FakeFuture":
+        """Stop the background finger motion where it is (the real Hand holds that width)."""
+        self._gripper_cancel.set()
+        t = self._gripper_thread
+        if t is not None:
+            t.join(1.0)
+        self._say(f"gripper_stop -> width={self._gripper_width:.4f}")
+        fut = FakeFuture()
+        fut.set(True)
+        return fut
 
     def gripper_wait(self, timeout: Optional[float] = None) -> Optional[bool]:
         t = self._gripper_thread

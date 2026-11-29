@@ -21,9 +21,13 @@ Controls (right controller)
 ---------------------------
 * Side grip (RG)      clutch. Motion is applied only while held. On press the controller pose and the
                       robot EE pose are latched as the paired reference (relative-on-engage).
-* A                   grasp and HOLD (0 m, ``--gripper-force`` N); ignored while holding. Nothing but B opens
-                      the fingers again (not a clutch drop, not a guard trip, not the stop).
-* B                   release: open to ``--open-width`` (0.08 m, the Hand's full stroke); ignored when not holding.
+* A                   tap: grasp and HOLD (0 m, ``--gripper-force`` N) at full speed. Hold (> ``--gripper-tap-s``):
+                      the fingers close slowly (``--gripper-jog-speed``) while A is down and CLAMP with force when
+                      you let go, from wherever they are. Ignored while holding. Nothing but B opens the fingers
+                      again (not a clutch drop, not a guard trip, not the stop).
+* B                   tap: open to ``--open-width`` (0.08 m, the Hand's full stroke) at full speed. Hold: the
+                      fingers open slowly while B is down and STOP where they are when you let go (the width is
+                      then anywhere between closed and open; the next A tap clamps from there).
 * Joystick click (RJ) stop: robot.stop() and leave the loop (the software stop; the E-stop is the safety stop).
                       Until 2026-11-29 A/B were the stop and the index trigger the gripper (hold-to-close):
                       the trigger now does nothing.
@@ -325,9 +329,9 @@ class FakeController:
                        -0.4 - self.radius * math.sin(w * t)]
         pose[:3, :3] = yaw_about_y(0.25 * math.sin(w * t))
         grip = t > 1.0
-        # a 0.2 s press of A at the start of every odd period, of B at the start of every even one
+        # a 0.15 s tap of A at the start of every odd period, of B at the start of every even one
         k, frac = divmod(t / self.trigger_period, 1.0)
-        press = grip and frac * self.trigger_period < 0.2
+        press = grip and frac * self.trigger_period < 0.15
         a = press and int(k) % 2 == 1
         b = press and int(k) % 2 == 0 and k > 0
         rj = self.duration is not None and t >= self.duration
@@ -400,9 +404,11 @@ class ScriptedCheckController:
         elif p == "regrip":
             self.grip = t > self.reaction
         elif p == "gripper_grasp":
-            a = self.reaction < t < self.reaction + 0.25          # a 0.25 s press of A
+            a = self.reaction < t < self.reaction + 0.15          # a tap of A
         elif p == "gripper_release":
-            b = self.reaction + 0.6 < t < self.reaction + 0.85    # let go of A, wait, then a press of B
+            b = self.reaction + 0.6 < t < self.reaction + 0.75    # let go of A, wait, then a tap of B
+        elif p == "gripper_jog":
+            b = self.reaction < t < self.reaction + 1.2           # hold B 1.2 s: the fingers open slowly, then stop
         elif p == "exit":
             rj = t > self.reaction
         self.pos = pos
@@ -505,7 +511,10 @@ class TeleopConfig:
     servo_hz: float = 30.0
     gripper_force: float = 20.0        # A: grasp force [N] (Franka Hand: 70 N max continuous)
     gripper_open_width: float = 0.08   # B: release width [m] (0.08 = the Hand's full stroke)
-    gripper_debounce_s: float = 0.3    # a second gripper command within this of the previous one is ignored
+    gripper_speed: float = 0.1         # finger speed of a tap's full move / clamp [m/s] (the Hand clamps to its max)
+    gripper_jog_speed: float = 0.02    # finger speed while A/B is HELD down (jog) [m/s]
+    gripper_tap_s: float = 0.3         # a press shorter than this is a tap (full action on release); longer = jog
+    gripper_debounce_s: float = 0.3    # a second tap within this of the previous command is ignored
     controller_timeout_s: float = 0.5  # stale pose => clutch released
 
 
@@ -521,11 +530,14 @@ class TeleopState:
     align_mode: bool = False                      # alignment check running: the grip never engages
     guard_trips: int = 0                          # engage/tracking guard refusals
     last_guard: str = ""                          # text of the last guard refusal (for tests/log)
-    gripper_closed: bool = False                  # HELD: A was pressed; only B clears it
+    gripper_closed: bool = False                  # HELD: clamped with force by A; only B clears it
     gripper_last_cmd_t: float = 0.0
     gripper_cmd_count: int = 0
-    a_was_down: bool = False                      # edge detection on the face buttons
+    gripper_jog: str = ""                         # "closing" / "opening" while a jog (held button) is running
+    a_was_down: bool = False                      # edge detection + press timing on the face buttons
     b_was_down: bool = False
+    a_down_t: float = 0.0
+    b_down_t: float = 0.0
     stop_requested: bool = False
     grip_blocked: bool = False                    # after a servo error: ignore RG until it is released
     last_pose_change_t: float = 0.0
@@ -658,23 +670,49 @@ class Teleop:
         if s.clutch:
             s.raw_target = self._compute_raw_target(ctrl_pos, ctrl_rot)
 
-        # gripper: A = grasp and hold, B = release; press edges only, a command within gripper_debounce_s of the
-        # previous one is ignored; A while holding and B while open do nothing; the trigger is not read. Nothing
-        # else opens the fingers (not a clutch drop, a guard trip or the stop): dropping the object would be worse.
+        # gripper: A = grasp, B = release. A tap (press shorter than gripper_tap_s) does the full action on
+        # release: A clamps with force, B opens to gripper_open_width. Holding the button jogs the fingers slowly
+        # (gripper_jog_speed) for as long as it is down; letting go of A clamps from wherever they are, letting go
+        # of B stops them there. A while holding does nothing. The trigger is not read. Nothing else opens the
+        # fingers (not a clutch drop, a guard trip or the stop): dropping the object would be worse.
         a_down, b_down = bool(buttons.get("A", False)), bool(buttons.get("B", False))
         a_edge, b_edge = a_down and not s.a_was_down, b_down and not s.b_was_down
+        a_up, b_up = (not a_down) and s.a_was_down, (not b_down) and s.b_was_down
         s.a_was_down, s.b_was_down = a_down, b_down
-        want = True if (a_edge and not s.gripper_closed) else False if (b_edge and s.gripper_closed) else None
-        debounced = s.gripper_cmd_count > 0 and now - s.gripper_last_cmd_t < self.cfg.gripper_debounce_s
-        if want is not None and not debounced:
-            s.gripper_closed = want
+        if a_edge:
+            s.a_down_t = now
+        if b_edge:
+            s.b_down_t = now
+        cmd = None       # ("grasp" | "open" | "jog_close" | "jog_open" | "stop")
+        if a_down and not s.gripper_closed and s.gripper_jog != "closing" and now - s.a_down_t >= self.cfg.gripper_tap_s:
+            cmd = "jog_close"
+        elif a_up and not s.gripper_closed:
+            cmd = "grasp"                                   # tap, or the end of a jog: clamp from here
+        elif b_down and s.gripper_jog != "opening" and now - s.b_down_t >= self.cfg.gripper_tap_s:
+            cmd = "jog_open"
+        elif b_up:
+            cmd = "stop" if s.gripper_jog == "opening" else "open"
+        debounced = (cmd in ("grasp", "open") and s.gripper_jog == "" and s.gripper_cmd_count > 0
+                     and now - s.gripper_last_cmd_t < self.cfg.gripper_debounce_s)
+        if cmd is not None and not debounced:
             s.gripper_cmd_count += 1
             s.gripper_last_cmd_t = now
             try:
-                if want:
-                    self.robot.gripper_grasp(0.0, force=self.cfg.gripper_force)
+                if cmd == "grasp":
+                    s.gripper_closed, s.gripper_jog = True, ""
+                    self.robot.gripper_grasp(0.0, force=self.cfg.gripper_force, speed=self.cfg.gripper_speed)
+                elif cmd == "open":
+                    s.gripper_closed, s.gripper_jog = False, ""
+                    self.robot.gripper_move(self.cfg.gripper_open_width, speed=self.cfg.gripper_speed)
+                elif cmd == "jog_close":
+                    s.gripper_jog = "closing"
+                    self.robot.gripper_move(0.0, speed=self.cfg.gripper_jog_speed)
+                elif cmd == "jog_open":
+                    s.gripper_closed, s.gripper_jog = False, "opening"     # a move releases the clamp
+                    self.robot.gripper_move(self.cfg.gripper_open_width, speed=self.cfg.gripper_jog_speed)
                 else:
-                    self.robot.gripper_move(self.cfg.gripper_open_width)
+                    s.gripper_jog = ""
+                    self.robot.gripper_stop()
             except Exception as exc:  # gripper errors must not kill teleop
                 print(f"[teleop] gripper command failed: {exc}")
 
@@ -998,7 +1036,7 @@ class Teleop:
         gw = st.get("gripper_width", float("nan"))
         return (f"t={t_loop:5.1f}s clutch={'ON ' if s.clutch else 'off'}{'(blocked)' if s.grip_blocked else ''} "
                 f"target={tgt} actual={act} "
-                f"rot_err_deg={trv} gripper={'HELD' if s.gripper_closed else 'open'} w={gw:.3f} "
+                f"rot_err_deg={trv} gripper={s.gripper_jog or ('HELD' if s.gripper_closed else 'open')} w={gw:.3f} "
                 f"in={hz_in:.0f}Hz servo={hz_servo:.0f}Hz dof={self.cfg.dof} guard_trips={s.guard_trips} "
                 f"leash_held={s.leash_held_m * 1000:.0f}mm ctrl_jumps={s.ctrl_jump_count} recoveries={s.recover_count} "
                 f"zmin={'CLAMP' if s.zmin_active else 'ok'}")
@@ -1273,6 +1311,26 @@ class CheckMode:
         self._record("gripper", True, f"grasp held until B, open after {time.time() - t_close:.1f} s, "
                                       f"gripper width={self.tp.robot.gripper_width:.3f} m")
 
+    def step_jog(self, n: int) -> None:
+        self._prompt(n, "jog", "Tap A (close), then HOLD B about a second: the fingers open slowly and stop when you let go.")
+        self._phase("gripper_grasp")
+        if self._wait(lambda: True if self.s.gripper_closed else None, lambda: "waiting for A") is None:
+            self._record("jog", None, "A tap not detected")
+            return
+        self.tp.robot.gripper_wait(3.0)
+        w_closed = float(self.tp.robot.gripper_width)
+        self._phase("gripper_jog")
+        if self._wait(lambda: True if self.s.gripper_jog == "opening" else None, lambda: "waiting for B to be held") is None:
+            self._record("jog", False, "B held, but no slow open started")
+            return
+        if self._wait(lambda: True if self.s.gripper_jog == "" else None, lambda: "waiting for B to be let go") is None:
+            self._record("jog", False, "slow open started, but the stop on release was not seen")
+            return
+        time.sleep(0.5)
+        w_stop = float(self.tp.robot.gripper_width)
+        ok = w_closed + 0.005 < w_stop < self.tp.cfg.gripper_open_width - 0.005
+        self._record("jog", ok, f"fingers {w_closed:.3f} -> stopped at {w_stop:.3f} m (open = {self.tp.cfg.gripper_open_width:.3f})")
+
     def step_exit(self, n: int) -> None:
         self._prompt(n, "exit", "Click the joystick to finish.")
         self._phase("exit")
@@ -1303,7 +1361,8 @@ class CheckMode:
             self.step_release(5)
             self.step_grip(6, "regrip", "regrip", "Grip again (RG) - the target must re-latch to the current EE pose.")
             self.step_trigger(7)
-            self.step_exit(8)
+            self.step_jog(8)
+            self.step_exit(9)
         except KeyboardInterrupt:
             print("[check] Ctrl-C")
         finally:
@@ -2041,6 +2100,9 @@ def main(argv=None) -> int:
                          "(adds Python work to the control thread; debugging only)")
     ap.add_argument("--gripper-force", type=float, default=20.0, help="A: grasp force [N] (Hand max 70; 20 holds a full V60, a full kettle wants 40-60)")
     ap.add_argument("--open-width", type=float, default=0.08, help="B: release width [m] (0.08 = the Hand's full stroke)")
+    ap.add_argument("--gripper-speed", type=float, default=0.1, help="finger speed of a tap's full move / clamp [m/s]")
+    ap.add_argument("--gripper-jog-speed", type=float, default=0.02, help="finger speed while A/B is held down [m/s]")
+    ap.add_argument("--gripper-tap-s", type=float, default=0.3, help="a press shorter than this is a tap; longer jogs the fingers")
     ap.add_argument("--collision-nm", type=float, default=DEFAULT_COLLISION_TORQUE_NM,
                     help="joint collision torque threshold [Nm] (Franka factory 20, franky default 20)")
     ap.add_argument("--collision-n", type=float, default=DEFAULT_COLLISION_FORCE_N,
@@ -2200,6 +2262,7 @@ def main(argv=None) -> int:
                        z_min=None if args.no_z_min else args.z_min, auto_recover=args.auto_recover,
                        input_hz=args.input_hz, servo_hz=args.servo_hz,
                        gripper_force=args.gripper_force, gripper_open_width=args.open_width,
+                       gripper_speed=args.gripper_speed, gripper_jog_speed=args.gripper_jog_speed, gripper_tap_s=args.gripper_tap_s,
                        workspace_yaw=math.radians(args.workspace_yaw))
     print(f"[teleop] dof={args.dof} ({'translation + gripper; orientation LOCKED to the latched EE orientation' if args.dof == 4 else 'orientation relative to the controller orientation at the latch'})")
     print(f"[teleop] axis_map={axis_map} (from {src}); workspace yaw {args.workspace_yaw:.1f} deg; "
@@ -2244,8 +2307,9 @@ def main(argv=None) -> int:
     else:
         print("[teleop] alignment check skipped" + (" (synthetic controller)" if args.fake_controller else " (--no-align)"))
 
-    print(f"[teleop] hold side grip to move; A = grasp and hold ({cfg.gripper_force:.0f} N), B = release "
-          f"(to {cfg.gripper_open_width * 100:.0f} cm); joystick click = stop. The trigger does nothing.")
+    print(f"[teleop] hold side grip to move; A tap = grasp and hold ({cfg.gripper_force:.0f} N), B tap = release "
+          f"(to {cfg.gripper_open_width * 100:.0f} cm); HOLD A/B = close/open slowly ({cfg.gripper_jog_speed * 1000:.0f} mm/s), "
+          f"let go of A = clamp, of B = stop there; joystick click = stop. The trigger does nothing.")
     tp.run(duration=None if args.fake_controller else args.duration)
     if args.tracking_report:
         try:
