@@ -198,6 +198,12 @@ POSTURE_TORQUE_SHARE = 0.2  # part of the budget reserved for the nullspace post
 #: FR3 joint torque limits [Nm] (Franka datasheet: 87 Nm on joints 1-4, 12 Nm on joints 5-7). The robot
 #: enforces them itself with a reflex stop (tau_j_range_violation); they are not a clamp.
 FR3_TAU_MAX = np.array([87.0, 87.0, 87.0, 87.0, 12.0, 12.0, 12.0])
+#: FR3 joint velocity limits [rad/s] (Franka datasheet: 150 deg/s on joints 1-4, 301 / 240 / 301 deg/s on 5-7). The
+#: robot enforces them with the joint_velocity_violation reflex (a HARD fault: teleop refuses to continue until it
+#: is acknowledged in Desk); near a joint position limit the firmware's limit is lower still. Teleop's
+#: joint-velocity leash (teleop.py, --dq-leash-start/--dq-leash-full) pulls the impedance reference back onto the
+#: arm before a joint gets there.
+FR3_DQ_MAX = np.array([2.62, 2.62, 2.62, 2.62, 5.26, 4.18, 5.26])
 #: Worst-case row sums of |J^T| for the EE (O_T_EE) Jacobian over the whole FR3 joint range. With a per-axis
 #: box bound |F_k| <= F_axis [N], |M_k| <= M_axis [Nm] on the Cartesian wrench, joint i can be asked for
 #: at most  |tau_i| <= F_axis * FR3_LEVER_TRANS[i] + M_axis * FR3_LEVER_ROT[i]  in any configuration.

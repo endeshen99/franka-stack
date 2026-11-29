@@ -3,6 +3,7 @@ scripts/quest_awake.sh against a fake adb. FakeRobot and scripted controllers on
 from __future__ import annotations
 
 import contextlib
+import csv
 import io
 import math
 import os
@@ -128,6 +129,96 @@ def test_leash_zero_disables_and_leash_is_logged(tmp_path):
     with contextlib.redirect_stdout(io.StringIO()) as buf:
         rc = T.main(["--dry-run", "--fake-controller", "--duration", "0.2", "--leash-m", "0.012", "--log", str(tmp_path / "l.csv")])
     assert rc == 0 and "leash 12 mm" in buf.getvalue()
+
+
+class DqFake(FakeRobot):
+    """FakeRobot whose reported joint velocities are set by the test."""
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.dq = np.zeros(7)
+
+    def get_state(self):
+        st = super().get_state()
+        st["dq"] = self.dq.copy()
+        return st
+
+
+def test_dq_leash_scales_the_lead_down_to_the_arm_as_a_joint_nears_its_velocity_limit():
+    robot = DqFake(verbose=False, servo_alpha=0.1).connect()
+    robot, ctrl, tp = make(robot, pos_scale=1.0, leash_m=0.03, max_step_m=1.0, dq_leash_start=0.5, dq_leash_full=0.8)
+    engage(ctrl, tp)
+    ee0 = tp.s.ref_ee[:3, 3].copy()
+    ctrl.pose[:3, 3] += [0, 0, -0.10]                     # hand 10 cm forward -> raw target +10 cm x
+    tp._input_step(time.time())
+    # below the start fraction: the position leash alone (3 cm lead)
+    robot.dq[6] = 0.4 * T.FR3_DQ_MAX[6]
+    actual = robot.get_state()["ee_pose"].copy()
+    new = tp._servo_step()
+    assert np.isclose(np.linalg.norm(new[:3, 3] - actual[:3, 3]), 0.03)
+    assert np.isclose(tp.s.dq_frac, 0.4) and tp.s.dq_leash_scale == 1.0 and not tp.s.dq_leash_active and tp.s.dq_leash_count == 0
+    # at / past the full fraction: the reference is placed ON the measured pose, the hand target is kept
+    robot.dq[6] = 0.85 * T.FR3_DQ_MAX[6]
+    actual = robot.get_state()["ee_pose"].copy()
+    with contextlib.redirect_stdout(io.StringIO()) as buf:
+        new = tp._servo_step()
+    assert np.allclose(new, actual, atol=1e-12), "zero lead: the spring stops pulling"
+    assert tp.s.dq_leash_active and tp.s.dq_leash_scale == 0.0 and tp.s.dq_leash_joint == 6 and tp.s.dq_leash_count == 1
+    assert np.allclose(tp.s.raw_target[:3, 3] - ee0, [0.10, 0, 0]), "the hand target is held, not dropped"
+    assert "JOINT-VELOCITY LEASH: joint 7 at 85 %" in buf.getvalue()
+    # halfway between start and full: half the lead (0.65 -> scale 0.5 -> 15 mm of the 30 mm leash)
+    robot.dq[6] = 0.65 * T.FR3_DQ_MAX[6]
+    actual = robot.get_state()["ee_pose"].copy()
+    new = tp._servo_step()
+    assert np.isclose(np.linalg.norm(new[:3, 3] - actual[:3, 3]), 0.015, atol=1e-6) and np.isclose(tp.s.dq_leash_scale, 0.5)
+    assert tp.s.dq_leash_count == 2
+    # calm again: the full 3 cm lead is back and the arm goes on to the hand target
+    robot.dq[:] = 0.0
+    actual = robot.get_state()["ee_pose"].copy()
+    new = tp._servo_step()
+    assert np.isclose(np.linalg.norm(new[:3, 3] - actual[:3, 3]), 0.03) and not tp.s.dq_leash_active and tp.s.dq_leash_count == 2
+    for _ in range(300):
+        tp._input_step(time.time())
+        tp._servo_step()
+    assert np.linalg.norm(robot.get_state()["ee_pose"][:3, 3] - (ee0 + [0.10, 0, 0])) < 1e-3
+
+
+def test_dq_leash_also_removes_the_rotation_lead_in_6dof_and_zero_disables():
+    robot = DqFake(verbose=False, servo_alpha=0.1).connect()
+    robot, ctrl, tp = make(robot, dof=6, rot_scale=1.0, max_step_deg=90.0, dq_leash_start=0.5, dq_leash_full=0.8)
+    engage(ctrl, tp)
+    c, s_ = math.cos(math.radians(20)), math.sin(math.radians(20))
+    ctrl.pose[:3, :3] = np.array([[c, -s_, 0], [s_, c, 0], [0, 0, 1]]) @ ctrl.pose[:3, :3]   # 20 deg turn of the hand
+    tp._input_step(time.time())
+    actual = robot.get_state()["ee_pose"].copy()
+    new = tp._servo_step()
+    lead_deg = math.degrees(np.linalg.norm(T.matrix_to_rotvec(new[:3, :3] @ actual[:3, :3].T)))
+    assert lead_deg > 15, f"a real rotation lead to begin with ({lead_deg:.1f} deg)"
+    robot.dq[4] = 0.9 * T.FR3_DQ_MAX[4]
+    actual = robot.get_state()["ee_pose"].copy()
+    new = tp._servo_step()
+    assert np.allclose(new[:3, :3], actual[:3, :3], atol=1e-12) and tp.s.dq_leash_joint == 4
+    # disabled: the same joint speed changes nothing
+    robot2 = DqFake(verbose=False, servo_alpha=0.1).connect()
+    robot2, ctrl2, tp2 = make(robot2, pos_scale=1.0, leash_m=0.03, max_step_m=1.0, dq_leash_start=0.0)
+    engage(ctrl2, tp2)
+    ctrl2.pose[:3, 3] += [0, 0, -0.10]
+    tp2._input_step(time.time())
+    robot2.dq[6] = T.FR3_DQ_MAX[6]
+    actual = robot2.get_state()["ee_pose"].copy()
+    new = tp2._servo_step()
+    assert np.isclose(np.linalg.norm(new[:3, 3] - actual[:3, 3]), 0.03) and not tp2.s.dq_leash_active
+
+
+def test_dq_leash_is_logged_reported_and_on_the_cli(tmp_path):
+    with contextlib.redirect_stdout(io.StringIO()) as buf:
+        rc = T.main(["--dry-run", "--fake-controller", "--duration", "0.5", "--dq-leash-start", "0.4", "--dq-leash-full", "0.9",
+                     "--log", str(tmp_path / "l.csv"), "--tracking-report"])
+    out = buf.getvalue()
+    assert rc == 0 and "joint-velocity leash 40-90 % of the joint limits" in out
+    assert "joint-velocity leash: 0 held servo ticks" in out
+    with open(tmp_path / "l.csv", newline="") as fh:
+        rows = list(csv.DictReader(fh))
+    assert rows and "dq_frac" in rows[0] and "dq_leash_count" in rows[0] and int(float(rows[-1]["dq_leash_count"])) == 0
 
 
 def test_leash_does_not_break_engage_and_tracking_guards():

@@ -61,6 +61,14 @@ Leash (``--leash-m``, 0.03): the commanded target position may never be more tha
 *measured* EE. Excess is held back, not dropped: the raw (hand) target keeps the full displacement and the
 commanded target advances as the arm catches up, so a stalled loop or a fast hand cannot park the spring
 reference far from the arm (the spring is then at its clip anyway, pulling with its maximum force).
+Joint-velocity leash (``--dq-leash-start`` 0.5, ``--dq-leash-full`` 0.8, fractions of ``robot.FR3_DQ_MAX``; 0
+disables): every servo tick reads the joint velocities; when the fastest joint passes the start fraction of its
+limit the commanded lead over the measured pose (translation and rotation, after the position leash) is scaled
+down linearly, reaching zero at the full fraction, i.e. the impedance reference is placed ON the arm and the
+spring stops pulling. The raw hand target is kept, so the arm resumes when the joint slows. This is what stops
+the ``joint_velocity_violation`` reflex (a hard fault, station 2026-11-29 14:58: a wrist twist low and to the
+right near the wrist singularity, 6-DOF). ``dq_frac`` (fastest joint / its limit) is logged per tick and
+``dq_leash_count`` counts held ticks.
 
 Guards
 ------
@@ -144,7 +152,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 import numpy as np
 
 from robot import (DEFAULT_COLLISION_FORCE_N, DEFAULT_COLLISION_TORQUE_NM, DEFAULT_K_ROT, DEFAULT_K_TRANS,
-                   DEFAULT_POSTURE_STIFFNESS, DEFAULT_TAU_FRAC, HOME_Q, SOFT_REFLEXES, classify_robot_errors, POSE_SERVO_MAX_EFFECTIVE_DYN, ROBOT_IP,
+                   DEFAULT_POSTURE_STIFFNESS, DEFAULT_TAU_FRAC, FR3_DQ_MAX, HOME_Q, SOFT_REFLEXES, classify_robot_errors, POSE_SERVO_MAX_EFFECTIVE_DYN, ROBOT_IP,
                    SERVO_MODES, WORKSPACE_YAW, FakeRobot, FrankaArm, ee_delta_to_pose, matrix_to_quat, rot_z, rotvec_to_matrix)
 
 RIGHT = "r"
@@ -166,6 +174,8 @@ TRACK_MAX_M = 0.10           # tracking guard: measured EE vs last commanded tar
 TRACK_MAX_DEG = 45.0         # tracking guard [deg]
 HOME_TOL_DEG = 5.0           # --require-home: per-joint tolerance around HOME_Q
 LEASH_M = 0.03               # --leash-m: the commanded target may lead the measured EE by at most this [m]
+DQ_LEASH_START = 0.5         # --dq-leash-start: fraction of a joint's velocity limit at which the lead starts shrinking
+DQ_LEASH_FULL = 0.8          # --dq-leash-full: fraction at which the reference is placed on the arm (zero lead)
 MAX_SPEED_MPS = 0.6          # --max-speed-mps: commanded target speed cap, applied per servo tick (20 mm at 30 Hz)
 POS_SCALE = 0.75             # --pos-scale: hand displacement -> EE displacement (0.5 until 2026-10-29)
 Z_MIN = 0.01                 # --z-min: workspace floor for the commanded EE z [m, base frame = table top at 0]
@@ -460,8 +470,10 @@ class TeleopLogger:
         # per-tick timing (see the module docstring); log_ms is the previous row's write
         "dt_ms", "tick_ms", "ctrl_read_ms", "state_read_ms", "servo_ms", "log_ms", "grip_read_ms", "leash_held_mm",
         "ctrl_jump_count", "recover_count", "zmin_clamp_count",
+        # joint-velocity leash: fastest joint as a fraction of its limit (while clutched), held ticks (cumulative)
+        "dq_frac", "dq_leash_count",
     ]
-    COUNTER_COLUMNS = ("ctrl_jump_count", "recover_count", "zmin_clamp_count")
+    COUNTER_COLUMNS = ("ctrl_jump_count", "recover_count", "zmin_clamp_count", "dq_leash_count")
     TIMING_COLUMNS = ("dt_ms", "tick_ms", "ctrl_read_ms", "state_read_ms", "servo_ms", "log_ms", "grip_read_ms")
 
     def __init__(self, path: str) -> None:
@@ -520,6 +532,8 @@ class TeleopConfig:
     track_max_m: float = TRACK_MAX_M
     track_max_deg: float = TRACK_MAX_DEG
     leash_m: float = LEASH_M           # commanded target may lead the measured EE by at most this (0 = off)
+    dq_leash_start: float = DQ_LEASH_START   # joint-velocity leash: lead shrinks from this fraction of FR3_DQ_MAX (0 = off)
+    dq_leash_full: float = DQ_LEASH_FULL     # ... to zero at this fraction (reference placed on the arm)
     ctrl_jump_m: float = CTRL_JUMP_M   # controller-jump guard thresholds between consecutive input ticks (0 = off)
     ctrl_jump_deg: float = CTRL_JUMP_DEG
     z_min: Optional[float] = Z_MIN     # workspace floor for the commanded EE z [m]; None disables
@@ -578,6 +592,11 @@ class TeleopState:
     last_ctrl_jump: Tuple[float, float] = (0.0, 0.0)   # (m, deg) of the last one
     ctrl_read_ms_last: float = 0.0
     leash_held_m: float = 0.0                     # how much of the target the leash held back on the last tick
+    dq_frac: float = 0.0                          # fastest joint / its velocity limit on the last servo tick
+    dq_leash_joint: int = -1                      # that joint (0-based)
+    dq_leash_scale: float = 1.0                   # lead multiplier applied on the last tick (1 = untouched, 0 = on the arm)
+    dq_leash_active: bool = False                 # the last tick was scaled
+    dq_leash_count: int = 0                       # servo ticks scaled by the joint-velocity leash
 
 
 class Teleop:
@@ -607,6 +626,7 @@ class Teleop:
         self._grip_reads_seen = 0
         self._ctrl_jump_last_print_t = 0.0
         self._zmin_last_print_t = 0.0
+        self._dq_last_print_t = 0.0
 
     # ---- frame handling -----------------------------------------------------------------
     @property
@@ -924,6 +944,28 @@ class Teleop:
             if dist > cfg.leash_m:
                 held = dist - cfg.leash_m
                 new[:3, 3] = actual[:3, 3] + ahead * (cfg.leash_m / dist)
+        # joint-velocity leash: when a joint nears its velocity limit, shrink the lead of the reference over the
+        # measured pose (translation AND rotation) down to nothing, so the spring stops pulling before libfranka's
+        # joint_velocity_violation reflex (a hard fault) fires. The raw hand target is kept, like the leash above.
+        dq_frac, dq_joint, dq_scale = 0.0, -1, 1.0
+        dq = st.get("dq")
+        if cfg.dq_leash_start > 0 and dq is not None:
+            ratios = np.abs(np.asarray(dq, dtype=float).reshape(7)) / FR3_DQ_MAX
+            dq_joint = int(np.argmax(ratios))
+            dq_frac = float(ratios[dq_joint])
+            if dq_frac > cfg.dq_leash_start:
+                span = max(cfg.dq_leash_full - cfg.dq_leash_start, 1e-6)
+                dq_scale = float(min(max((cfg.dq_leash_full - dq_frac) / span, 0.0), 1.0))
+                new[:3, 3] = actual[:3, 3] + dq_scale * (new[:3, 3] - actual[:3, 3])
+                rv_lead = matrix_to_rotvec(new[:3, :3] @ actual[:3, :3].T)
+                new[:3, :3] = rotvec_to_matrix(rv_lead * dq_scale) @ actual[:3, :3]
+                now = time.time()
+                if now - self._dq_last_print_t >= 1.0:
+                    self._dq_last_print_t = now
+                    print(f"[teleop] JOINT-VELOCITY LEASH: joint {dq_joint + 1} at {dq_frac * 100:.0f} % of its limit "
+                          f"({abs(float(dq[dq_joint])):.2f} of {FR3_DQ_MAX[dq_joint]:.2f} rad/s); reference lead scaled to "
+                          f"{dq_scale * 100:.0f} % (held ticks so far: {s.dq_leash_count + 1}). Slow the hand, "
+                          f"especially wrist turns.")
         # workspace floor: never command the EE below z_min; the raw hand target keeps its value (like the leash)
         zclamp = cfg.z_min is not None and new[2, 3] < cfg.z_min
         if zclamp:
@@ -939,6 +981,10 @@ class Teleop:
             s.target = new
             s.servo_count += 1
             s.leash_held_m = held
+            s.dq_frac, s.dq_leash_joint, s.dq_leash_scale = dq_frac, dq_joint, dq_scale
+            s.dq_leash_active = dq_scale < 1.0
+            if s.dq_leash_active:
+                s.dq_leash_count += 1
             s.zmin_active = zclamp
             if zclamp:
                 s.zmin_clamp_count += 1
@@ -1015,7 +1061,8 @@ class Teleop:
             ctrl_ms = s.ctrl_read_ms_max if s.input_count else None
             s.ctrl_read_ms_max = 0.0
             leash_mm = s.leash_held_m * 1000.0 if clutch else None
-            jumps, recovers, zclamps = s.ctrl_jump_count, s.recover_count, s.zmin_clamp_count
+            dq_frac = s.dq_frac if clutch else None
+            jumps, recovers, zclamps, dql = s.ctrl_jump_count, s.recover_count, s.zmin_clamp_count, s.dq_leash_count
         tnow = time.perf_counter()
         dt_ms = None if self._tick_t0 is None or self._prev_tick_t0 is None else (self._tick_t0 - self._prev_tick_t0) * 1000.0
         tick_ms = None if self._tick_t0 is None else (tnow - self._tick_t0) * 1000.0
@@ -1050,7 +1097,7 @@ class Teleop:
                st.get("gripper_width"), counts[2], counts[3],
                bool(st.get("has_errors", False)), st.get("errors", ""),
                dt_ms, tick_ms, ctrl_ms, self._tm.get("state_ms"), self._tm.get("servo_ms"), self._log_ms_prev,
-               grip_ms, leash_mm, jumps, recovers, zclamps]
+               grip_ms, leash_mm, jumps, recovers, zclamps, dq_frac, dql]
         t0 = time.perf_counter()
         self.logger.write(row)
         self._log_ms_prev = (time.perf_counter() - t0) * 1000.0
@@ -1069,7 +1116,8 @@ class Teleop:
                 f"target={tgt} actual={act} "
                 f"rot_err_deg={trv} gripper={s.gripper_jog or ('HELD' if s.gripper_closed else 'open')} w={gw:.3f} "
                 f"in={hz_in:.0f}Hz servo={hz_servo:.0f}Hz dof={self.cfg.dof} guard_trips={s.guard_trips} "
-                f"leash_held={s.leash_held_m * 1000:.0f}mm ctrl_jumps={s.ctrl_jump_count} recoveries={s.recover_count} "
+                f"leash_held={s.leash_held_m * 1000:.0f}mm dq={s.dq_frac * 100:.0f}%{'(LEASH)' if s.dq_leash_active else ''} "
+                f"ctrl_jumps={s.ctrl_jump_count} recoveries={s.recover_count} "
                 f"zmin={'CLAMP' if s.zmin_active else 'ok'}")
 
     # ---- lifecycle ------------------------------------------------------------------------
@@ -1809,7 +1857,7 @@ def load_servo_log(path: str, with_timing: bool = False):
 
     with open(path, newline="") as fh:
         rd = csv.DictReader(fh)
-        tcols = [c for c in TeleopLogger.TIMING_COLUMNS if c in (rd.fieldnames or [])]
+        tcols = [c for c in TeleopLogger.TIMING_COLUMNS + ("dq_frac",) if c in (rd.fieldnames or [])]
         for row in rd:
             t.append(f(row["t_rel"]))
             clutch.append(row.get("clutch", "") in ("1", "True", "true"))
@@ -1951,6 +1999,8 @@ class TrackingReport:
     recoveries: Optional[List[float]] = None      # t_rel of each robot.recover() after a soft reflex
     zmin_clamp_ticks: Optional[int] = None        # servo ticks whose commanded z was lifted to z_min
     zmin_clamp_s: float = 0.0                     # the same in seconds (ticks x median tick spacing)
+    dq_leash_ticks: Optional[int] = None          # servo ticks the joint-velocity leash scaled the reference
+    dq_frac_max: Optional[float] = None           # highest fastest-joint fraction of its velocity limit while clutched
 
     @property
     def lag_mean_s(self) -> float:
@@ -2051,7 +2101,11 @@ class TrackingReport:
                    zmin_clamp_ticks=(len(counter_events(t, timing, "zmin_clamp_count") or [])
                                      if timing and "zmin_clamp_count" in timing else None),
                    zmin_clamp_s=(len(counter_events(t, timing, "zmin_clamp_count") or []) * float(np.median(np.diff(t)))
-                                 if timing and "zmin_clamp_count" in timing and n > 1 else 0.0))
+                                 if timing and "zmin_clamp_count" in timing and n > 1 else 0.0),
+                   dq_leash_ticks=(len(counter_events(t, timing, "dq_leash_count") or [])
+                                   if timing and "dq_leash_count" in timing else None),
+                   dq_frac_max=(float(np.nanmax(timing["dq_frac"])) if timing and "dq_frac" in timing
+                                and np.isfinite(timing["dq_frac"]).any() else None))
 
     def format(self) -> str:
         mm = 1000.0
@@ -2097,6 +2151,11 @@ class TrackingReport:
             out.append("  z-min floor: no zmin_clamp_count column in this log")
         else:
             out.append(f"  z-min floor: {self.zmin_clamp_ticks} clamped servo ticks ({self.zmin_clamp_s:.1f} s)")
+        if self.dq_leash_ticks is None:
+            out.append("  joint-velocity leash: no dq_leash_count column in this log")
+        else:
+            out.append(f"  joint-velocity leash: {self.dq_leash_ticks} held servo ticks; fastest joint peaked at "
+                       + (f"{self.dq_frac_max * 100:.0f} % of its velocity limit" if self.dq_frac_max is not None else "n/a"))
         tm = self.timing
         if tm is None:
             out.append("  loop timing: no timing columns in this log")
@@ -2195,6 +2254,11 @@ def main(argv=None) -> int:
     ap.add_argument("--leash-m", type=float, default=LEASH_M,
                     help="the commanded target may never be more than this far ahead of the measured EE [m]; the "
                          "excess is held back (not dropped) and released as the arm catches up (0 disables)")
+    ap.add_argument("--dq-leash-start", type=float, default=DQ_LEASH_START,
+                    help="joint-velocity leash: when the fastest joint passes this fraction of its velocity limit the "
+                         "reference's lead over the arm shrinks linearly ... (0 disables)")
+    ap.add_argument("--dq-leash-full", type=float, default=DQ_LEASH_FULL,
+                    help="... to zero at this fraction (the impedance reference is put on the arm; the spring stops pulling)")
     ap.add_argument("--require-home", action=argparse.BooleanOptionalAction, default=True,
                     help="refuse to start unless every joint is within --home-tol-deg of HOME_Q (default on)")
     ap.add_argument("--home-tol-deg", type=float, default=HOME_TOL_DEG)
@@ -2314,6 +2378,7 @@ def main(argv=None) -> int:
                        max_step_m=args.max_step_m, max_step_deg=args.max_step_deg, axis_map=axis_map, dof=args.dof,
                        engage_max_m=args.engage_max_m, engage_max_deg=args.engage_max_deg,
                        track_max_m=args.track_max_m, track_max_deg=args.track_max_deg, leash_m=args.leash_m,
+                       dq_leash_start=args.dq_leash_start, dq_leash_full=args.dq_leash_full,
                        ctrl_jump_m=args.ctrl_jump_m, ctrl_jump_deg=args.ctrl_jump_deg,
                        z_min=None if args.no_z_min else args.z_min, auto_recover=args.auto_recover,
                        input_hz=args.input_hz, servo_hz=args.servo_hz,
@@ -2328,6 +2393,7 @@ def main(argv=None) -> int:
           f"{caps['step_deg']:.2f} deg per servo tick at {args.servo_hz:g} Hz (applied in the servo loop; smoothing alpha {args.alpha:g})")
     print(f"[teleop] guards: engage {args.engage_max_m * 1000:.0f} mm / {args.engage_max_deg:.0f} deg, "
           f"tracking {args.track_max_m * 1000:.0f} mm / {args.track_max_deg:.0f} deg; leash {args.leash_m * 1000:.0f} mm; "
+          f"joint-velocity leash {args.dq_leash_start * 100:.0f}-{args.dq_leash_full * 100:.0f} % of the joint limits; "
           f"controller jump {args.ctrl_jump_m * 1000:.0f} mm / {args.ctrl_jump_deg:.0f} deg per input tick; "
           f"z-min {'off' if args.no_z_min else f'{args.z_min:.3f} m'}; "
           f"soft-reflex auto-recover {'on' if args.auto_recover else 'off'}")

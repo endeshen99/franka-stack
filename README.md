@@ -34,7 +34,7 @@ stack on a laptop without franky.
 | `tests/test_calibrate_mujoco.py` | `--fake --fake-renderer mujoco` (board textured into the MuJoCo scene); needs an OpenGL context, skipped without one. |
 | `scripts/quest_awake.sh` | Keeps the Meta Quest awake for a teleop session: `adb devices` check (fails if none usable), the four `adb shell settings`/`am broadcast` commands, then `dumpsys power` must say `mWakefulness=Awake`. |
 | `tests/test_gripper_poller.py` | `FrankaArm` gripper thread: `get_state()` < 2 ms with an 80 ms stub width read, commands dispatched off the caller's thread, results cached, clean shutdown; tau_frac 1.5 bounds. |
-| `tests/test_teleop_leash_timing.py` | Baked impedance defaults, `--leash-m` hold-back behaviour, per-tick timing columns and stall attribution in the tracking report, `scripts/quest_awake.sh` against a fake `adb`. |
+| `tests/test_teleop_leash_timing.py` | Baked impedance defaults, `--leash-m` hold-back behaviour, the joint-velocity leash, per-tick timing columns and stall attribution in the tracking report, `scripts/quest_awake.sh` against a fake `adb`. |
 | `tests/test_teleop_home_report.py` | `--home-first` prompt / blocking slow home / exit codes; `--tracking-report` statistics on synthetic arrays and on a FakeRobot servo log. |
 | `tests/test_check_mode.py` | Axis-map syntax, axis-map suggestion logic, retired calib file is ignored with a warning. |
 | `logs/teleop_*.csv` | One row per servo tick from every teleop run (normal and `--check`): controller pose/buttons, clutch, mapped delta, target, actual EE, gripper width, check step id. |
@@ -135,6 +135,14 @@ measured EE pose are latched as a pair; the target is the latched EE pose plus t
   ahead of the *measured* EE. The excess is held back, not dropped: the raw hand target keeps the full
   displacement and the commanded target advances as the arm catches up. A loop stall or a fast hand can
   therefore not park the spring reference far from the arm.
+* Joint-velocity leash (`--dq-leash-start 0.5 --dq-leash-full 0.8`, fractions of each joint's velocity limit,
+  `robot.FR3_DQ_MAX`; 0 disables): every servo tick reads the joint velocities; once the fastest joint passes
+  the start fraction, the reference's lead over the measured pose (translation and rotation) is scaled down
+  linearly, to zero at the full fraction, so the spring stops pulling before libfranka's
+  `joint_velocity_violation` reflex fires (a hard fault that needs Desk; it hit at the station on 2026-11-29
+  during a 6-DOF wrist twist low and to the right, near the wrist singularity). The raw hand target is kept, so
+  the arm resumes as the joint slows. The status line shows `dq=NN%` (and `(LEASH)` while held), the log has
+  `dq_frac` and `dq_leash_count`, and the tracking report prints the held ticks and the peak fraction.
 * `--require-home` (default; `--no-require-home` to override): refuse to start unless all joints are
   within `--home-tol-deg 5` of HOME_Q, printing current vs expected joints.
 * `--home-first`: after connecting and before the home / alignment checks, print current vs HOME_Q, wait
@@ -178,7 +186,7 @@ Options: `--pos-scale 0.75 --rot-scale 1.0 --alpha 0.3 --max-speed-mps 0.6 --max
 --servo-mode impedance|pose --k-trans 600 --k-rot 30 --tau-frac 1.5 --error-clip-m 0.03 --error-clip-deg 10
 --posture-stiffness 2 --gripper-force 30 --open-width 0.08 --gripper-speed 0.1 --gripper-jog-speed 0.010 --gripper-jog-segment-mm 15 --gripper-tap-s 0.15
 --engage-max-m 0.05 --engage-max-deg 30
---track-max-m 0.10 --track-max-deg 45 --leash-m 0.03 --ctrl-jump-m 0.05 --ctrl-jump-deg 20 --z-min 0.01
+--track-max-m 0.10 --track-max-deg 45 --leash-m 0.03 --dq-leash-start 0.5 --dq-leash-full 0.8 --ctrl-jump-m 0.05 --ctrl-jump-deg 20 --z-min 0.01
 --auto-recover --home-tol-deg 5 --home-dyn 0.5`
 (600/30 and posture 2 are the 4-DOF settings proven on the arm 2026-10-29, `logs/teleop_dof4_tau10_k600_1554.csv`,
 at tau_frac 1.0; the default was raised to 1.5 the same evening, see "Commanded-torque budget")
