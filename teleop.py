@@ -21,9 +21,12 @@ Controls (right controller)
 ---------------------------
 * Side grip (RG)      clutch. Motion is applied only while held. On press the controller pose and the
                       robot EE pose are latched as the paired reference (relative-on-engage).
-* Index trigger (RTr) gripper: pressed -> grasp (0 m, 20 N), released -> open to 0.08 m.
-* Joystick click (RJ) ignored (counted in the log). It used to re-zero the yaw.
-* A or B              stop: robot.stop() and leave the loop.
+* A                   grasp and HOLD (0 m, ``--gripper-force`` N); ignored while holding. Nothing but B opens
+                      the fingers again (not a clutch drop, not a guard trip, not the stop).
+* B                   release: open to ``--open-width`` (0.08 m, the Hand's full stroke); ignored when not holding.
+* Joystick click (RJ) stop: robot.stop() and leave the loop (the software stop; the E-stop is the safety stop).
+                      Until 2026-11-29 A/B were the stop and the index trigger the gripper (hold-to-close):
+                      the trigger now does nothing.
 
 Mapping
 -------
@@ -89,7 +92,7 @@ Guards
   yaw-type error, ``--axis-map`` for a mirrored/vertical error) and exits; no command is ever sent.
 
 ``--check`` (FakeRobot only) is the longer guided self-test: grip, forward/left/up, release, re-grip,
-trigger, A/B; it prints PASS/FAIL per step and suggests an axis map if the axis steps fail.
+A (grasp), B (release), joystick click; it prints PASS/FAIL per step and suggests an axis map if the axis steps fail.
 
 ``--log PATH`` (default ``logs/teleop_YYYYmmdd_HHMMSS.csv``) writes one CSV row per servo tick in both
 modes: timestamp, raw controller pos/quat, buttons, clutch, mapped delta, target pose, actual EE pose,
@@ -304,8 +307,8 @@ class FakeController:
 
     Timeline: grip (clutch) held from t=1 s; the controller sweeps a circle of
     ``radius`` m in the horizontal (x, -z) plane with period ``period`` s while slowly
-    yawing; the trigger toggles every ``trigger_period`` s; a joystick click fires once
-    at ``rezero_at`` s; B is pressed at ``duration`` s to end the loop.
+    yawing; A (grasp) and B (release) are pressed alternately every ``trigger_period`` s; the joystick is
+    clicked at ``duration`` s to end the loop (``rezero_at`` is kept for the old call sites and does nothing).
     """
 
     def __init__(self, radius: float = 0.08, period: float = 8.0, trigger_period: float = 2.5,
@@ -313,7 +316,6 @@ class FakeController:
         self.t0 = time.time()
         self.radius, self.period, self.trigger_period = radius, period, trigger_period
         self.rezero_at, self.duration = rezero_at, duration
-        self._rezero_done = False
 
     def get(self) -> Tuple[np.ndarray, Dict]:
         t = time.time() - self.t0
@@ -323,12 +325,13 @@ class FakeController:
                        -0.4 - self.radius * math.sin(w * t)]
         pose[:3, :3] = yaw_about_y(0.25 * math.sin(w * t))
         grip = t > 1.0
-        trig = grip and (int(t / self.trigger_period) % 2 == 1)
-        rj = False
-        if self.rezero_at is not None and not self._rezero_done and t >= self.rezero_at:
-            rj, self._rezero_done = True, True
-        b = self.duration is not None and t >= self.duration
-        return pose, _buttons(grip=grip, trig=trig, rj=rj, b=b)
+        # a 0.2 s press of A at the start of every odd period, of B at the start of every even one
+        k, frac = divmod(t / self.trigger_period, 1.0)
+        press = grip and frac * self.trigger_period < 0.2
+        a = press and int(k) % 2 == 1
+        b = press and int(k) % 2 == 0 and k > 0
+        rj = self.duration is not None and t >= self.duration
+        return pose, _buttons(grip=grip, rj=rj, a=a, b=b)
 
     def close(self) -> None:
         pass
@@ -346,14 +349,17 @@ class ScriptedCheckController:
 
     HAND = 0.10  # m, requested hand travel per axis step
 
-    def __init__(self, reaction_s: float = 0.4, jitter_m: float = 2e-4) -> None:
+    def __init__(self, reaction_s: float = 0.4, jitter_m: float = 2e-4, axis_map: str = BESIDE_AXIS_MAP) -> None:
         self.phase, self.t_phase = "idle", time.time()
         self.reaction = reaction_s
+        # hand moves in the headset frame of the operator this map describes (default: a headset recentred facing
+        # the reach direction, forward = -z); --check passes them to the configured map so the self-test is map-agnostic
+        R = axis_map_to_matrix(axis_map)                     # headset -> workspace
+        self.axes = {"forward": R.T @ np.array([1.0, 0, 0]), "left": R.T @ np.array([0, 1.0, 0]), "up": R.T @ np.array([0, 0, 1.0])}
         self.home = np.array([0.1, 1.2, -0.4])
         self.pos = self.home.copy()      # current (un-jittered) hand position
         self.anchor = self.home.copy()   # hand position when the current phase started
         self.grip = False
-        self.trig = False
         self.lost = False                # True: the hand teleports 60 cm mid-sweep (headset tracking lost)
         # real tracking jitters at the sub-mm level; without it the stale-pose watchdog
         # (controller_timeout_s) would drop the clutch while the fake hand is still
@@ -376,15 +382,14 @@ class ScriptedCheckController:
         if p == "grip":
             self.grip = t > self.reaction
         elif p in ("forward", "left", "up"):
-            axis = {"forward": np.array([0, 0, -1.0]), "left": np.array([-1.0, 0, 0]), "up": np.array([0, 1.0, 0])}[p]
-            pos += axis * self.HAND * self._ramp(t, self.reaction, 1.5)
+            pos += self.axes[p] * self.HAND * self._ramp(t, self.reaction, 1.5)
             self.grip = True
         elif p == "still":
             pass                         # hold where the hand is (jitter only)
         elif p == "sweep":
             # slowly 20 cm forward (headset -z) over 1.5 s, pause, and back over 1.5 s
             out = self._ramp(t, self.reaction, 1.5) - self._ramp(t, self.reaction + 1.8, 1.5)
-            pos += np.array([0, 0, -1.0]) * 0.20 * out
+            pos += self.axes["forward"] * 0.20 * out
             if self.lost and t > self.reaction + 0.5:
                 pos += np.array([0.5, -0.3, 0.2])     # one re-localisation: a persistent 60 cm offset
         elif p == "release":
@@ -394,18 +399,16 @@ class ScriptedCheckController:
             pos += wave * self._ramp(t, self.reaction + 0.5, 0.5)
         elif p == "regrip":
             self.grip = t > self.reaction
-        elif p == "trigger_press":
-            self.trig = t > self.reaction
-        elif p == "trigger_release":
-            self.trig = t < self.reaction
-        elif p == "rezero":
-            rj = self.reaction < t < self.reaction + 0.25
+        elif p == "gripper_grasp":
+            a = self.reaction < t < self.reaction + 0.25          # a 0.25 s press of A
+        elif p == "gripper_release":
+            b = self.reaction + 0.6 < t < self.reaction + 0.85    # let go of A, wait, then a press of B
         elif p == "exit":
-            b = t > self.reaction
+            rj = t > self.reaction
         self.pos = pos
         pose = np.eye(4)
         pose[:3, 3] = pos + self.rng.normal(scale=self.jitter, size=3)
-        return pose, _buttons(grip=self.grip, trig=self.trig, rj=rj, a=a, b=b)
+        return pose, _buttons(grip=self.grip, rj=rj, a=a, b=b)
 
     def close(self) -> None:
         pass
@@ -500,11 +503,9 @@ class TeleopConfig:
     auto_recover: bool = True          # recover() once on grip after a soft reflex
     input_hz: float = 60.0
     servo_hz: float = 30.0
-    gripper_force: float = 20.0
-    gripper_open_width: float = 0.08
-    gripper_debounce_s: float = 0.3    # applies to REPEAT toggles only; the first edge fires immediately
-    trigger_on: float = 0.3            # hysteresis on the analog trigger (if provided)
-    trigger_off: float = 0.2
+    gripper_force: float = 20.0        # A: grasp force [N] (Franka Hand: 70 N max continuous)
+    gripper_open_width: float = 0.08   # B: release width [m] (0.08 = the Hand's full stroke)
+    gripper_debounce_s: float = 0.3    # a second gripper command within this of the previous one is ignored
     controller_timeout_s: float = 0.5  # stale pose => clutch released
 
 
@@ -520,10 +521,11 @@ class TeleopState:
     align_mode: bool = False                      # alignment check running: the grip never engages
     guard_trips: int = 0                          # engage/tracking guard refusals
     last_guard: str = ""                          # text of the last guard refusal (for tests/log)
-    gripper_closed: bool = False
+    gripper_closed: bool = False                  # HELD: A was pressed; only B clears it
     gripper_last_cmd_t: float = 0.0
     gripper_cmd_count: int = 0
-    trigger_pressed: bool = False
+    a_was_down: bool = False                      # edge detection on the face buttons
+    b_was_down: bool = False
     stop_requested: bool = False
     grip_blocked: bool = False                    # after a servo error: ignore RG until it is released
     last_pose_change_t: float = 0.0
@@ -561,11 +563,9 @@ class Teleop:
         self.R_ws = rot_z(cfg.workspace_yaw)                           # workspace -> base (robot.py WORKSPACE_YAW)
         self.R_fixed = self.R_ws @ self.R_map                          # headset -> base
         self.s = TeleopState()
-        self._rj_warned = False
         self._lock = threading.Lock()
         self._running = False
         self._threads: List[threading.Thread] = []
-        self._rj_was_down = False
         self.verbose = verbose
         # per-tick timing scratch (servo thread): filled by _servo_tick/_servo_step, written by _log_row
         self._tm: Dict[str, Optional[float]] = dict(state_ms=0.0, servo_ms=None)
@@ -634,22 +634,12 @@ class Teleop:
         if jumped:
             return                                  # lost tracking: nothing else from this tick is applied
 
-        if buttons.get("A") or buttons.get("B"):
+        if buttons.get("RJ"):                      # joystick click = the software stop (A/B until 2026-11-29)
+            s.rezero_count += 1                      # the CSV column keeps its name; it now counts stop clicks
             s.stop_requested, s.clutch = True, False  # clutch off: no further servo targets before robot.stop()
             return
 
         ctrl_pos, ctrl_rot = pose[:3, 3], pose[:3, :3]
-
-        if buttons.get("RJ"):
-            if not self._rj_was_down:
-                s.rezero_count += 1              # logged only; the frame is the fixed stance map
-                if not self._rj_warned:
-                    print(f"[teleop] joystick click ignored: the headset->base frame is the fixed stance map "
-                          f"({self.cfg.axis_map}, operator {STANCE}); there is no per-session re-zero")
-                    self._rj_warned = True
-            self._rj_was_down = True
-        else:
-            self._rj_was_down = False
 
         rg = bool(buttons.get("RG", False)) and not s.align_mode   # alignment check: the grip never engages
         if s.grip_blocked:
@@ -668,23 +658,20 @@ class Teleop:
         if s.clutch:
             s.raw_target = self._compute_raw_target(ctrl_pos, ctrl_rot)
 
-        # gripper via trigger: hysteresis on the analog value; the first edge fires immediately,
-        # only a repeat toggle within gripper_debounce_s of the previous command is deferred
-        trig_val = buttons.get("rightTrig")
-        if trig_val:
-            v = float(trig_val[0])
-            pressed = v > self.cfg.trigger_on if not s.trigger_pressed else v > self.cfg.trigger_off
-        else:
-            pressed = bool(buttons.get("RTr", False))
-        s.trigger_pressed = pressed
-        want_change = pressed != s.gripper_closed
+        # gripper: A = grasp and hold, B = release; press edges only, a command within gripper_debounce_s of the
+        # previous one is ignored; A while holding and B while open do nothing; the trigger is not read. Nothing
+        # else opens the fingers (not a clutch drop, a guard trip or the stop): dropping the object would be worse.
+        a_down, b_down = bool(buttons.get("A", False)), bool(buttons.get("B", False))
+        a_edge, b_edge = a_down and not s.a_was_down, b_down and not s.b_was_down
+        s.a_was_down, s.b_was_down = a_down, b_down
+        want = True if (a_edge and not s.gripper_closed) else False if (b_edge and s.gripper_closed) else None
         debounced = s.gripper_cmd_count > 0 and now - s.gripper_last_cmd_t < self.cfg.gripper_debounce_s
-        if want_change and not debounced:
-            s.gripper_closed = pressed
+        if want is not None and not debounced:
+            s.gripper_closed = want
             s.gripper_cmd_count += 1
             s.gripper_last_cmd_t = now
             try:
-                if pressed:
+                if want:
                     self.robot.gripper_grasp(0.0, force=self.cfg.gripper_force)
                 else:
                     self.robot.gripper_move(self.cfg.gripper_open_width)
@@ -1011,7 +998,7 @@ class Teleop:
         gw = st.get("gripper_width", float("nan"))
         return (f"t={t_loop:5.1f}s clutch={'ON ' if s.clutch else 'off'}{'(blocked)' if s.grip_blocked else ''} "
                 f"target={tgt} actual={act} "
-                f"rot_err_deg={trv} gripper={'CLOSE' if s.gripper_closed else 'open '} w={gw:.3f} "
+                f"rot_err_deg={trv} gripper={'HELD' if s.gripper_closed else 'open'} w={gw:.3f} "
                 f"in={hz_in:.0f}Hz servo={hz_servo:.0f}Hz dof={self.cfg.dof} guard_trips={s.guard_trips} "
                 f"leash_held={s.leash_held_m * 1000:.0f}mm ctrl_jumps={s.ctrl_jump_count} recoveries={s.recover_count} "
                 f"zmin={'CLAMP' if s.zmin_active else 'ok'}")
@@ -1051,7 +1038,7 @@ class Teleop:
             while True:
                 now = time.time()
                 if self.s.stop_requested:
-                    print("[teleop] A/B pressed -> stopping")
+                    print("[teleop] joystick click -> stopping")
                     break
                 if duration is not None and now - t_start >= duration:
                     print(f"[teleop] duration {duration}s reached -> stopping")
@@ -1195,7 +1182,7 @@ class CheckMode:
             print(f"   get ready... {k}")
             time.sleep(1.0)
             if self.s.stop_requested:
-                self._record(name, None, "A/B pressed during the countdown")
+                self._record(name, None, "stop (joystick click) during the countdown")
                 return
         with self.tp._lock:
             ok = self.s.clutch and self.s.last_pose is not None
@@ -1266,32 +1253,36 @@ class CheckMode:
                      f"target drift over 2 s={max_dev * 1000:.2f} mm while hand moved {hand * 100:.1f} cm")
 
     def step_trigger(self, n: int) -> None:
-        self._prompt(n, "trigger", "Pull the index trigger (gripper should CLOSE).")
-        self._phase("trigger_press")
-        r = self._wait(lambda: True if self.s.gripper_closed else None, lambda: "waiting for trigger")
+        self._prompt(n, "gripper", "Press A (gripper should CLOSE and stay closed).")
+        self._phase("gripper_grasp")
+        r = self._wait(lambda: True if self.s.gripper_closed else None, lambda: "waiting for A")
         if r is None:
-            self._record("trigger", None, "trigger press not detected")
+            self._record("gripper", None, "A press not detected")
             return
         t_close = time.time()
-        print(f"   gripper CLOSE sent (width now {self.tp.robot.gripper_width:.3f} m). Now release the trigger.")
-        self._phase("trigger_release")
-        r = self._wait(lambda: True if not self.s.gripper_closed else None, lambda: "waiting for trigger release")
-        if r is None:
-            self._record("trigger", False, "close OK, but release not detected")
+        print(f"   grasp sent (width now {self.tp.robot.gripper_width:.3f} m). Let go of A: it must STAY closed. Then press B.")
+        self._phase("gripper_release")
+        time.sleep(0.5)
+        if not self.s.gripper_closed:
+            self._record("gripper", False, "the gripper opened without B")
             return
-        self._record("trigger", True, f"close + open commands sent, open after {time.time() - t_close:.1f} s, "
+        r = self._wait(lambda: True if not self.s.gripper_closed else None, lambda: "waiting for B")
+        if r is None:
+            self._record("gripper", False, "grasp OK and held, but B (release) not detected")
+            return
+        self._record("gripper", True, f"grasp held until B, open after {time.time() - t_close:.1f} s, "
                                       f"gripper width={self.tp.robot.gripper_width:.3f} m")
 
     def step_exit(self, n: int) -> None:
-        self._prompt(n, "exit", "Press A or B to finish.")
+        self._prompt(n, "exit", "Click the joystick to finish.")
         self._phase("exit")
         t0 = time.time()
         while time.time() - t0 < self.timeout and not self.s.stop_requested:
             time.sleep(0.02)
         if self.s.stop_requested:
-            self._record("exit", True, "A/B detected -> robot.stop() and clean exit")
+            self._record("exit", True, "joystick click detected -> robot.stop() and clean exit")
         else:
-            self._record("exit", None, "A/B not pressed within timeout; stopping anyway")
+            self._record("exit", None, "joystick not clicked within timeout; stopping anyway")
 
     # -- driver -----------------------------------------------------------------------------
     def run(self) -> Tuple[bool, Optional[str]]:
@@ -2048,8 +2039,8 @@ def main(argv=None) -> int:
     ap.add_argument("--tau-monitor", action="store_true",
                     help="impedance mode: record peak |tau_J| per joint via a 1 kHz read-only franky callback "
                          "(adds Python work to the control thread; debugging only)")
-    ap.add_argument("--trigger-on", type=float, default=0.3, help="analog trigger value that closes the gripper")
-    ap.add_argument("--trigger-off", type=float, default=0.2, help="analog trigger value that re-opens it")
+    ap.add_argument("--gripper-force", type=float, default=20.0, help="A: grasp force [N] (Hand max 70; 20 holds a full V60, a full kettle wants 40-60)")
+    ap.add_argument("--open-width", type=float, default=0.08, help="B: release width [m] (0.08 = the Hand's full stroke)")
     ap.add_argument("--collision-nm", type=float, default=DEFAULT_COLLISION_TORQUE_NM,
                     help="joint collision torque threshold [Nm] (Franka factory 20, franky default 20)")
     ap.add_argument("--collision-n", type=float, default=DEFAULT_COLLISION_FORCE_N,
@@ -2196,7 +2187,7 @@ def main(argv=None) -> int:
 
     # -- controller
     if args.fake_controller:
-        ctrl = ScriptedCheckController() if args.check else FakeController(duration=args.duration)
+        ctrl = ScriptedCheckController(axis_map=axis_map) if args.check else FakeController(duration=args.duration)
     else:
         print("Opening OculusReader via adb (headset must be in developer mode, USB debugging accepted).")
         ctrl = QuestController(ip_address=args.quest_ip)
@@ -2208,7 +2199,7 @@ def main(argv=None) -> int:
                        ctrl_jump_m=args.ctrl_jump_m, ctrl_jump_deg=args.ctrl_jump_deg,
                        z_min=None if args.no_z_min else args.z_min, auto_recover=args.auto_recover,
                        input_hz=args.input_hz, servo_hz=args.servo_hz,
-                       trigger_on=args.trigger_on, trigger_off=args.trigger_off,
+                       gripper_force=args.gripper_force, gripper_open_width=args.open_width,
                        workspace_yaw=math.radians(args.workspace_yaw))
     print(f"[teleop] dof={args.dof} ({'translation + gripper; orientation LOCKED to the latched EE orientation' if args.dof == 4 else 'orientation relative to the controller orientation at the latch'})")
     print(f"[teleop] axis_map={axis_map} (from {src}); workspace yaw {args.workspace_yaw:.1f} deg; "
@@ -2253,7 +2244,8 @@ def main(argv=None) -> int:
     else:
         print("[teleop] alignment check skipped" + (" (synthetic controller)" if args.fake_controller else " (--no-align)"))
 
-    print("[teleop] hold side grip to move, trigger = gripper, A/B = stop (joystick click does nothing)")
+    print(f"[teleop] hold side grip to move; A = grasp and hold ({cfg.gripper_force:.0f} N), B = release "
+          f"(to {cfg.gripper_open_width * 100:.0f} cm); joystick click = stop. The trigger does nothing.")
     tp.run(duration=None if args.fake_controller else args.duration)
     if args.tracking_report:
         try:

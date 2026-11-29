@@ -139,8 +139,8 @@ def test_stale_calib_file_is_ignored_and_warned(tmp_path):
     assert json.load(open(calib))["axis_map"] == "x:z,y:x,z:y", "never rewritten"
 
 
-def test_logger_rezero_column_counts_ignored_clicks():
-    # the CSV keeps its rezero_count column; it now counts ignored joystick clicks
+def test_logger_rezero_column_counts_stop_clicks():
+    # the CSV keeps its rezero_count column; since 2026-11-29 it counts joystick clicks = software stops
     assert "rezero_count" in T.TeleopLogger.COLUMNS
 
 

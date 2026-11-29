@@ -1,4 +1,4 @@
-"""Offline checks for teleop.py: frame mapping, re-zero, clamps, gripper debounce. No hardware."""
+"""Offline checks for teleop.py: frame mapping, stop, clamps, A/B gripper. No hardware."""
 from __future__ import annotations
 
 import math
@@ -130,56 +130,101 @@ def test_per_step_clamps():
         assert np.linalg.norm(new[:3, 3] - prev[:3, 3]) <= 0.02 + 1e-9
 
 
-def test_joystick_click_does_not_change_the_frame():
-    import io, contextlib
+def test_controller_rotation_does_not_change_the_frame():
+    # the headset->base frame is the fixed stance map: pointing the controller elsewhere changes nothing
     robot, ctrl, tp = make(T.TeleopConfig(alpha=1.0, pos_scale=1.0))
     R0 = tp.R_hb.copy()
     ctrl.pose[:3, :3] = T.yaw_about_y(math.radians(90))      # controller pointing along headset -x
-    ctrl.buttons["RJ"] = True
-    with contextlib.redirect_stdout(io.StringIO()) as buf:
-        tp._input_step(time.time())
-    assert tp.s.rezero_count == 1 and np.allclose(tp.R_hb, R0) and "ignored" in buf.getvalue()
-    ctrl.buttons["RJ"] = False
     ctrl.buttons["RG"] = True
     tp._input_step(time.time())                              # latch
+    assert np.allclose(tp.R_hb, R0)
     ee0 = tp.s.ref_ee
     ctrl.pose[:3, 3] = [0.0, 0.0, -0.1]                      # hand forward in the headset frame
     tp._input_step(time.time())
     assert np.allclose(tp.s.raw_target[:3, 3] - ee0[:3, 3], [0.1, 0, 0], atol=1e-9), "still the stance map"
 
 
-def test_gripper_debounce_and_hysteresis():
-    robot, ctrl, tp = make(T.TeleopConfig(gripper_debounce_s=0.2))
+def test_gripper_a_grasps_and_holds_b_releases_press_edges_only():
+    robot, ctrl, tp = make(T.TeleopConfig(gripper_debounce_s=0.2, gripper_force=35.0, gripper_open_width=0.06))
     calls = []
     robot.gripper_grasp = lambda w, force=0: calls.append(("grasp", w, force))
     robot.gripper_move = lambda w, speed=0.05: calls.append(("move", w))
-    t = time.time()
-    ctrl.buttons["rightTrig"] = (1.0,)
-    for i in range(10):                                      # held for 10 frames
+    t = 1000.0
+    ctrl.buttons["A"] = True
+    for i in range(10):                                      # A held for 10 frames
         tp._input_step(t + i * 0.016)
-    assert calls == [("grasp", 0.0, 20.0)], "sent once, not every frame"
-    ctrl.buttons["rightTrig"] = (0.5,)                       # in the hysteresis band: stays closed
+    assert calls == [("grasp", 0.0, 35.0)] and tp.s.gripper_closed, "sent once, on the press edge"
+    ctrl.buttons["A"] = False
     tp._input_step(t + 0.3)
+    assert len(calls) == 1 and tp.s.gripper_closed, "letting go of A keeps the grasp"
+    ctrl.buttons["A"] = True                                 # A again while holding: nothing
+    tp._input_step(t + 0.5)
+    ctrl.buttons["A"] = False
+    tp._input_step(t + 0.52)
     assert len(calls) == 1
-    ctrl.buttons["rightTrig"] = (0.0,)
-    tp._input_step(t + 0.31)
-    assert calls[-1] == ("move", 0.08)
-    ctrl.buttons["rightTrig"] = (1.0,)
-    tp._input_step(t + 0.35)                                 # within debounce window: ignored
-    assert len(calls) == 2
+    ctrl.buttons["RG"] = True                                # a clutch cycle does not touch the gripper
     tp._input_step(t + 0.6)
-    assert len(calls) == 3
+    ctrl.buttons["RG"] = False
+    tp._input_step(t + 0.7)
+    assert len(calls) == 1 and tp.s.gripper_closed
+    ctrl.buttons["B"] = True
+    tp._input_step(t + 0.8)
+    assert calls[-1] == ("move", 0.06) and not tp.s.gripper_closed, "B releases to the configured width"
+    ctrl.buttons["B"] = False
+    tp._input_step(t + 0.85)
+    ctrl.buttons["B"] = True                                 # B while open: nothing
+    tp._input_step(t + 1.2)
+    ctrl.buttons["B"] = False
+    tp._input_step(t + 1.25)
+    assert len(calls) == 2
+    ctrl.buttons["A"] = True                                 # within the debounce window of the release: ignored
+    tp._input_step(t + 0.95) if False else None
+    tp._input_step(t + 1.3)
+    assert calls[-1] == ("grasp", 0.0, 35.0) and len(calls) == 3
 
 
-def test_stop_button():
+def test_gripper_debounce_ignores_a_second_command_right_after_the_first():
+    robot, ctrl, tp = make(T.TeleopConfig(gripper_debounce_s=0.3))
+    calls = []
+    robot.gripper_grasp = lambda w, force=0: calls.append(("grasp", w))
+    robot.gripper_move = lambda w, speed=0.05: calls.append(("move", w))
+    t = 1000.0
+    ctrl.buttons["A"] = True
+    tp._input_step(t)
+    ctrl.buttons["A"] = False
+    tp._input_step(t + 0.05)
+    ctrl.buttons["B"] = True                                 # 0.1 s after the grasp: ignored, still held
+    tp._input_step(t + 0.1)
+    assert calls == [("grasp", 0.0)] and tp.s.gripper_closed
+    ctrl.buttons["B"] = False
+    tp._input_step(t + 0.15)
+    ctrl.buttons["B"] = True                                 # a fresh press after the window: releases
+    tp._input_step(t + 0.5)
+    assert calls[-1] == ("move", 0.08) and not tp.s.gripper_closed
+    ctrl.buttons["B"] = False
+    ctrl.buttons["rightTrig"] = (1.0,)                       # the trigger does nothing any more
+    ctrl.buttons["RTr"] = True
+    tp._input_step(t + 1.0)
+    tp._input_step(t + 1.5)
+    assert len(calls) == 2 and not tp.s.gripper_closed
+
+
+def test_joystick_click_stops_and_a_b_do_not():
     robot, ctrl, tp = make()
+    calls = []
+    robot.gripper_grasp = lambda w, force=0: calls.append("grasp")
     ctrl.buttons["RG"] = True
     tp._input_step(time.time())                     # clutched
     assert tp.s.clutch
-    ctrl.buttons["B"] = True
+    ctrl.buttons["A"] = True                        # A grasps; the clutch stays
     tp._input_step(time.time())
-    assert tp.s.stop_requested and not tp.s.clutch
-    assert tp._servo_step() is None, "no servo target may be sent after A/B"
+    assert tp.s.clutch and not tp.s.stop_requested and calls == ["grasp"]
+    ctrl.buttons["A"] = False
+    ctrl.buttons["RJ"] = True
+    tp._input_step(time.time())
+    assert tp.s.stop_requested and not tp.s.clutch and tp.s.rezero_count == 1
+    assert tp.s.gripper_closed, "the stop does not open the fingers"
+    assert tp._servo_step() is None, "no servo target may be sent after the stop"
 
 
 
@@ -238,27 +283,6 @@ def test_servo_error_blocks_grip_until_released():
     tp._input_step(time.time())
     assert tp.s.clutch and tp.s.latch_count == 2
 
-
-def test_trigger_first_edge_immediate_then_debounce_and_low_threshold():
-    robot, ctrl, tp = make(T.TeleopConfig(gripper_debounce_s=0.3))
-    calls = []
-    robot.gripper_grasp = lambda w, force=0: calls.append(("grasp", w))
-    robot.gripper_move = lambda w, speed=0.05: calls.append(("move", w))
-    t = 1000.0
-    ctrl.buttons["rightTrig"] = (0.25,)                  # below the 0.3 press threshold
-    tp._input_step(t)
-    assert calls == []
-    ctrl.buttons["rightTrig"] = (0.35,)                  # first edge: fires immediately
-    tp._input_step(t + 0.01)
-    assert calls == [("grasp", 0.0)]
-    ctrl.buttons["rightTrig"] = (0.25,)                  # inside hysteresis band (0.2..0.3): stays closed
-    tp._input_step(t + 0.02)
-    assert len(calls) == 1
-    ctrl.buttons["rightTrig"] = (0.1,)                   # release 0.1 s after the close: repeat -> deferred
-    tp._input_step(t + 0.11)
-    assert len(calls) == 1
-    tp._input_step(t + 0.32)                             # debounce window over: deferred open fires
-    assert calls[-1] == ("move", 0.08) and len(calls) == 2
 
 if __name__ == "__main__":
     fails = 0

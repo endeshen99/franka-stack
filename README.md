@@ -17,7 +17,7 @@ stack on a laptop without franky.
 | `robot.py` | `FrankaArm` (franky.Robot + franky.Gripper wrapper) and `FakeRobot` with the same interface. Pose math helpers (`ee_delta_to_pose`, quaternion/matrix conversions). |
 | `cameras.py` | `Cameras`: ZED 2i left image via OpenCV (UVC side-by-side frame, left half cropped, no ZED SDK) plus a RealSense colour stream via `pyrealsense2` when present. |
 | `examples/wrist_wiggle.py` | Reads `q`, moves joint 7 by +0.035 rad with a slow `JointMotion`, prints `done`. |
-| `teleop.py` | Meta Quest right-controller teleop driving `FrankaArm`/`FakeRobot` through `servo()`. Clutch on the side grip (relative-on-engage), trigger = gripper, A/B = stop; `--dof 4` (default, orientation locked) or `6`; engage/tracking guards, `--require-home`, alignment check. Fixed stance map (operator beside the robot facing the direction the arm reaches at home, `robot.py` WORKSPACE_YAW). |
+| `teleop.py` | Meta Quest right-controller teleop driving `FrankaArm`/`FakeRobot` through `servo()`. Clutch on the side grip (relative-on-engage), A = grasp and hold, B = release, joystick click = stop (the trigger does nothing); `--dof 4` (default, orientation locked) or `6`; engage/tracking guards, `--require-home`, alignment check. Fixed stance map (operator beside the robot facing the direction the arm reaches at home, `robot.py` WORKSPACE_YAW). |
 | `third_party/oculus_reader/` | jborbik's maintained fork of RAIL's `oculus_reader` (Quest 3 support, OpenXR app). Installed editable into `.venv`. APK fetched from Git LFS, not installed on any headset. |
 | `third_party/oculus_reader_rail_berkeley/` | The original RAIL repo DROID pins as a submodule (legacy VrApi APK, Quest 1/2). Reference only. |
 | `sim/sim_robot.py` | `SimRobot`: MuJoCo backend with the `FrankaArm` interface (joint position actuators, DLS IK on the EE site, gripper futures). `build_model()` composes the scene. |
@@ -162,7 +162,7 @@ measured EE pose are latched as a pair; the target is the latched EE pose plus t
 `teleop.py --robot-run --home-first` (4-DOF); confirm the homing move at the prompt, or home the arm
 yourself and start without the flag. Pass the home check, the tracking check and the alignment check. Grip, move a little,
 release. Only then work. Add `--tracking-report` to get the tracking statistics printed at exit. `--check --fake-controller` is the longer offline self-test (grip,
-forward/left/up through the full clutch path, release, re-grip, trigger, A/B) on FakeRobot.
+forward/left/up through the full clutch path, release, re-grip, A/B gripper, joystick-click stop) on FakeRobot.
 
 Speed caps: `--max-speed-mps 0.6` and `--max-rot-speed-dps 150` bound how fast the *commanded target* may
 move. They are applied in the **servo loop** (`Teleop._servo_step`, at `--servo-hz`, after the `--alpha`
@@ -175,7 +175,7 @@ flags); the start-up line `[teleop] speed caps: ...` prints both forms.
 Options: `--pos-scale 0.75 --rot-scale 1.0 --alpha 0.3 --max-speed-mps 0.6 --max-rot-speed-dps 150
 --axis-map "x:z,y:x,z:y" --servo-hz 30 --input-hz 60 --collision-nm 20 --collision-n 20
 --servo-mode impedance|pose --k-trans 600 --k-rot 30 --tau-frac 1.5 --error-clip-m 0.03 --error-clip-deg 10
---posture-stiffness 2 --trigger-on 0.3 --trigger-off 0.2 --engage-max-m 0.05 --engage-max-deg 30
+--posture-stiffness 2 --gripper-force 20 --open-width 0.08 --engage-max-m 0.05 --engage-max-deg 30
 --track-max-m 0.10 --track-max-deg 45 --leash-m 0.03 --ctrl-jump-m 0.05 --ctrl-jump-deg 20 --z-min 0.01
 --auto-recover --home-tol-deg 5 --home-dyn 0.5`
 (600/30 and posture 2 are the 4-DOF settings proven on the arm 2026-10-29, `logs/teleop_dof4_tau10_k600_1554.csv`,
@@ -490,11 +490,13 @@ Notes:
   grows with speed (clean at `--robot-dyn 0.05`, `cartesian_motion_generator_acceleration_discontinuity`
   at 0.15). The tracking motion is franky 2.0's documented API for online references and has no
   such check. `--robot-dyn` still governs `home()`/`wrist_wiggle` JointMotions.
-* Gripper latency: the command itself is non-blocking and fires on the first trigger edge (0.3
-  press / 0.2 release on the analog trigger; the 0.3 s debounce only defers repeat toggles). The
-  remaining floor is the Franka Hand: its own command reaction (~0.1 s) plus travel at its rated
-  finger speed (0.1 m/s is the libfranka example value; the Hand clamps to its maximum), so a full
-  80 mm stroke takes on the order of 1 s. Reduce `gripper_open_width` to shorten the stroke.
+* Gripper (2026-11-29): **A** grasps and holds (`--gripper-force`, 20 N; the Hand's maximum is 70 N, a full
+  kettle wants 40-60), **B** releases to `--open-width` (0.08 m, the full stroke), the **joystick click** is the
+  software stop (A/B used to be; the index trigger used to be a hold-to-close gripper and now does nothing).
+  A while holding and B while open do nothing; nothing but B ever opens the fingers, not a clutch drop, a guard
+  trip or the stop. The command itself is non-blocking and fires on the press edge (a second command within
+  0.3 s is ignored). The floor is the Franka Hand: its command reaction (~0.1 s) plus finger travel at 0.1 m/s,
+  so a close from fully open takes about 0.5-0.8 s; a smaller `--open-width` shortens it.
 * Exceptions from asynchronous motions surface on the next `move()`/`wait()`.
   After a reflex, call `recover()` (it also forgets the impedance tracking motion, so the next `servo()` starts a
   fresh one); teleop does this automatically on the next grip press for soft reflexes only, see
