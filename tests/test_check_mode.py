@@ -18,7 +18,7 @@ def test_axis_map_syntaxes_agree():
     assert T.matrix_to_axis_map(T.axis_map_to_matrix("-3,-1,2")) == "x:-z,y:-x,z:y"
     assert np.allclose(T.axis_map_to_matrix("x:x,y:y,z:z"), np.eye(3))
     # order of entries does not matter in the named form
-    assert np.allclose(T.axis_map_to_matrix("z:y,x:-z,y:-x"), T.axis_map_to_matrix(T.DEFAULT_AXIS_MAP))
+    assert np.allclose(T.axis_map_to_matrix("z:y,x:-z,y:-x"), T.axis_map_to_matrix(T.BESIDE_AXIS_MAP))
     for bad in ("x:x,y:x,z:z", "x:q,y:y,z:z", "1,2", "x:x,x:y,z:z"):
         try:
             T.axis_map_to_matrix(bad)
@@ -32,7 +32,7 @@ def test_suggestion_recovers_default_from_identity_map():
     # Operator moves forward (-z_h), left (-x_h), up (+y_h) with the identity map:
     # forward shows up as -z, left as -x, up as +y in the base frame.
     obs = {0: (2, -1.0), 1: (0, -1.0), 2: (1, +1.0)}
-    assert T.suggest_axis_map("x:x,y:y,z:z", obs) == T.DEFAULT_AXIS_MAP
+    assert T.suggest_axis_map("x:x,y:y,z:z", obs) == T.BESIDE_AXIS_MAP
 
 
 def test_suggestion_fixes_sign_flip_and_swap():
@@ -42,7 +42,7 @@ def test_suggestion_fixes_sign_flip_and_swap():
     moves = {0: np.array([0, 0, -1.0]), 1: np.array([-1.0, 0, 0]), 2: np.array([0, 1.0, 0])}  # fwd, left, up (headset)
     obs = {k: T.dominant_axis(R_wrong @ v) for k, v in moves.items()}
     sug = T.suggest_axis_map(wrong, obs)
-    assert sug == T.DEFAULT_AXIS_MAP, sug
+    assert sug == T.BESIDE_AXIS_MAP, sug
     # and the suggested map really maps the moves to +x, +y, +z
     R = T.axis_map_to_matrix(sug)
     for k, v in moves.items():
@@ -96,7 +96,7 @@ def test_logger_writes_header_and_rows():
         ctrl = Ctrl()
         # the hand is teleported 10 cm below: disable the controller-jump guard (tested in test_ctrl_jump_guard.py)
         tp = T.Teleop(robot, ctrl, T.TeleopConfig(alpha=1.0, pos_scale=0.5, ctrl_jump_m=0.0, ctrl_jump_deg=0.0,
-                                                  workspace_yaw=0.0),      # the stance map alone: forward = base +x
+                                                  workspace_yaw=0.0, axis_map=T.BESIDE_AXIS_MAP),   # forward = base +x
                       verbose=False, logger=lg)
         tp.step_id = "2_forward"
         tp._input_step(time.time())                 # latch

@@ -8,12 +8,14 @@ Operator stance (fixed, no per-session re-zero)
 -----------------------------------------------
 The operator stands BESIDE the robot, parallel to it, facing the direction the arm reaches at home: the
 WORKSPACE frame (robot.py WORKSPACE_YAW about base z; +x of that frame is where the arm points at HOME_Q).
-Hand forward = workspace +x, hand left = workspace +y, hand up = +z. The headset->base rotation is the
-fixed, stance-based axis map ``DEFAULT_AXIS_MAP = "x:-z,y:-x,z:y"`` (base x = -headset z, base y =
--headset x, base z = +headset y). There is no yaw re-zero any more: the joystick click is ignored and
-``teleop_calib.json`` is not read (a loud warning is printed if one exists). The Quest tracking frame's
-yaw is whatever the headset established at boot / "reset view": recenter the headset while facing +x,
-and let the alignment check (below) prove the map before anything is commanded.
+Hand forward = workspace +x, hand left = workspace +y, hand up = +z. The headset->base rotation is a
+fixed axis map: ``BESIDE_AXIS_MAP = "x:-z,y:-x,z:y"`` for a headset recentred facing the reach direction
+(base x = -headset z, base y = -headset x, base z = +headset y), and ``DEFAULT_AXIS_MAP = "x:z,y:x,z:y"``,
+its 180 deg rotation, which is what the station headset's tracking frame needed on 2026-11-29. There is no
+yaw re-zero any more: the joystick click is ignored and ``teleop_calib.json`` is not read (a loud warning
+is printed if one exists). The Quest tracking frame's yaw is whatever the headset established at boot /
+"reset view"; the alignment check (below) proves the map in force before anything is commanded and names
+the map that fits if it has changed (``--axis-map``).
 
 Controls (right controller)
 ---------------------------
@@ -126,10 +128,15 @@ from robot import (DEFAULT_COLLISION_FORCE_N, DEFAULT_COLLISION_TORQUE_NM, DEFAU
 
 RIGHT = "r"
 #: Operator beside the robot, parallel to it, facing the arm's reach direction (+x): hand forward = +x,
-#: hand left = +y, hand up = +z. (The same map an operator standing behind the robot facing +x needs;
-#: facing the robot would need the 180 deg rotated "x:z,y:x,z:y", which inverts forward to -x.)
+#: hand left = +y, hand up = +z. With a headset recentred facing +x that is BESIDE_AXIS_MAP (base x = -headset z,
+#: base y = -headset x, base z = +headset y). At the station the Quest's tracking frame turned out to be yawed
+#: 180 deg from that (measured by the alignment check on 2026-11-29: left came out as -y, forward as -x), so the
+#: DEFAULT is the 180 deg rotated map, which passed all three alignment moves and was used for the session.
+#: Both are proper rotations; the alignment check proves whichever is in force before anything is commanded,
+#: and prints the map that fits if the headset's frame has changed (e.g. after a recenter or a reboot).
 STANCE = "beside the robot, facing the direction the arm reaches at home (WORKSPACE_YAW)"
-DEFAULT_AXIS_MAP = "x:-z,y:-x,z:y"
+BESIDE_AXIS_MAP = "x:-z,y:-x,z:y"     # headset recentred facing the reach direction
+DEFAULT_AXIS_MAP = "x:z,y:x,z:y"      # the station headset as found on 2026-11-29 (tracking frame yawed 180 deg)
 DEFAULT_CALIB_FILE = os.path.expanduser("~/franka-stack/teleop_calib.json")   # retired: only checked to warn
 DEFAULT_DOF = 4
 ENGAGE_MAX_M = 0.05          # engage guard: first-tick translation error [m]

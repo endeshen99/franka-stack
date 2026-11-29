@@ -17,7 +17,7 @@ stack on a laptop without franky.
 | `robot.py` | `FrankaArm` (franky.Robot + franky.Gripper wrapper) and `FakeRobot` with the same interface. Pose math helpers (`ee_delta_to_pose`, quaternion/matrix conversions). |
 | `cameras.py` | `Cameras`: ZED 2i left image via OpenCV (UVC side-by-side frame, left half cropped, no ZED SDK) plus a RealSense colour stream via `pyrealsense2` when present. |
 | `examples/wrist_wiggle.py` | Reads `q`, moves joint 7 by +0.035 rad with a slow `JointMotion`, prints `done`. |
-| `teleop.py` | Meta Quest right-controller teleop driving `FrankaArm`/`FakeRobot` through `servo()`. Clutch on the side grip (relative-on-engage), trigger = gripper, A/B = stop; `--dof 4` (default, orientation locked) or `6`; engage/tracking guards, `--require-home`, alignment check. Fixed stance map (operator beside the robot facing the workspace forward direction, `robot.py` WORKSPACE_YAW = 77.5 deg from +x, i.e. toward the objects). |
+| `teleop.py` | Meta Quest right-controller teleop driving `FrankaArm`/`FakeRobot` through `servo()`. Clutch on the side grip (relative-on-engage), trigger = gripper, A/B = stop; `--dof 4` (default, orientation locked) or `6`; engage/tracking guards, `--require-home`, alignment check. Fixed stance map (operator beside the robot facing the direction the arm reaches at home, `robot.py` WORKSPACE_YAW). |
 | `third_party/oculus_reader/` | jborbik's maintained fork of RAIL's `oculus_reader` (Quest 3 support, OpenXR app). Installed editable into `.venv`. APK fetched from Git LFS, not installed on any headset. |
 | `third_party/oculus_reader_rail_berkeley/` | The original RAIL repo DROID pins as a submodule (legacy VrApi APK, Quest 1/2). Reference only. |
 | `sim/sim_robot.py` | `SimRobot`: MuJoCo backend with the `FrankaArm` interface (joint position actuators, DLS IK on the EE site, gripper futures). `build_model()` composes the scene. |
@@ -79,13 +79,16 @@ arm.stop(); arm.recover()
 .venv/bin/python teleop.py --robot-run --quest-ip 192.168.x.y          # adb over wifi
 ```
 
-**Stance (fixed, 2026-10-28).** The operator stands *beside* the robot, parallel to it, facing the
-direction the arm reaches (robot +x). Hand forward = robot +x, hand left = robot +y, hand up = robot +z.
-The headset->base rotation is the fixed stance map `x:-z,y:-x,z:y` (base x = -headset z, base y =
--headset x, base z = +headset y). Nothing per-session is layered on it: the joystick click is ignored and there is no
-calibration file (a leftover one from before 2026-10-28 only triggers a startup warning).
-Facing the robot would need the 180 deg rotated map `x:z,y:x,z:y` (hand forward = robot -x) via
-`--axis-map`.
+**Stance (fixed, 2026-10-28; default map changed 2026-11-29).** The operator stands *beside* the robot,
+parallel to it, facing the direction the arm reaches (robot +x). Hand forward = robot +x, hand left = robot +y,
+hand up = robot +z. The headset->base rotation is a fixed axis map. For a headset recentred facing +x it is
+`x:-z,y:-x,z:y` (`teleop.BESIDE_AXIS_MAP`: base x = -headset z, base y = -headset x, base z = +headset y). The
+station headset's tracking frame turned out to be yawed 180 deg from that (alignment check, 2026-11-29: left
+came out as -y, forward as -x), so the **default is the rotated map `x:z,y:x,z:y`**, which passed all three
+alignment moves. Nothing per-session is layered on it: the joystick click is ignored and there is no
+calibration file (a leftover one from before 2026-10-28 only triggers a startup warning). If the alignment
+check fails after the headset was recentred or rebooted, use the map it prints (`--axis-map`, e.g.
+`--axis-map x:-z,y:-x,z:y`).
 
 **Control convention.** Everything is relative-on-engage. On each grip press the controller pose and the
 measured EE pose are latched as a pair; the target is the latched EE pose plus the mapped controller
@@ -163,7 +166,7 @@ follows the capped target through the impedance spring, so its speed is at most 
 flags); the start-up line `[teleop] speed caps: ...` prints both forms.
 
 Options: `--pos-scale 0.75 --rot-scale 1.0 --alpha 0.3 --max-speed-mps 0.6 --max-rot-speed-dps 150
---axis-map "x:-z,y:-x,z:y" --servo-hz 30 --input-hz 60 --collision-nm 20 --collision-n 20
+--axis-map "x:z,y:x,z:y" --servo-hz 30 --input-hz 60 --collision-nm 20 --collision-n 20
 --servo-mode impedance|pose --k-trans 600 --k-rot 30 --tau-frac 1.5 --error-clip-m 0.03 --error-clip-deg 10
 --posture-stiffness 2 --trigger-on 0.3 --trigger-off 0.2 --engage-max-m 0.05 --engage-max-deg 30
 --track-max-m 0.10 --track-max-deg 45 --leash-m 0.03 --ctrl-jump-m 0.05 --ctrl-jump-deg 20 --z-min 0.01

@@ -38,6 +38,7 @@ def make(**cfg):
     cfg.setdefault("ctrl_jump_m", 0.0)
     cfg.setdefault("ctrl_jump_deg", 0.0)
     cfg.setdefault("workspace_yaw", 0.0)      # these tests check the stance map alone (forward = base +x)
+    cfg.setdefault("axis_map", T.BESIDE_AXIS_MAP)   # the scripted hand moves in the frame of a headset recentred facing +x
     tp = T.Teleop(robot, ctrl, T.TeleopConfig(alpha=1.0, **cfg), verbose=False)
     return robot, ctrl, tp
 
@@ -56,15 +57,16 @@ def engage(ctrl, tp, controller_rot=None):
 
 
 # (f) ------------------------------------------------------------------------------------------
-def test_default_map_is_operator_beside_robot_hand_forward_is_plus_x():
+def test_beside_map_is_operator_beside_robot_hand_forward_is_plus_x():
     assert T.DEFAULT_DOF == 4 and T.TeleopConfig().dof == 4
-    R = T.axis_map_to_matrix(T.DEFAULT_AXIS_MAP)
+    R = T.axis_map_to_matrix(T.BESIDE_AXIS_MAP)
     assert np.allclose(R @ [0, 0, -1], [1, 0, 0]), "hand forward (headset -z) -> robot +x (arm reach direction)"
     assert np.allclose(R @ [-1, 0, 0], [0, 1, 0]), "hand left (headset -x) -> robot +y"
     assert np.allclose(R @ [0, 1, 0], [0, 0, 1]), "hand up -> robot +z"
     assert np.isclose(np.linalg.det(R), 1.0)
-    # the retired "facing the robot" map inverts forward, which is why it is no longer loaded from any file
-    assert np.allclose(T.axis_map_to_matrix("x:z,y:x,z:y") @ [0, 0, -1], [-1, 0, 0])
+    # the 180 deg rotated map (the station default since 2026-11-29: the headset's tracking frame is yawed) inverts
+    # forward in the headset frame; the alignment check decides which one is in force
+    assert np.allclose(T.axis_map_to_matrix(T.DEFAULT_AXIS_MAP) @ [0, 0, -1], [-1, 0, 0])
     robot, ctrl, tp = make(pos_scale=1.0)
     assert np.allclose(tp.R_hb, R), "R_hb is exactly the fixed map: no yaw term"
     engage(ctrl, tp)
@@ -264,15 +266,16 @@ def _run_alignment(axis_map):
 
 
 def test_alignment_passes_from_the_beside_stance_and_commands_nothing():
-    ok, out, servo_calls, tp = _run_alignment(T.DEFAULT_AXIS_MAP)
+    ok, out, servo_calls, tp = _run_alignment(T.BESIDE_AXIS_MAP)
     assert ok, out
     assert servo_calls == [] and tp.s.latch_count == 0, "grip ignored, nothing commanded during alignment"
     assert out.count("PASS") == 3 and not tp.s.align_mode
 
 
-def test_alignment_fails_loudly_with_the_stale_facing_map():
-    ok, out, servo_calls, tp = _run_alignment("x:z,y:x,z:y")
+def test_alignment_fails_loudly_when_the_headset_frame_does_not_match_the_map():
+    # a headset recentred facing +x under the 180 deg map (the station default): forward lands on -x
+    ok, out, servo_calls, tp = _run_alignment(T.DEFAULT_AXIS_MAP)
     assert not ok and servo_calls == []
     assert "ALIGNMENT FAILED" in out and "forward" in out and "moved most along -x" in out
-    assert f"map that fits what you did: {T.DEFAULT_AXIS_MAP}" in out
+    assert f"map that fits what you did: {T.BESIDE_AXIS_MAP}" in out
     assert "headset tracking frame is yawed" in out, "up passed, horizontal rotated -> recenter advice"

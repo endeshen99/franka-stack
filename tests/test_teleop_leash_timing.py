@@ -44,6 +44,7 @@ def make(robot=None, **cfg):
     cfg.setdefault("ctrl_jump_m", 0.0)            # the leash tests teleport the hand 10 cm on purpose
     cfg.setdefault("ctrl_jump_deg", 0.0)
     cfg.setdefault("workspace_yaw", 0.0)          # the stance map alone: hand forward = base +x
+    cfg.setdefault("axis_map", T.BESIDE_AXIS_MAP)  # scripted hand moves in the frame of a headset recentred facing +x
     tp = T.Teleop(robot, ctrl, T.TeleopConfig(**cfg), verbose=False)
     return robot, ctrl, tp
 

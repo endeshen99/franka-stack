@@ -27,20 +27,25 @@ class ScriptedController:
         pass
 
 
-def make(cfg=None, workspace_yaw=0.0):
+def make(cfg=None, workspace_yaw=0.0, axis_map=T.BESIDE_AXIS_MAP):
     robot = FakeRobot(verbose=False).connect()
     ctrl = ScriptedController()
     cfg = cfg or T.TeleopConfig(alpha=1.0)
     cfg.workspace_yaw = workspace_yaw            # default: the stance map alone (hand forward = base +x)
+    cfg.axis_map = axis_map                      # the scripted controller is a headset recentred facing +x (forward = -z)
     tp = T.Teleop(robot, ctrl, cfg, verbose=False)
     # these tests teleport the scripted controller on purpose; the controller-jump guard has its own tests
     tp.cfg.ctrl_jump_m = tp.cfg.ctrl_jump_deg = 0.0
     return robot, ctrl, tp
 
 
-def test_axis_map_default_matches_operator_beside_robot_facing_plus_x():
-    assert T.DEFAULT_AXIS_MAP == "x:-z,y:-x,z:y"
-    R = T.axis_map_to_matrix(T.DEFAULT_AXIS_MAP)
+def test_axis_map_beside_matches_operator_beside_robot_facing_plus_x_and_default_is_its_half_turn():
+    assert T.BESIDE_AXIS_MAP == "x:-z,y:-x,z:y" and T.DEFAULT_AXIS_MAP == "x:z,y:x,z:y"
+    Rd = T.axis_map_to_matrix(T.DEFAULT_AXIS_MAP)
+    assert np.allclose(Rd, rot_z(math.pi) @ T.axis_map_to_matrix(T.BESIDE_AXIS_MAP)), "the station headset frame: beside map yawed 180 deg"
+    assert np.allclose(Rd @ [0, 0, -1], [-1, 0, 0]) and np.allclose(Rd @ [-1, 0, 0], [0, -1, 0]) and np.allclose(Rd @ [0, 1, 0], [0, 0, 1])
+    assert np.isclose(np.linalg.det(Rd), 1.0)
+    R = T.axis_map_to_matrix(T.BESIDE_AXIS_MAP)
     assert np.allclose(R, T.axis_map_to_matrix("-3,-1,2"))
     assert np.allclose(R @ [0, 0, -1], [1, 0, 0])   # headset forward (-z) -> base +x
     assert np.allclose(R @ [1, 0, 0], [0, -1, 0])   # headset right  (+x) -> base -y
@@ -52,7 +57,7 @@ def test_workspace_yaw_turns_hand_forward_toward_the_objects():
     # robot.py: the arm faces the table box at home (joint 1 = WORKSPACE_YAW); hand forward follows that direction
     assert math.isclose(T.TeleopConfig().workspace_yaw, WORKSPACE_YAW)
     robot, ctrl, tp = make(T.TeleopConfig(alpha=1.0, pos_scale=0.5), workspace_yaw=WORKSPACE_YAW)
-    assert np.allclose(tp.R_hb, rot_z(WORKSPACE_YAW) @ T.axis_map_to_matrix(T.DEFAULT_AXIS_MAP))
+    assert np.allclose(tp.R_hb, rot_z(WORKSPACE_YAW) @ T.axis_map_to_matrix(T.BESIDE_AXIS_MAP))
     ee0 = robot.get_state()["ee_pose"].copy()
     ctrl.buttons["RG"] = True
     tp._input_step(time.time())
