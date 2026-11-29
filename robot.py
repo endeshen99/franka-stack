@@ -204,6 +204,25 @@ FR3_TAU_MAX = np.array([87.0, 87.0, 87.0, 87.0, 12.0, 12.0, 12.0])
 #: joint-velocity leash (teleop.py, --dq-leash-start/--dq-leash-full) pulls the impedance reference back onto the
 #: arm before a joint gets there.
 FR3_DQ_MAX = np.array([2.62, 2.62, 2.62, 2.62, 5.26, 4.18, 5.26])
+#: FR3 joint position limits [rad] (libfranka rate_limiting.h constants; the reflex limits are a few mrad inside).
+FR3_Q_MIN = np.array([-2.7501, -1.7918, -2.9065, -3.0481, -2.8101, -0.54092, -3.0196])
+FR3_Q_MAX = np.array([2.7501, 1.7918, 2.9065, -0.1458, 2.8101, 4.5205, 3.0196])
+# position-dependent velocity envelope: the limit shrinks as a joint nears its position limit, to ZERO at the limit
+# (libfranka computeUpper/LowerLimitsJointVelocity, FR3 only). Per joint: offset a, gain k.
+_FR3_DQ_ENV_A = np.array([0.30, 0.20, 0.20, 0.30, 0.35, 0.35, 0.35])
+_FR3_DQ_ENV_K = np.array([12.0, 5.17, 7.00, 8.00, 34.0, 11.0, 34.0])
+
+
+def fr3_joint_velocity_limits(q) -> Tuple[np.ndarray, np.ndarray]:
+    """(lower, upper) joint velocity limits [rad/s] at joint positions ``q`` (lower <= 0 <= upper), libfranka's
+    FR3 position-dependent envelope: ``upper = min(DQ_MAX, max(0, -a + sqrt(k * (q_max - q))))`` and the mirror
+    image for lower. Far from the position limits they equal +-FR3_DQ_MAX; within ~0.3 rad of a limit they
+    collapse, and the joint_velocity_violation reflex (a hard fault) fires on any speed toward the limit beyond
+    them. Used by teleop's joint-velocity leash."""
+    q = np.asarray(q, dtype=float).reshape(7)
+    upper = np.minimum(FR3_DQ_MAX, np.maximum(0.0, -_FR3_DQ_ENV_A + np.sqrt(np.maximum(0.0, _FR3_DQ_ENV_K * (FR3_Q_MAX - q)))))
+    lower = np.maximum(-FR3_DQ_MAX, np.minimum(0.0, _FR3_DQ_ENV_A - np.sqrt(np.maximum(0.0, _FR3_DQ_ENV_K * (q - FR3_Q_MIN)))))
+    return lower, upper
 #: Worst-case row sums of |J^T| for the EE (O_T_EE) Jacobian over the whole FR3 joint range. With a per-axis
 #: box bound |F_k| <= F_axis [N], |M_k| <= M_axis [Nm] on the Cartesian wrench, joint i can be asked for
 #: at most  |tau_i| <= F_axis * FR3_LEVER_TRANS[i] + M_axis * FR3_LEVER_ROT[i]  in any configuration.

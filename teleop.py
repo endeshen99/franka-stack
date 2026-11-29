@@ -61,14 +61,18 @@ Leash (``--leash-m``, 0.03): the commanded target position may never be more tha
 *measured* EE. Excess is held back, not dropped: the raw (hand) target keeps the full displacement and the
 commanded target advances as the arm catches up, so a stalled loop or a fast hand cannot park the spring
 reference far from the arm (the spring is then at its clip anyway, pulling with its maximum force).
-Joint-velocity leash (``--dq-leash-start`` 0.5, ``--dq-leash-full`` 0.8, fractions of ``robot.FR3_DQ_MAX``; 0
-disables): every servo tick reads the joint velocities; when the fastest joint passes the start fraction of its
-limit the commanded lead over the measured pose (translation and rotation, after the position leash) is scaled
-down linearly, reaching zero at the full fraction, i.e. the impedance reference is placed ON the arm and the
-spring stops pulling. The raw hand target is kept, so the arm resumes when the joint slows. This is what stops
-the ``joint_velocity_violation`` reflex (a hard fault, station 2026-11-29 14:58: a wrist twist low and to the
-right near the wrist singularity, 6-DOF). ``dq_frac`` (fastest joint / its limit) is logged per tick and
-``dq_leash_count`` counts held ticks.
+Joint-velocity leash (``--dq-leash-start`` 0.5, ``--dq-leash-full`` 0.8; 0 disables): every servo tick reads
+the joint positions and velocities and computes each joint's velocity limit IN THE DIRECTION IT IS MOVING from
+libfranka's FR3 envelope (``robot.fr3_joint_velocity_limits``: the nominal 2.62-5.26 rad/s far from a position
+limit, shrinking to zero at the limit). When the fastest joint passes the start fraction of that limit the
+commanded lead over the measured pose (translation and rotation, after the position leash) is scaled down
+linearly, reaching zero at the full fraction, i.e. the impedance reference is placed ON the arm and the spring
+stops pulling. The raw hand target is kept, so the arm resumes when the joint slows, and moving away from a
+limit is never throttled (the envelope only shrinks toward it). This is what stops the
+``joint_velocity_violation`` reflex (a hard fault; station 2026-11-29 14:58 and 15:07, both close in and low,
+the second with the fastest joint at only 8 % of its NOMINAL limit: the position-dependent limit was the one
+violated). ``dq_frac`` (fastest joint / its current limit) and ``q1..q7`` are logged per tick, ``dq_leash_count``
+counts held ticks.
 
 Guards
 ------
@@ -152,7 +156,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 import numpy as np
 
 from robot import (DEFAULT_COLLISION_FORCE_N, DEFAULT_COLLISION_TORQUE_NM, DEFAULT_K_ROT, DEFAULT_K_TRANS,
-                   DEFAULT_POSTURE_STIFFNESS, DEFAULT_TAU_FRAC, FR3_DQ_MAX, HOME_Q, SOFT_REFLEXES, classify_robot_errors, POSE_SERVO_MAX_EFFECTIVE_DYN, ROBOT_IP,
+                   DEFAULT_POSTURE_STIFFNESS, DEFAULT_TAU_FRAC, FR3_DQ_MAX, FR3_Q_MAX, FR3_Q_MIN, fr3_joint_velocity_limits, HOME_Q, SOFT_REFLEXES, classify_robot_errors, POSE_SERVO_MAX_EFFECTIVE_DYN, ROBOT_IP,
                    SERVO_MODES, WORKSPACE_YAW, FakeRobot, FrankaArm, ee_delta_to_pose, matrix_to_quat, rot_z, rotvec_to_matrix)
 
 RIGHT = "r"
@@ -472,6 +476,7 @@ class TeleopLogger:
         "ctrl_jump_count", "recover_count", "zmin_clamp_count",
         # joint-velocity leash: fastest joint as a fraction of its limit (while clutched), held ticks (cumulative)
         "dq_frac", "dq_leash_count",
+        "q1", "q2", "q3", "q4", "q5", "q6", "q7",
     ]
     COUNTER_COLUMNS = ("ctrl_jump_count", "recover_count", "zmin_clamp_count", "dq_leash_count")
     TIMING_COLUMNS = ("dt_ms", "tick_ms", "ctrl_read_ms", "state_read_ms", "servo_ms", "log_ms", "grip_read_ms")
@@ -948,9 +953,15 @@ class Teleop:
         # measured pose (translation AND rotation) down to nothing, so the spring stops pulling before libfranka's
         # joint_velocity_violation reflex (a hard fault) fires. The raw hand target is kept, like the leash above.
         dq_frac, dq_joint, dq_scale = 0.0, -1, 1.0
-        dq = st.get("dq")
+        dq, q = st.get("dq"), st.get("q")
         if cfg.dq_leash_start > 0 and dq is not None:
-            ratios = np.abs(np.asarray(dq, dtype=float).reshape(7)) / FR3_DQ_MAX
+            dq = np.asarray(dq, dtype=float).reshape(7)
+            if q is not None:      # the limit in the direction each joint moves, from the FR3 position-dependent envelope
+                lo, up = fr3_joint_velocity_limits(q)
+                allowed = np.where(dq >= 0, up, -lo)
+            else:
+                allowed = FR3_DQ_MAX
+            ratios = np.abs(dq) / np.maximum(allowed, 0.05)
             dq_joint = int(np.argmax(ratios))
             dq_frac = float(ratios[dq_joint])
             if dq_frac > cfg.dq_leash_start:
@@ -962,10 +973,15 @@ class Teleop:
                 now = time.time()
                 if now - self._dq_last_print_t >= 1.0:
                     self._dq_last_print_t = now
+                    near = ""
+                    if q is not None:
+                        qj = float(np.asarray(q, dtype=float).reshape(7)[dq_joint])
+                        near = (f", q={qj:+.2f} rad in [{FR3_Q_MIN[dq_joint]:+.2f}, {FR3_Q_MAX[dq_joint]:+.2f}]"
+                                + (" NEAR ITS POSITION LIMIT: that side of the workspace is out of reach, come back"
+                                   if allowed[dq_joint] < 0.5 * FR3_DQ_MAX[dq_joint] else ""))
                     print(f"[teleop] JOINT-VELOCITY LEASH: joint {dq_joint + 1} at {dq_frac * 100:.0f} % of its limit "
-                          f"({abs(float(dq[dq_joint])):.2f} of {FR3_DQ_MAX[dq_joint]:.2f} rad/s); reference lead scaled to "
-                          f"{dq_scale * 100:.0f} % (held ticks so far: {s.dq_leash_count + 1}). Slow the hand, "
-                          f"especially wrist turns.")
+                          f"({abs(float(dq[dq_joint])):.2f} of {float(allowed[dq_joint]):.2f} rad/s allowed{near}); reference "
+                          f"lead scaled to {dq_scale * 100:.0f} % (held ticks so far: {s.dq_leash_count + 1}).")
         # workspace floor: never command the EE below z_min; the raw hand target keeps its value (like the leash)
         zclamp = cfg.z_min is not None and new[2, 3] < cfg.z_min
         if zclamp:
@@ -1097,7 +1113,8 @@ class Teleop:
                st.get("gripper_width"), counts[2], counts[3],
                bool(st.get("has_errors", False)), st.get("errors", ""),
                dt_ms, tick_ms, ctrl_ms, self._tm.get("state_ms"), self._tm.get("servo_ms"), self._log_ms_prev,
-               grip_ms, leash_mm, jumps, recovers, zclamps, dq_frac, dql]
+               grip_ms, leash_mm, jumps, recovers, zclamps, dq_frac, dql,
+               *(np.round(np.asarray(st["q"], dtype=float).reshape(7), 4).tolist() if st.get("q") is not None else [None] * 7)]
         t0 = time.perf_counter()
         self.logger.write(row)
         self._log_ms_prev = (time.perf_counter() - t0) * 1000.0
@@ -1116,7 +1133,8 @@ class Teleop:
                 f"target={tgt} actual={act} "
                 f"rot_err_deg={trv} gripper={s.gripper_jog or ('HELD' if s.gripper_closed else 'open')} w={gw:.3f} "
                 f"in={hz_in:.0f}Hz servo={hz_servo:.0f}Hz dof={self.cfg.dof} guard_trips={s.guard_trips} "
-                f"leash_held={s.leash_held_m * 1000:.0f}mm dq={s.dq_frac * 100:.0f}%{'(LEASH)' if s.dq_leash_active else ''} "
+                f"leash_held={s.leash_held_m * 1000:.0f}mm dq={s.dq_frac * 100:.0f}%"
+                f"{f'(j{s.dq_leash_joint + 1})' if s.dq_leash_joint >= 0 else ''}{'(LEASH)' if s.dq_leash_active else ''} "
                 f"ctrl_jumps={s.ctrl_jump_count} recoveries={s.recover_count} "
                 f"zmin={'CLAMP' if s.zmin_active else 'ok'}")
 
@@ -2255,7 +2273,8 @@ def main(argv=None) -> int:
                     help="the commanded target may never be more than this far ahead of the measured EE [m]; the "
                          "excess is held back (not dropped) and released as the arm catches up (0 disables)")
     ap.add_argument("--dq-leash-start", type=float, default=DQ_LEASH_START,
-                    help="joint-velocity leash: when the fastest joint passes this fraction of its velocity limit the "
+                    help="joint-velocity leash: when the fastest joint passes this fraction of its velocity limit (the FR3 "
+                         "position-dependent limit in its direction of motion, zero at a joint position limit) the "
                          "reference's lead over the arm shrinks linearly ... (0 disables)")
     ap.add_argument("--dq-leash-full", type=float, default=DQ_LEASH_FULL,
                     help="... to zero at this fraction (the impedance reference is put on the arm; the spring stops pulling)")

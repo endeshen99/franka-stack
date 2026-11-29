@@ -182,6 +182,46 @@ def test_dq_leash_scales_the_lead_down_to_the_arm_as_a_joint_nears_its_velocity_
     assert np.linalg.norm(robot.get_state()["ee_pose"][:3, 3] - (ee0 + [0.10, 0, 0])) < 1e-3
 
 
+def test_fr3_velocity_envelope_matches_libfranka_and_collapses_at_a_position_limit():
+    lo, up = R.fr3_joint_velocity_limits(T.HOME_Q)
+    assert np.allclose(up, R.FR3_DQ_MAX), "away from every upper limit: the nominal values"
+    assert np.allclose(lo[[0, 2, 4, 5, 6]], -R.FR3_DQ_MAX[[0, 2, 4, 5, 6]])
+    assert -2.1 < lo[1] < -2.0 and -2.1 < lo[3] < -2.0, "the envelope already shrinks ~1 rad out: joints 2 and 4 at home"
+    q = T.HOME_Q.copy()
+    q[3] = -3.0                                             # elbow 48 mrad from its lower limit (-3.0481)
+    lo, up = R.fr3_joint_velocity_limits(q)
+    assert np.isclose(lo[3], 0.30 - math.sqrt(8.0 * (3.0481 - 3.0)), atol=1e-9) and -0.4 < lo[3] < -0.2
+    assert np.isclose(up[3], R.FR3_DQ_MAX[3]), "away from the limit: the full value"
+    q[3] = R.FR3_Q_MIN[3]
+    assert R.fr3_joint_velocity_limits(q)[0][3] == 0.0, "zero at the limit"
+    q = T.HOME_Q.copy()
+    q[5] = -0.5                                             # joint 6 near its lower limit (-0.54092)
+    lo, up = R.fr3_joint_velocity_limits(q)
+    assert -0.5 < lo[5] < 0.0 and np.isclose(up[5], R.FR3_DQ_MAX[5])
+
+
+def test_dq_leash_uses_the_position_dependent_limit_toward_a_joint_limit_only():
+    robot = DqFake(verbose=False, servo_alpha=0.1).connect()
+    robot, ctrl, tp = make(robot, pos_scale=1.0, leash_m=0.03, max_step_m=1.0, dq_leash_start=0.5, dq_leash_full=0.8)
+    engage(ctrl, tp)
+    ctrl.pose[:3, 3] += [0, 0, -0.10]
+    tp._input_step(time.time())
+    robot._q = T.HOME_Q.copy()
+    robot._q[3] = -3.0                                      # elbow 48 mrad from its lower limit
+    robot.dq[3] = -0.30                                     # ... and moving toward it at 0.3 rad/s (11 % of nominal)
+    actual = robot.get_state()["ee_pose"].copy()
+    with contextlib.redirect_stdout(io.StringIO()) as buf:
+        new = tp._servo_step()
+    assert np.allclose(new, actual, atol=1e-12), "0.3 of 0.32 rad/s allowed -> the reference is put on the arm"
+    assert tp.s.dq_leash_joint == 3 and tp.s.dq_frac > 0.9 and tp.s.dq_leash_active
+    assert "joint 4 at" in buf.getvalue() and "NEAR ITS POSITION LIMIT" in buf.getvalue()
+    robot.dq[3] = +0.30                                     # the same speed AWAY from the limit: full 2.62 allowed
+    actual = robot.get_state()["ee_pose"].copy()
+    new = tp._servo_step()
+    assert np.isclose(np.linalg.norm(new[:3, 3] - actual[:3, 3]), 0.03) and not tp.s.dq_leash_active
+    assert np.isclose(tp.s.dq_frac, 0.30 / 2.62, atol=1e-6)
+
+
 def test_dq_leash_also_removes_the_rotation_lead_in_6dof_and_zero_disables():
     robot = DqFake(verbose=False, servo_alpha=0.1).connect()
     robot, ctrl, tp = make(robot, dof=6, rot_scale=1.0, max_step_deg=90.0, dq_leash_start=0.5, dq_leash_full=0.8)
@@ -219,6 +259,7 @@ def test_dq_leash_is_logged_reported_and_on_the_cli(tmp_path):
     with open(tmp_path / "l.csv", newline="") as fh:
         rows = list(csv.DictReader(fh))
     assert rows and "dq_frac" in rows[0] and "dq_leash_count" in rows[0] and int(float(rows[-1]["dq_leash_count"])) == 0
+    assert "q4" in rows[0] and abs(float(rows[-1]["q4"]) - T.HOME_Q[3]) < 0.2
 
 
 def test_leash_does_not_break_engage_and_tracking_guards():

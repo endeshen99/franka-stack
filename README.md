@@ -135,14 +135,18 @@ measured EE pose are latched as a pair; the target is the latched EE pose plus t
   ahead of the *measured* EE. The excess is held back, not dropped: the raw hand target keeps the full
   displacement and the commanded target advances as the arm catches up. A loop stall or a fast hand can
   therefore not park the spring reference far from the arm.
-* Joint-velocity leash (`--dq-leash-start 0.5 --dq-leash-full 0.8`, fractions of each joint's velocity limit,
-  `robot.FR3_DQ_MAX`; 0 disables): every servo tick reads the joint velocities; once the fastest joint passes
-  the start fraction, the reference's lead over the measured pose (translation and rotation) is scaled down
-  linearly, to zero at the full fraction, so the spring stops pulling before libfranka's
-  `joint_velocity_violation` reflex fires (a hard fault that needs Desk; it hit at the station on 2026-11-29
-  during a 6-DOF wrist twist low and to the right, near the wrist singularity). The raw hand target is kept, so
-  the arm resumes as the joint slows. The status line shows `dq=NN%` (and `(LEASH)` while held), the log has
-  `dq_frac` and `dq_leash_count`, and the tracking report prints the held ticks and the peak fraction.
+* Joint-velocity leash (`--dq-leash-start 0.5 --dq-leash-full 0.8`; 0 disables): every servo tick reads the
+  joint positions and velocities and computes each joint's velocity limit in its direction of motion from
+  libfranka's FR3 envelope (`robot.fr3_joint_velocity_limits`: nominally 2.62-5.26 rad/s, shrinking to zero at
+  a joint position limit). Once the fastest joint passes the start fraction of that limit, the reference's lead
+  over the measured pose (translation and rotation) is scaled down linearly, to zero at the full fraction, so
+  the spring stops pulling before the `joint_velocity_violation` reflex fires (a hard fault that needs Desk).
+  It hit twice at the station on 2026-11-29, both times close in and low, the second with the fastest joint at
+  8 % of its nominal limit: the position-dependent limit near a joint's range end was the one violated, which
+  is why the leash uses it. The raw hand target is kept and moving away from a limit is never throttled, so
+  the arm comes back as soon as the hand does. The status line shows `dq=NN%(jN)` (and `(LEASH)` while held),
+  the log has `dq_frac`, `dq_leash_count` and `q1..q7`, and the tracking report prints the held ticks and the
+  peak fraction.
 * `--require-home` (default; `--no-require-home` to override): refuse to start unless all joints are
   within `--home-tol-deg 5` of HOME_Q, printing current vs expected joints.
 * `--home-first`: after connecting and before the home / alignment checks, print current vs HOME_Q, wait
