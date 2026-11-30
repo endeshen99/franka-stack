@@ -357,21 +357,21 @@ def test_joint_limit_guard_holds_then_pushes_out_and_never_touches_the_way_out()
 
 def test_wrist_singularity_guard_keeps_joint_6_away_from_0_and_180_deg():
     robot, ctrl, tp = make(k_trans=600.0, k_rot=30.0, qlim_soft_deg=15.0, qlim_hard_deg=5.0, qlim_push=0.1,
-                           sing_soft_deg=20.0, sing_hard_deg=10.0)
+                           sing_soft_deg=12.0, sing_hard_deg=6.0)
     K = np.array([600.0] * 3 + [30.0] * 3)
     def tau(lead, q, j):
         return float(R.fr3_jacobian(q)[:, j] @ (K * lead))
     # home (q6 = 90 deg): untouched
     lead = np.array([0.02, 0.0, 0.0, 0.0, 0.1, 0.0])
     assert tp._joint_limit_guard(lead.copy(), T.HOME_Q.copy())[1:] == (-1, "")
-    # the 2026-11-30 10:27 working posture, q6 = 160 deg (20 deg out): untouched, the margins start there
-    q = T.HOME_Q.copy(); q[3] = -2.65; q[4] = -0.75; q[5] = math.pi - math.radians(20.0); q[6] = 0.43
+    # the 2026-11-30 10:39 working posture, q6 = 168 deg (12 deg out): untouched, the margins start there
+    q = T.HOME_Q.copy(); q[3] = -2.65; q[4] = -0.75; q[5] = math.pi - math.radians(12.0); q[6] = 0.43
     u = R.fr3_jacobian(q)[:, 5]
     lead_in = 0.02 * u / np.linalg.norm(u)
     assert tp._joint_limit_guard(lead_in.copy(), q)[1:] == (-1, "")
-    # 15 deg below 180 (inside soft 20, outside hard 10): a lead that drives joint 6 further up keeps
-    # (1 - (20 - 15) / (20 - 10)) = 1/2 of its torque, the other way is untouched
-    q[5] = math.pi - math.radians(15.0)
+    # 9 deg below 180 (inside soft 12, outside hard 6): a lead that drives joint 6 further up keeps
+    # (1 - (12 - 9) / (12 - 6)) = 1/2 of its torque, the other way is untouched
+    q[5] = math.pi - math.radians(9.0)
     u = R.fr3_jacobian(q)[:, 5]
     lead_in = 0.02 * u / np.linalg.norm(u)
     assert tau(lead_in, q, 5) > 0
@@ -379,28 +379,28 @@ def test_wrist_singularity_guard_keeps_joint_6_away_from_0_and_180_deg():
     assert j == 5 and mode == "sing-hold" and np.isclose(tau(out, q, 5), 0.5 * tau(lead_in, q, 5), rtol=1e-6)
     out, j, mode = tp._joint_limit_guard(-lead_in.copy(), q)
     assert mode == "" and np.array_equal(out, -lead_in)
-    # 8 deg below 180: pushed down with 0.1 x 12 Nm whatever the hand asks; 8 deg above 180: pushed up
-    q[5] = math.pi - math.radians(8.0)
+    # 4 deg below 180: pushed down with 0.1 x 12 Nm whatever the hand asks; 4 deg above 180: pushed up
+    q[5] = math.pi - math.radians(4.0)
     for lead in (lead_in, -lead_in, np.zeros(6)):
         out, j, mode = tp._joint_limit_guard(lead.copy(), q)
         assert j == 5 and mode == "sing-push" and np.isclose(tau(out, q, 5), -1.2, rtol=1e-6)
-    q[5] = math.pi + math.radians(8.0)
+    q[5] = math.pi + math.radians(4.0)
     out, j, mode = tp._joint_limit_guard(np.zeros(6), q)
     assert mode == "sing-push" and np.isclose(tau(out, q, 5), +1.2, rtol=1e-6)
-    # the other singular value, q6 = 0: 8 deg above it -> pushed up (away); 8 deg below it -> pushed down
-    q = T.HOME_Q.copy(); q[5] = math.radians(8.0)
+    # the other singular value, q6 = 0: 4 deg above it -> pushed up (away); 4 deg below it -> pushed down
+    q = T.HOME_Q.copy(); q[5] = math.radians(4.0)
     out, j, mode = tp._joint_limit_guard(np.zeros(6), q)
     assert j == 5 and mode == "sing-push" and np.isclose(tau(out, q, 5), +1.2, rtol=1e-6)
-    q[5] = -math.radians(8.0)
+    q[5] = -math.radians(4.0)
     out, j, mode = tp._joint_limit_guard(np.zeros(6), q)
     assert mode == "sing-push" and np.isclose(tau(out, q, 5), -1.2, rtol=1e-6)
-    # a real position limit that is deeper wins: joint 4 at 2 deg from its lower limit beats q6 at 17 deg from 180
-    q = T.HOME_Q.copy(); q[3] = R.FR3_Q_MIN[3] + math.radians(2.0); q[5] = math.pi - math.radians(17.0)
+    # a real position limit that is deeper wins: joint 4 at 2 deg from its lower limit beats q6 at 10 deg from 180
+    q = T.HOME_Q.copy(); q[3] = R.FR3_Q_MIN[3] + math.radians(2.0); q[5] = math.pi - math.radians(10.0)
     out, j, mode = tp._joint_limit_guard(np.zeros(6), q)
     assert j == 3 and mode == "push"
     # off
     _, _, tp_off = make(sing_soft_deg=0.0, qlim_soft_deg=0.0)
-    q = T.HOME_Q.copy(); q[5] = math.pi - math.radians(8.0)
+    q = T.HOME_Q.copy(); q[5] = math.pi - math.radians(4.0)
     assert tp_off._joint_limit_guard(lead.copy(), q)[1:] == (-1, "")
 
 
@@ -420,7 +420,7 @@ class QFake(DqFake):
 def test_rotation_leash_shrinks_next_to_the_wrist_singularity():
     robot = QFake(verbose=False, servo_alpha=0.1).connect()
     robot, ctrl, tp = make(robot, dof=6, rot_scale=1.0, max_step_deg=90.0, leash_deg=10.0,
-                           sing_soft_deg=20.0, sing_hard_deg=10.0, qlim_soft_deg=0.0)
+                           sing_soft_deg=12.0, sing_hard_deg=6.0, qlim_soft_deg=0.0)
     tp._joint_limit_guard = lambda lead6, q: (lead6, -1, "")     # the guard's own push is tested elsewhere
     engage(ctrl, tp)
     c, s_ = math.cos(math.radians(30)), math.sin(math.radians(30))
@@ -435,13 +435,13 @@ def test_rotation_leash_shrinks_next_to_the_wrist_singularity():
     q = T.HOME_Q.copy()
     robot.q_override = q                       # q6 = 90 deg: the plain 10 deg leash
     assert np.isclose(lead_deg(), 10.0, atol=1e-6)
-    q[5] = math.pi - math.radians(15.0)        # 15 deg out: half way between soft and hard -> 5 deg
+    q[5] = math.pi - math.radians(9.0)         # 9 deg out: half way between soft and hard -> 5 deg
     robot.q_override = q
     assert np.isclose(lead_deg(), 5.0, atol=1e-6)
-    q[5] = math.pi - math.radians(6.0)         # inside the hard margin: the 30 % floor, 3 deg
+    q[5] = math.pi - math.radians(3.0)         # inside the hard margin: the 30 % floor, 3 deg
     robot.q_override = q
     assert np.isclose(lead_deg(), 3.0, atol=1e-6)
-    q[5] = math.radians(12.0)                  # the other singular value, q6 = 0: 12 deg out -> 2 deg of 10 -> 20 % -> floor 30 %
+    q[5] = math.radians(7.0)                   # the other singular value, q6 = 0: 7 deg out -> 1 deg of 6 -> 17 % -> floor 30 %
     robot.q_override = q
     assert np.isclose(lead_deg(), 3.0, atol=1e-6)
 

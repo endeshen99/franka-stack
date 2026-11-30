@@ -88,7 +88,7 @@ the limit, the lead is adjusted so the spring pushes the joint OUT with ``qlim_p
 2026-11-29 15:24: the hand was tilted from vertical to 79 deg over the session (6-DOF), which puts joint 6 at
 its range end at table height; the velocity leash held it 121 ticks but the joint still drifted 6 deg past the
 limit and a 0.07 rad/s twitch tripped the reflex. The status shows ``tilt`` (hand from vertical) and ``qlim``.
-The same guard keeps joint 6 away from 0 and 180 deg (``--sing-soft-deg`` 20, ``--sing-hard-deg`` 10), the wrist
+The same guard keeps joint 6 away from 0 and 180 deg (``--sing-soft-deg`` 12, ``--sing-hard-deg`` 6), the wrist
 singularity where joints 5 and 7 line up: station 2026-11-30 10:13, at q6 = 158 deg with the orientation error
 pinned at the clip, joints 5 and 7 swung against each other at 7 Hz with growing amplitude (3.3 rad/s on joint 7,
 the hand hardly moving) until the E-stop; modes ``sing-hold`` / ``sing-push`` in the status and log. Inside the
@@ -207,11 +207,14 @@ DQ_LEASH_START = 0.5         # --dq-leash-start: fraction of a joint's velocity 
 QLIM_SOFT_DEG = 15.0         # --qlim-soft-deg: a joint this close to a position limit stops being pushed toward it ...
 QLIM_HARD_DEG = 5.0          # --qlim-hard-deg: ... fully here, and from here on it is pushed back out
 QLIM_PUSH = 0.1              # --qlim-push: the push-out torque as a fraction of the joint's rated torque (FR3_TAU_MAX)
-SING_SOFT_DEG = 20.0         # --sing-soft-deg: joint 6 this close to 0 or 180 deg (joints 5 and 7 aligned: the wrist
-SING_HARD_DEG = 10.0         # singularity) is no longer pushed closer ... and from --sing-hard-deg on it is pushed away.
-                             # A vertical gripper low and close to the base needs q6 ~ 160 deg on this table (10:27 run:
-                             # 30/20 held the wrist 795 ticks and the operator could not tilt it), so the margins are
-                             # narrow and the energy source is handled separately: see SING_ROT_MIN.
+SING_SOFT_DEG = 12.0         # --sing-soft-deg: joint 6 this close to 0 or 180 deg (joints 5 and 7 aligned: the wrist
+SING_HARD_DEG = 6.0          # singularity) is no longer pushed closer ... and from --sing-hard-deg on it is pushed away.
+                             # A vertical gripper low on this table needs q6 ~ 160 deg close to the base and ~ 168 deg
+                             # far out (10:27 run: 30/20 held the wrist 795 ticks; 10:39 run: 20/10 held it 484 ticks
+                             # at 166-168 deg, the operator could not tilt the hand either time). The two swings were
+                             # at 156-158 deg after a push on an object, which no q6 band that still allows work would
+                             # catch, so the band is a thin one around the true singularity and the energy source is
+                             # handled separately: see SING_ROT_MIN and the contact handling.
 SING_ROT_MIN = 0.3           # inside the soft margin the rotation leash shrinks linearly to this fraction of --leash-deg
                              # at the hard margin (10 -> 3 deg), capping the spring moment that pumped the 10:13 swing
 DQ_LEASH_FULL = 0.8          # --dq-leash-full: fraction at which the reference is placed on the arm (zero lead)
