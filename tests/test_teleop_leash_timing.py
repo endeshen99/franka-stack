@@ -514,23 +514,23 @@ def test_clutched_posture_recovery_follows_the_grip():
     robot = FakeRobot(verbose=False, servo_alpha=0.1).connect()
     robot, ctrl, tp = make(robot, posture_k=10.0, qlim_soft_deg=0.0, sing_soft_deg=0.0)
     # constructing teleop puts the controller's nullspace in damping-only mode (no pull without the grip)
-    assert robot.posture_pull == ((4, 6), 0.0) and not tp.s.posture_on
+    assert robot.posture_pull == ((5,), 0.0) and not tp.s.posture_on
     tp._servo_step()                                         # unclutched tick: still off, no extra call
-    assert robot.posture_pull_calls == [((4, 6), 0.0)]
+    assert robot.posture_pull_calls == [((5,), 0.0)]
     engage(ctrl, tp)                                         # the engage tick itself does not pull yet
     assert not tp.s.posture_on
     tp._input_step(time.time()); tp._servo_step()
-    assert tp.s.posture_on and robot.posture_pull == ((4, 6), 10.0)
+    assert tp.s.posture_on and robot.posture_pull == ((5,), 10.0)
     tp._input_step(time.time()); tp._servo_step()
-    assert robot.posture_pull_calls == [((4, 6), 0.0), ((4, 6), 10.0)]     # no re-sends while the state holds
+    assert robot.posture_pull_calls == [((5,), 0.0), ((5,), 10.0)]     # no re-sends while the state holds
     ctrl.buttons["RG"] = False                               # grip released: the held target is still served, pull off
     tp._input_step(time.time()); tp._servo_step()
-    assert tp.s.hold and not tp.s.posture_on and robot.posture_pull == ((4, 6), 0.0)
+    assert tp.s.hold and not tp.s.posture_on and robot.posture_pull == ((5,), 0.0)
     ctrl.buttons["RG"] = True                                # re-grip: on again after the engage tick
     tp._input_step(time.time()); tp._servo_step(); tp._input_step(time.time()); tp._servo_step()
     assert tp.s.posture_on
     tp._refuse("engage", "test", stop_robot=False)           # any refusal drops it at once
-    assert not tp.s.posture_on and robot.posture_pull == ((4, 6), 0.0)
+    assert not tp.s.posture_on and robot.posture_pull == ((5,), 0.0)
     # off by flag: the robot is never asked (the legacy weak all-joint pull stays as configured)
     robot2 = FakeRobot(verbose=False)
     robot2, ctrl2, tp2 = make(robot2.connect(), posture_k=0.0)
@@ -567,9 +567,35 @@ def test_sim_posture_pull_only_moves_the_listed_joints_in_the_nullspace():
     assert abs(q2[4] - q_w[4]) > 1e-4 and (q2[4] - q_w[4]) * (R.HOME_Q[4] - q_w[4]) > 0   # toward home
     p2, _, _ = sim._fk(q2)
     assert np.linalg.norm(p2 - p_w) < 1e-3
-    sim.set_posture_pull((4, 6), 10.0)
-    assert sim.posture_pull == ((4, 6), 10.0) and sim.posture_pull_calls == [((4, 6), 10.0)]
-    assert np.isclose(sim.posture_pull_torque(2), 0.2 * 1.5 * 12.0 / math.sqrt(2))
+    sim.set_posture_pull((5,), 10.0)
+    assert sim.posture_pull == ((5,), 10.0) and sim.posture_pull_calls == [((5,), 10.0)]
+    assert np.isclose(sim.posture_pull_torque(1), 0.2 * 1.5 * 12.0)
+
+
+def test_joint6_pull_selects_the_wrist_friendly_branch_station_1258():
+    """Station 2026-11-30 12:58, 15 s: gripper level, fingers right-forward, hand close in and high. The arm sat at
+    q6 = 142 deg on the branch that later slid to q6 = 170 with the base swung 80 deg. With the hand pose held, a
+    nullspace pull of joint 6 toward 90 deg moves it onto the branch with the wrist clear of the singularity;
+    the first version's joint-5/7 pull toward home does not."""
+    from sim.sim_robot import SimRobot
+    sim = SimRobot(verbose=False).connect()
+    q0 = np.radians([-40, -80, 37, -153, -26, 142, 22])
+    p0, R0, _ = sim._fk(q0)
+    Tg = np.eye(4); Tg[:3, :3], Tg[:3, 3] = R0, p0
+    def margin(qq):
+        m6 = min(abs(180 - math.degrees(qq[5])), abs(math.degrees(qq[5])))
+        ml = math.degrees(min(np.min(qq - R.FR3_Q_MIN), np.min(R.FR3_Q_MAX - qq)))
+        return min(m6, ml)
+    def settle(gain_vec):
+        qq = q0.copy()
+        for _ in range(3000):
+            qq, pe, re_ = sim._ik_step(qq, Tg, posture_gain=np.array(gain_vec), max_dq=np.full(7, 0.02))
+        return qq, pe, re_
+    q6pull, pe, re_ = settle([0, 0, 0, 0, 0, 0.02, 0])
+    assert pe < 1e-3 and re_ < math.radians(0.5)                      # the hand pose is kept
+    assert math.degrees(q6pull[5]) < 110 and margin(q6pull) > 25     # wrist back near 90 deg, margins healthy
+    q57pull, _, _ = settle([0, 0, 0, 0, 0.02, 0, 0.02])
+    assert math.degrees(q57pull[5]) > 135 and margin(q57pull) < 22   # the old pull leaves it on the bad branch
 
 
 def test_wrist_ring_detector_stops_the_controller_on_three_fast_reversals():
@@ -629,7 +655,7 @@ def test_joint_limit_guard_acts_in_the_servo_step_and_is_logged(tmp_path):
     out = buf.getvalue()
     assert rc == 0 and "joint-limit guard 12/5 deg" in out and "joint-limit guard: 0 servo ticks" in out
     assert "contact leash 8-16 N" in out and "contact leash: 0 servo ticks" in out and "wrist-ring detector: 0 trip(s)" in out
-    assert "clutched posture recovery joints 5/7 k=10 Nm/rad" in out
+    assert "clutched posture recovery joint 6 -> 90 deg, k=10 Nm/rad" in out
     with open(tmp_path / "l.csv", newline="") as fh:
         rows = list(csv.DictReader(fh))
     assert "qlim_count" in rows[0] and "tilt_deg" in rows[0] and abs(float(rows[-1]["tilt_deg"])) < 1.0

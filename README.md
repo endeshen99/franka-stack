@@ -179,14 +179,18 @@ measured EE pose are latched as a pair; the target is the latched EE pose plus t
   stops it once it is going, so it is treated like a guard trip: controller stopped, clutch dropped, grip blocked
   until released; `ring_count` in the log and report. On the 10:35 log it would have fired one tick before the reflex.
 * Clutched posture recovery (`--posture-k 10`; 0 disables): while the grip is held, the impedance controller's
-  nullspace posture task pulls joints 5 and 7 toward their home angles (retuned at runtime through franky's
-  `set_nullspace_gains`, torque-capped by the posture share of `--tau-frac`, about 2.5 Nm). The hand pose is not
+  nullspace posture task pulls joint 6, the wrist hinge, toward its home angle of 90 deg (retuned at runtime through
+  franky's `set_nullspace_gains`, torque-capped by the posture share of `--tau-frac`, 3.6 Nm). The hand pose is not
   changed by it: the pull lives in the arm's redundant elbow/wrist swivel, so it only changes how the joints share
   a motion the operator is already commanding. Grip released = damping only, nothing moves on its own (the old weak
-  all-joint pull toward the start posture is gone when this is on). Status `posture=j5/j7`, log column
-  `posture_on`. 2026-11-30 11:46: rolling the hand horizontal with joint 6 at 171 deg wound joint 5 from -118 to
-  -157 deg in 20 s; it then sat 10 deg from its stop for 3.5 min with the joint-limit guard active every tick and
-  the hand answering a quarter of the commanded rotation. Nothing in the controller pulled it back.
+  all-joint pull toward the start posture is gone when this is on). Status `posture=j6`, log column `posture_on`.
+  2026-11-30 11:46: rolling the hand horizontal with joint 6 at 171 deg wound joint 5 from -118 to -157 deg in 20 s;
+  it then sat 10 deg from its stop for 3.5 min with the joint-limit guard active every tick and the hand answering a
+  quarter of the commanded rotation. Nothing in the controller pulled it back. The first version pulled joints 5 and
+  7 toward home instead; in the 12:58 run that favoured the other branch of the same hand pose (base swung 80 deg,
+  wrist unrolled, joint 6 at 170 deg, shoulder on its limit). Joint 6 toward 90 deg is the pull that selects the
+  branch where the wrist stays clear of the singularity (sim: from that run's 15 s posture it settles at q6 = 90 with
+  28 deg of margin; the 5/7 pull left it at 142 with 20).
 * Joint-velocity leash (`--dq-leash-start 0.5 --dq-leash-full 0.8`; 0 disables): every servo tick reads the
   joint positions and velocities and computes each joint's velocity limit in its direction of motion from
   libfranka's FR3 envelope (`robot.fr3_joint_velocity_limits`: nominally 2.62-5.26 rad/s, shrinking to zero at

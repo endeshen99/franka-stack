@@ -267,8 +267,16 @@ made with q6 at 171 deg, where a roll is cheapest as a joint-5/7 counter-rotatio
 and nothing pulled it back: the nullspace posture task (2 Nm/rad, 1.36 Nm cap) is far too weak, the guard only
 holds. The horizontal pour pose on the operator's side has exactly one configuration on this side of the
 singularity (sim IK, all other branches have q6 > 230 deg), and it is that one. Fix: clutched posture recovery,
-`--posture-k 10`: franky's `set_nullspace_gains` retunes the posture task at runtime, joints 5/7 pulled toward home
-while the grip is held (cap 2.5 Nm, the posture share of the budget over sqrt(2)), damping only when released.
+`--posture-k 10`: franky's `set_nullspace_gains` retunes the posture task at runtime while the grip is held, damping
+only when released. First version: joints 5/7 pulled toward home (cap 2.5 Nm). The 12:58 run showed that is the
+wrong target: Ende rolled the gripper level close in and high (q6 = 142, margin 21 at 15 s, the hand following
+85 % of the commanded rotation), then as the hand went out and down the arm slid onto the other branch of the same
+hand poses: base swung to -80..-100 deg, q3 +100, shoulder (q2) 6 deg from its -101 deg limit, wrist unrolled
+(q5 = 0) and q6 at 167-173 deg; responsiveness fell to 0.32 then 0.15. A q5 -> 0 pull favours exactly that branch.
+Sim replay from the 15 s posture with the hand pose held: pull on j6 -> 90 deg settles at q = [31 -52 4 -147 -80 90
+55], margin 28; pull on j5/j7 stays at q6 = 142, margin 20; from the 90 s posture nothing recovers (q2 on its
+limit blocks the swivel). Now: joint 6 pulled toward 90 deg (cap 3.6 Nm). Also in that run the finger direction kept
+a forward component (about 30 deg forward of right), which raises q6 as the hand goes low and far.
 Operator-side: the wrist roll-rate was 2 deg/s during that wind-up, so no rate cap would have caught it; the way
 to keep the wrist is to set the hand's roll before entering the q6 > 165 deg region, and a 90 deg bracket between
 flange and Hand remains the real fix for horizontal work.
