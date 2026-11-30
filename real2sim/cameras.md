@@ -20,8 +20,14 @@ DROID format described below plus 4x4 matrices and history; `--apply-to-sim` wri
 scene and the wrist pose into the `sim` block that `SimRobot` reads. Neither camera has been calibrated on
 the real rig yet (2026-10-30). See the README section "Camera hand-eye calibration".
 
-Only one process may hold a camera at a time (`pgrep -af zed`; `scripts/zed_stream.py` is a preview server
-that holds the ZED while it runs).
+Only one process may hold a camera at a time (`pgrep -af 'zed|cam_stream'`; `scripts/cam_stream.py` is the preview
+server for both cameras and holds them while it runs; `scripts/zed_stream.py` is the older ZED-only one).
+
+State on 2026-11-30: the ZED SDK on nt-box is 5.5.1 (updated 2026-11-09) while the `pyzed` wheel in `.venv` was
+built on 2026-10-29 against 5.1, so `import pyzed.sl` fails with an undefined-symbol error; `cam_stream.py` and
+`cameras.py` use the UVC path (left image, no SDK depth) until the wheel is rebuilt for 5.5.1. The D405 is plugged
+into a USB 2 port (`usb_type_descriptor` 2.1): colour + depth run at 640x480 @ 30 fps there; a USB 3 port gives the
+full 848x480/1280x720 modes.
 
 ---
 
