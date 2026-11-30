@@ -319,3 +319,26 @@ pkill -f '8443:172.16.0.2'                              # stop it / free the por
 The cure is on nt-box (admin only, network config): Wi-Fi power save off (`wifi.powersave 2` on the connection) or a
 wired uplink via a USB Ethernet adapter, since eno1 is taken by the robot. Desk through a tunnel can unlock brakes
 and run tasks from anywhere: use it for status and error recovery, keep moves to the station with the E-stop in hand.
+
+## Pre-existing test failures (state on 2026-11-30) and small backlog
+
+Full suite: 25 failures remain after the gripper-poller fix (c2ed6ff). Nearly all come from one cause: the MuJoCo
+scene's table layout no longer matches what the tests and `robot.py` assume. Symptoms: objects reported at
+z = -0.66 / -0.75 where tests expect the cup top at z = 0.09 (`test_sim_cameras`, `test_trace_jitter`,
+`test_honest_grasp`, `test_implementor`, `test_agent_loop` "dropped_from_-0.07m", `test_skill_safety` "no
+contact"), `test_calibrate` "wrist camera does not see the whole board", and `test_real_runner` /
+`test_scan_pipeline` asserting on the same chain. `TABLE_X = (-0.20, 0.38)`, `TABLE_Y = (-0.10, 0.60)`,
+`TABLE_Z = 0` in `robot.py` are placeholders; the scene has the table top at z = 0 and the floor at -0.75.
+Fix needs station measurements (table surface height relative to the base plate; front / back / left / right
+edge distances from the base centre; positions of mat, kettle, dripper, mug), then the scene, the constants and
+the object placements follow. One extra failure, `test_alignment_measures_a_yawed_headset_frame...`, is
+timing-flaky under CPU load and passes alone. Scheduled as part of station session one in `notes/baselines_plan.md`.
+
+Backlog, not yet built:
+- `scripts/cam_stream.py`: `/zed/left.jpg` and `/zed/depth.jpg` answer "no frame yet (or --full not given)" unless
+  `--full` is passed; make the native-size stills available in default mode.
+- Contact-leash exemption while the gripper is HELD should depend on the width (> ~5 mm = holding something); on
+  2026-11-30 11:25 a HELD-on-nothing gripper (0.1 mm) disabled the leash and 20 N presses caused two reflexes.
+- Null-space objective while clutched: widen the joint-6 pull into a manipulability gradient plus centring of
+  joints 5/7 (joint 7 wound from -7 to -170 deg before the 13:36 scoop). Would not have fixed the scoop itself.
+- Status line could name the finger direction in words (`fingers=`), started and dropped on 2026-11-30.
