@@ -83,7 +83,7 @@ def test_home_first_runs_after_connect_and_before_the_alignment_check(monkeypatc
     monkeypatch.setattr("builtins.input", lambda *_: "")
 
     class StubAlign:
-        def __init__(self, tp, timeout=30.0):
+        def __init__(self, tp, timeout=30.0, **kw):
             self.tp = tp
 
         def run(self):
@@ -91,7 +91,7 @@ def test_home_first_runs_after_connect_and_before_the_alignment_check(monkeypatc
             return False
 
     monkeypatch.setattr(T, "AlignmentCheck", StubAlign)
-    rc, out = _main(["--home-first", "--align", "--duration", "0.3"], tmp_path)
+    rc, out = _main(["--home-first", "--align", "--no-tracking-check", "--duration", "0.3"], tmp_path)
     assert rc == 3, "the stubbed alignment check fails -> exit 3"
     assert [e[0] for e in events] == ["home", "align"]
     assert out.index("connect(") < out.index("Arm will move to HOME") if "connect(" in out else True
@@ -276,7 +276,7 @@ def test_report_from_a_fakerobot_servo_log(tmp_path):
         tp._input_step(now[0])
         tick()
     ctrl.buttons["RG"] = False
-    tp._input_step(now[0])                        # release: target frozen, no more servo() calls
+    tp._input_step(now[0])                        # release: target frozen; the leashes keep serving it
     for _ in range(70):
         tick()
     logger.close()
@@ -288,8 +288,9 @@ def test_report_from_a_fakerobot_servo_log(tmp_path):
     assert len(rep.releases) == 1
     r = rep.releases[0]
     assert r.err_settled_m is not None and r.err_settled_m < 1e-3
-    # FakeRobot only moves on servo(): after the release the EE holds, so settled == at-release
-    assert np.isclose(r.err_settled_m, r.err_at_release_m, atol=1e-6)
+    # after the release the frozen target is still served (leashes active), so the EE keeps converging onto it:
+    # settled error is no larger than at release, and far below the FakeRobot's 1 cm/tick lag
+    assert r.err_settled_m <= r.err_at_release_m + 1e-9
     assert "#1 t=" in rep.format()
 
 
