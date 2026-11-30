@@ -1,4 +1,4 @@
-"""FrankaArm.connect() refuses from a remote (Tailscale, 10.168.0.0/16) SSH session unless FRANKA_AT_STATION=1.
+"""FrankaArm.connect() refuses from a remote-network (REMOTE_NET, default 10.168.0.0/16) SSH session unless FRANKA_AT_STATION=1.
 
 The refusal must happen before franky is imported and before any network call: a sentinel `franky` module
 that raises on any attribute access stands in for the real one, so a connect() that gets past the guard
@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import robot as R  # noqa: E402
 
 REMOTE = "10.168.3.17 51234 10.168.0.2 22"
-LAN = "10.2.1.196 60741 10.2.1.234 22"
+LAN = "10.2.1.196 60741 10.2.1.50 22"
 
 
 class _Tripwire(types.ModuleType):
@@ -103,9 +103,9 @@ def test_check_at_station_is_pure_and_parses_the_source_field():
     # the remote network is matched on the SOURCE, not the destination
     assert R.check_at_station({"SSH_CONNECTION": "10.2.1.196 1 10.168.0.2 22"}) is None
     with pytest.raises(R.RemoteSessionError):
-        R.check_at_station({"SSH_CONNECTION": "10.168.255.254 1 10.2.1.234 22"})
-    assert R.check_at_station({"SSH_CONNECTION": "10.168.255.254 1 10.2.1.234 22", R.AT_STATION_ENV: "1"}) is None
-    assert R.check_at_station({"SSH_CONNECTION": "10.169.0.1 1 10.2.1.234 22"}) is None   # just outside /16
+        R.check_at_station({"SSH_CONNECTION": "10.168.255.254 1 10.2.1.50 22"})
+    assert R.check_at_station({"SSH_CONNECTION": "10.168.255.254 1 10.2.1.50 22", R.AT_STATION_ENV: "1"}) is None
+    assert R.check_at_station({"SSH_CONNECTION": "10.169.0.1 1 10.2.1.50 22"}) is None   # just outside /16
 
 
 def test_fake_and_sim_robots_are_not_gated(monkeypatch):

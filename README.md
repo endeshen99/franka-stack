@@ -5,6 +5,11 @@ Thin Python adapter for the Franka FR3 at `172.16.0.2`, built on
 Everything that talks to the arm sits behind `--robot-run`; `--dry-run` swaps in
 `FakeRobot` / synthetic cameras so the whole stack runs on a laptop.
 
+> **This code moves a real robot.** Anything behind `--robot-run` drives a Franka FR3 at full authority. Run it
+> only with a person at the E-stop, after reading "Running on the arm" below. The remote-session guard assumes
+> this repository's own network layout; set `FRANKA_REMOTE_NET` (or `robot.REMOTE_NET`) to yours. The
+> simulator, the agent loop and the scan pipeline need no hardware.
+
 Python: `.venv/bin/python` (3.10). `requirements.txt` holds the cross-platform set (`numpy`,
 `mujoco`, `pytest`); the robot PC additionally has `franky-control 2.0.0`, `opencv-python`,
 `pyrealsense2` (Linux-only wheels). A MuJoCo simulation backend (`sim/`, below) runs the whole
@@ -499,9 +504,9 @@ cd ~/franka-stack
 Unlock brakes in Desk, activate FCI, stand at the E-stop, then:
 
 Remote sessions are refused. `FrankaArm.connect()` first looks at `SSH_CONNECTION`: when the session's
-*source* address is in 10.168.0.0/16 (the ZeroTier network, i.e. someone logged in from elsewhere) it raises
-`robot.RemoteSessionError` before importing franky or sending anything to 172.16.0.2, because nobody is known
-to be at the E-stop. If a person is standing at the station, that person sets `FRANKA_AT_STATION=1` for the
+*source* address is in the remote-access network (`FRANKA_REMOTE_NET`, default 10.168.0.0/16, i.e. someone
+logged in from elsewhere) it raises `robot.RemoteSessionError` before importing franky or sending anything to
+172.16.0.2, because nobody is known to be at the E-stop. If a person is standing at the station, that person sets `FRANKA_AT_STATION=1` for the
 run (`FRANKA_AT_STATION=1 .venv/bin/python teleop.py --robot-run ...`); exactly "1" is accepted. Sessions
 from the lab LAN or the local console, and `FakeRobot` / `SimRobot`, are not gated. `check_at_station()` is
 the pure check (environment only) behind it.
@@ -571,3 +576,9 @@ Notes:
   clip value in the log means the arm is force-limited, not stiff-limited.
   Not covered: the damping term
   (dissipative) and libfranka's gravity/Coriolis compensation. `--tau-monitor` records the real peak |tau_J|.
+
+## License
+
+MIT, see `LICENSE`. `third_party/mujoco_menagerie` is a git submodule under Apache-2.0 (Google DeepMind); the
+Franka FR3 and Panda hand models in it carry Franka's own notice. The `oculus_reader` checkouts under
+`third_party/` are cloned locally (Apache-2.0, RAIL Berkeley) and are not part of this repository.
