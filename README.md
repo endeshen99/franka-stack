@@ -41,7 +41,7 @@ stack on a laptop without franky.
 | `scripts/quest_awake.sh` | Keeps the Meta Quest awake for a teleop session: `adb devices` check (fails if none usable), the four `adb shell settings`/`am broadcast` commands, then `dumpsys power` must say `mWakefulness=Awake`. |
 | `tests/test_gripper_poller.py` | `FrankaArm` gripper thread: `get_state()` < 2 ms with an 80 ms stub width read, commands dispatched off the caller's thread, results cached, clean shutdown; tau_frac 1.5 bounds. |
 | `tests/test_teleop_leash_timing.py` | Baked impedance defaults, `--leash-m` hold-back behaviour, the joint-velocity leash, rotation leash, Jacobian joint-limit and wrist-singularity guards, contact leash, wrist-ring detector, clutched posture recovery, per-tick timing columns and stall attribution in the tracking report, `scripts/quest_awake.sh` against a fake `adb`. |
-| `tests/test_teleop_home_report.py` | `--home-first` prompt / blocking slow home / exit codes; `--tracking-report` statistics on synthetic arrays and on a FakeRobot servo log. |
+| `tests/test_teleop_home_report.py` | `--home-first` countdown / already-home skip / `--home-confirm` prompt / blocking slow home / exit codes; `--tracking-report` statistics on synthetic arrays and on a FakeRobot servo log. |
 | `tests/test_check_mode.py` | Axis-map syntax, axis-map suggestion logic, retired calib file is ignored with a warning. |
 | `logs/teleop_*.csv` | One row per servo tick from every teleop run (normal and `--check`): controller pose/buttons, clutch, mapped delta, target, actual EE, gripper width, check step id. |
 
@@ -218,10 +218,11 @@ measured EE pose are latched as a pair; the target is the latched EE pose plus t
   next time, and re-runs the three moves once to confirm. Nothing is baked into the axis map.
 * `--require-home` (default; `--no-require-home` to override): refuse to start unless all joints are
   within `--home-tol-deg 5` of HOME_Q, printing current vs expected joints.
-* `--home-first`: after connecting and before the home / alignment checks, print current vs HOME_Q, wait
-  for Enter ("Arm will move to HOME"; `q` quits with exit code 4, nothing moved), then `robot.home()` as a
-  blocking JointMotion at `--home-dyn 0.5` x `--robot-dyn` (0.05 of full dynamics by default). The home
-  check that follows is satisfied by it. This moves the arm: hand on the E-stop.
+* `--home-first`: after connecting and before the home / alignment checks, print current vs HOME_Q; if the arm
+  is already within tolerance nothing moves, otherwise a 3 s countdown (`--home-countdown-s`, Ctrl-C aborts) and
+  the slow homing move: `robot.home()` as a blocking JointMotion at `--home-dyn 0.5` x `--robot-dyn` (0.05 of
+  full dynamics by default). `--home-confirm` asks instead (Enter to continue, `q` quits with exit code 4,
+  nothing moved). The home check that follows is satisfied by it. This moves the arm: hand on the E-stop.
 * Tracking check (default with a real controller; `--no-tracking-check` skips): before the alignment moves,
   hold the controller still for 2 s (at most 1 cm of wander, a live stream) and sweep it slowly about 20 cm
   and back (must return within 3 cm, no controller-jump trips). oculus_reader gives poses only, no validity

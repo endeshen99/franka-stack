@@ -41,15 +41,15 @@ def _main(args, tmp_path, name="log.csv"):
     return rc, buf.getvalue()
 
 
-def test_home_first_enter_homes_slowly_then_require_home_is_satisfied(monkeypatch, tmp_path):
+def test_home_first_counts_down_homes_slowly_then_require_home_is_satisfied(monkeypatch, tmp_path):
     events = []
     monkeypatch.setattr(T, "FakeRobot", _away_robot(events))
-    monkeypatch.setattr("builtins.input", lambda *_: "")
-    rc, out = _main(["--home-first", "--duration", "0.3"], tmp_path)
+    monkeypatch.setattr("builtins.input", lambda *_: pytest.fail("no prompt without --home-confirm"))
+    rc, out = _main(["--home-first", "--home-countdown-s", "0", "--duration", "0.3"], tmp_path)
     assert rc == 0, out
     assert events == [("home", True, T.HOME_DYN)], "exactly one blocking home() at the slow per-motion factor"
     i_table = out.index("out of tolerance")                       # current vs HOME_Q printed first
-    i_prompt = out.index("Arm will move to HOME")
+    i_prompt = out.index("Arm will move to HOME in 0 s")
     i_home = out.index("home() done")
     i_ok = out.index("start pose check (tolerance 5.0 deg per joint): OK")
     i_run = out.index("hold side grip to move")
@@ -58,12 +58,25 @@ def test_home_first_enter_homes_slowly_then_require_home_is_satisfied(monkeypatc
     assert f"{T.HOME_DYN:g} x robot 0.1 = {T.HOME_DYN * 0.1:.3f}" in out
 
 
+def test_home_first_already_home_does_not_move(monkeypatch, tmp_path):
+    events = []
+
+    class AtHome(FakeRobot):
+        def home(self, blocking=True, dynamics=1.0):
+            events.append("home"); super().home(blocking=blocking, dynamics=dynamics)
+
+    monkeypatch.setattr(T, "FakeRobot", AtHome)
+    rc, out = _main(["--home-first", "--home-countdown-s", "0", "--duration", "0.3"], tmp_path)
+    assert rc == 0 and events == [] and "already within tolerance of HOME_Q; not moving" in out
+    assert "Arm will move" not in out and "hold side grip to move" in out
+
+
 def test_home_first_q_or_eof_quits_without_moving(monkeypatch, tmp_path):
     for answer in ("q", "Q ", "quit"):
         events = []
         monkeypatch.setattr(T, "FakeRobot", _away_robot(events))
         monkeypatch.setattr("builtins.input", lambda *_, _a=answer: _a)
-        rc, out = _main(["--home-first", "--duration", "0.3"], tmp_path)
+        rc, out = _main(["--home-first", "--home-confirm", "--duration", "0.3"], tmp_path)
         assert rc == 4 and events == [] and "nothing moved" in out
         assert "hold side grip to move" not in out and "REFUSING" not in out
 
@@ -73,8 +86,14 @@ def test_home_first_q_or_eof_quits_without_moving(monkeypatch, tmp_path):
     events = []
     monkeypatch.setattr(T, "FakeRobot", _away_robot(events))
     monkeypatch.setattr("builtins.input", eof)
-    rc, out = _main(["--home-first", "--duration", "0.3"], tmp_path)
+    rc, out = _main(["--home-first", "--home-confirm", "--duration", "0.3"], tmp_path)
     assert rc == 4 and events == []
+    # Enter at the prompt homes
+    events = []
+    monkeypatch.setattr(T, "FakeRobot", _away_robot(events))
+    monkeypatch.setattr("builtins.input", lambda *_: "")
+    rc, out = _main(["--home-first", "--home-confirm", "--duration", "0.3"], tmp_path)
+    assert rc == 0 and events == [("home", True, T.HOME_DYN)] and "Enter to continue" in out
 
 
 def test_home_first_runs_after_connect_and_before_the_alignment_check(monkeypatch, tmp_path):
@@ -91,7 +110,7 @@ def test_home_first_runs_after_connect_and_before_the_alignment_check(monkeypatc
             return False
 
     monkeypatch.setattr(T, "AlignmentCheck", StubAlign)
-    rc, out = _main(["--home-first", "--align", "--no-tracking-check", "--duration", "0.3"], tmp_path)
+    rc, out = _main(["--home-first", "--home-countdown-s", "0", "--align", "--no-tracking-check", "--duration", "0.3"], tmp_path)
     assert rc == 3, "the stubbed alignment check fails -> exit 3"
     assert [e[0] for e in events] == ["home", "align"]
     assert out.index("connect(") < out.index("Arm will move to HOME") if "connect(" in out else True
@@ -107,19 +126,23 @@ def test_home_first_failure_is_reported_not_raised(monkeypatch, tmp_path):
             raise RuntimeError("libfranka: reflex")
 
     monkeypatch.setattr(T, "FakeRobot", Broken)
-    monkeypatch.setattr("builtins.input", lambda *_: "")
-    rc, out = _main(["--home-first", "--duration", "0.3"], tmp_path)
+    rc, out = _main(["--home-first", "--home-countdown-s", "0", "--duration", "0.3"], tmp_path)
     assert rc == 2 and "home() FAILED" in out and "reflex" in out and "hold side grip" not in out
 
 
 def test_home_first_helper_directly():
-    robot = FakeRobot(verbose=False).connect()
+    robot = FakeRobot(verbose=False).connect()                      # at HOME: nothing moves
     with contextlib.redirect_stdout(io.StringIO()) as buf:
-        assert T.home_first(robot, math.radians(5), dynamics=0.25, robot_dyn=0.1, ask=lambda _: "") == 0
-    assert "home(blocking=True, dynamics=0.25)" in robot.log[-1] or any("dynamics=0.25" in m for m in robot.log)
-    assert "already within tolerance" in buf.getvalue()
+        assert T.home_first(robot, math.radians(5), dynamics=0.25, robot_dyn=0.1, countdown_s=0.0) == 0
+    assert not any("home(" in m for m in robot.log) and "not moving" in buf.getvalue()
+    away = _away_robot([])(verbose=False).connect()                 # away from HOME: countdown then home()
+    with contextlib.redirect_stdout(io.StringIO()) as buf:
+        assert T.home_first(away, math.radians(5), dynamics=0.25, robot_dyn=0.1, countdown_s=0.0) == 0
+    assert any("dynamics=0.25" in m for m in away.log) and "Ctrl-C to abort" in buf.getvalue()
+    away = _away_robot([])(verbose=False).connect()
     with contextlib.redirect_stdout(io.StringIO()):
-        assert T.home_first(robot, math.radians(5), ask=lambda _: "q") == 4
+        assert T.home_first(away, math.radians(5), ask=lambda _: "q", confirm=True) == 4
+    assert not any("home(" in m for m in away.log)
 
 
 # --------------------------------------------------------------------------------------------

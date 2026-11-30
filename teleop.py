@@ -143,10 +143,11 @@ Guards
   that runs away on its own (as the arm did on 2026-10-28 21:51).
 * ``--require-home`` (default on): refuse to start unless every joint is within ``--home-tol-deg`` of
   HOME_Q; prints current vs expected. ``--no-require-home`` overrides.
-* ``--home-first``: after connecting and before the home check / alignment check, print current vs HOME_Q,
-  ask ("Arm will move to HOME - Enter to continue, q to quit") and run ``robot.home()`` (blocking
-  JointMotion at ``--home-dyn`` x ``--robot-dyn``). The home check that follows is then satisfied.
-  MOVES THE ARM: hand on the E-stop. Exit code 4 if you quit at the prompt.
+* ``--home-first``: after connecting and before the home check / alignment check, print current vs HOME_Q;
+  if the arm is already within tolerance nothing moves, otherwise a 3 s countdown (Ctrl-C aborts, exit code 4)
+  and ``robot.home()`` (blocking JointMotion at ``--home-dyn`` x ``--robot-dyn``). ``--home-confirm`` asks
+  ("Enter to continue, q to quit") instead of counting down. The home check that follows is then satisfied.
+  MOVES THE ARM: hand on the E-stop.
 * Alignment check (default on with a real controller, ``--no-align`` skips): before the clutch is ever
   allowed, the operator moves the hand forward / left / up ~10 cm with the grip NOT engaged; the mapped
   directions must come out as robot +x / +y / +z (how the operator experiences them from the beside
@@ -251,6 +252,7 @@ CTRL_JUMP_DEG = 20.0         # --ctrl-jump-deg: same for the controller rotation
 CTRL_JUMP_MAX_TICKS = 10.0   # the jump thresholds scale with the elapsed input ticks when the input thread was late, up to this
 STALL_MS = 60.0              # tracking report: a servo tick spaced more than this from the previous one is a stall
 HOME_DYN = 0.5               # --home-first: per-motion dynamics factor of the homing JointMotion (x --robot-dyn)
+HOME_FIRST_COUNTDOWN_S = 3.0 # --home-first: seconds of countdown before the homing move (Ctrl-C aborts); --home-confirm asks instead
 HOME_HOLD_S = 1.0            # --home-hold-s: hold the index trigger this long (grip released) to ask for HOME (0 = off)
 HOME_COUNTDOWN_S = 3.0       # ... then a countdown, trigger still held (release = cancel), before anything moves
 HOME_LIFT_M = 0.15           # ... then the hand is lifted this much straight up through the impedance servo (leashes on)
@@ -2324,24 +2326,41 @@ def speed_caps(servo_hz: float, max_speed_mps: Optional[float] = None, max_rot_s
 
 
 def home_first(robot, tol_rad: float, dynamics: float = HOME_DYN, robot_dyn: Optional[float] = None,
-               ask: Optional[Callable[[str], str]] = None) -> int:
-    """``--home-first``: show current vs HOME_Q, ask, then ``robot.home()`` (blocking). MOVES THE ARM.
+               ask: Optional[Callable[[str], str]] = None, confirm: bool = False,
+               countdown_s: float = HOME_FIRST_COUNTDOWN_S) -> int:
+    """``--home-first``: show current vs HOME_Q; if the arm is already within tolerance nothing moves; otherwise
+    a ``countdown_s`` countdown (Ctrl-C aborts) and ``robot.home()`` (blocking). With ``confirm`` (``--home-confirm``)
+    the countdown is replaced by the prompt "Enter to continue, q to quit". MOVES THE ARM.
 
-    Returns 0 when homed, 4 when the operator quit at the prompt (nothing moved), 2 when home() raised.
+    Returns 0 when homed or already home, 4 when the operator quit / aborted (nothing moved), 2 when home() raised.
     """
     ok, _ = check_home(robot, tol_rad)
     if ok:
-        print("[teleop] --home-first: already within tolerance of HOME_Q; homing anyway to the exact pose")
+        print("[teleop] --home-first: already within tolerance of HOME_Q; not moving")
+        return 0
     eff = f"{dynamics:g}" if robot_dyn is None else f"{dynamics:g} x robot {robot_dyn:g} = {dynamics * robot_dyn:.3f}"
-    print(f"[teleop] Arm will move to HOME \u2014 Enter to continue, q to quit   "
-          f"(blocking JointMotion, relative dynamics {eff}; hand on the E-stop)")
-    try:
-        ans = (ask or input)("> ")        # resolved at call time so tests can patch builtins.input
-    except EOFError:
-        ans = "q"
-    if ans.strip().lower().startswith("q"):
-        print("[teleop] quit at the home prompt; nothing moved")
-        return 4
+    if confirm:
+        print(f"[teleop] Arm will move to HOME \u2014 Enter to continue, q to quit   "
+              f"(blocking JointMotion, relative dynamics {eff}; hand on the E-stop)")
+        try:
+            ans = (ask or input)("> ")        # resolved at call time so tests can patch builtins.input
+        except EOFError:
+            ans = "q"
+        if ans.strip().lower().startswith("q"):
+            print("[teleop] quit at the home prompt; nothing moved")
+            return 4
+    else:
+        print(f"[teleop] Arm will move to HOME in {countdown_s:g} s \u2014 Ctrl-C to abort   "
+              f"(blocking JointMotion, relative dynamics {eff}; hand on the E-stop)")
+        try:
+            left = countdown_s
+            while left > 0:
+                print(f"[teleop]   homing in {left:.0f}...")
+                time.sleep(min(1.0, left))
+                left -= 1.0
+        except KeyboardInterrupt:
+            print("\n[teleop] aborted before the homing move; nothing moved")
+            return 4
     print("[teleop] homing...")
     t0 = time.time()
     try:
@@ -2830,9 +2849,14 @@ def main(argv=None) -> int:
                     help="refuse to start unless every joint is within --home-tol-deg of HOME_Q (default on)")
     ap.add_argument("--home-tol-deg", type=float, default=HOME_TOL_DEG)
     ap.add_argument("--home-first", action="store_true",
-                    help="after connecting and before the home / alignment checks: print current vs HOME_Q, wait for "
-                         "Enter (q quits, exit code 4), then robot.home() as a blocking JointMotion at --home-dyn x "
-                         "--robot-dyn. MOVES THE ARM. The home check is satisfied by it.")
+                    help="after connecting and before the home / alignment checks: print current vs HOME_Q and, unless the "
+                         "arm is already within --home-tol-deg of it, count down --home-countdown-s (Ctrl-C aborts, exit "
+                         "code 4) and robot.home() as a blocking JointMotion at --home-dyn x --robot-dyn. MOVES THE ARM. "
+                         "The home check is satisfied by it.")
+    ap.add_argument("--home-confirm", action="store_true",
+                    help="with --home-first: ask (Enter to continue, q to quit) instead of counting down")
+    ap.add_argument("--home-countdown-s", type=float, default=HOME_FIRST_COUNTDOWN_S,
+                    help="with --home-first: seconds of countdown before the homing move")
     ap.add_argument("--home-dyn", type=float, default=HOME_DYN,
                     help=f"--home-first: per-motion relative dynamics factor of the homing move (default {HOME_DYN:g}, "
                          "multiplied by --robot-dyn)")
@@ -2922,7 +2946,8 @@ def main(argv=None) -> int:
 
     # -- optional homing move, then the known-start-pose check (which --home-first satisfies)
     if args.home_first:
-        rc = home_first(robot, math.radians(args.home_tol_deg), dynamics=args.home_dyn, robot_dyn=args.robot_dyn)
+        rc = home_first(robot, math.radians(args.home_tol_deg), dynamics=args.home_dyn, robot_dyn=args.robot_dyn,
+                        confirm=args.home_confirm, countdown_s=args.home_countdown_s)
         if rc != 0:
             robot.close()
             return rc
