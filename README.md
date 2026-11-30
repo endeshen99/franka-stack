@@ -186,7 +186,9 @@ measured EE pose are latched as a pair; the target is the latched EE pose plus t
   it re-solves its own position and the controller teleports 50-70 cm with the stream still at 30 Hz
   (2026-11-29). On failure it names the cause and the fix (wear the headset, or stand it upright facing you
   with the lenses clear, lights on, wait 10 s after moving it, keep the controller in front of it). Exit code 3. Each
-  step gets `--check-attempts` 3 tries (a shorter countdown and a hint on a retry); only the last attempt counts.
+  step gets `--check-attempts` 3 tries (with a hint on a retry); only the last attempt counts. Alignment steps print
+  GO, and take their start point, only once the hand has been still for 0.4 s, so a hand still travelling when
+  the countdown ends is not measured from mid-move; a timed-out move still feeds the headset-yaw estimate.
 * Alignment check (default with a real controller; `--no-align` skips): before the clutch can ever
   engage, move the hand forward / left / up ~10 cm with the grip *not* held. Each displacement mapped
   through the stance map must be dominated by robot +x / +y / +z, i.e. the directions as you experience

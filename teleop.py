@@ -1677,6 +1677,9 @@ class AlignmentCheck:
 
     HAND_MIN_M = 0.06
     COUNTDOWN_S = 2.0
+    REST_WINDOW_S = 0.4      # GO is printed, and the start point taken, only once the hand has stayed within
+    REST_MOVE_M = 0.01       # REST_MOVE_M for REST_WINDOW_S: an operator who moved during the countdown is otherwise
+    REST_WAIT_S = 5.0        # measured from mid-move (or from the end of it, and then nothing registers after GO)
     ATTEMPTS = 3             # a failed or timed-out move is simply redone; only the last attempt counts
     YAW_MIN_DEG = 10.0       # a smaller rotation of the horizontal axes is operator wobble, not a yawed headset frame
     YAW_AGREE_DEG = 25.0     # forward and left must imply the same yaw within this
@@ -1723,12 +1726,13 @@ class AlignmentCheck:
                 return
             if attempt < self.attempts:
                 self.results.pop()
-                print(f"   retry {attempt + 1}/{self.attempts}: one flat, single-axis move of ~10 cm, from rest")
+                print(f"   retry {attempt + 1}/{self.attempts}: bring the hand back, hold it still, and after GO make one flat, "
+                      f"single-axis move of 10-15 cm")
 
     def _step_once(self, n: int, name: str, text: str, desired: int, attempt: int = 1) -> None:
         self.tp.step_id = f"align_{name}"
         print(f"\n[align {n}/3] {text}" if attempt == 1 else f"[align {n}/3, attempt {attempt}] {text}")
-        for k in range(int(round(self.COUNTDOWN_S)) if attempt == 1 else 1, 0, -1):
+        for k in range(int(round(self.COUNTDOWN_S)), 0, -1):
             print(f"   get ready... {k}")
             time.sleep(1.0)
         t0 = time.time()
@@ -1739,6 +1743,7 @@ class AlignmentCheck:
             self.results.append(StepResult(name, None, "no controller pose"))
             print("   TIMEOUT: no controller pose received")
             return
+        hand0 = self._wait_rest(hand0)
         print("   GO - move now (grip NOT needed; nothing is commanded).")
         self._phase(name)
         extreme = np.zeros(3)
@@ -1762,10 +1767,37 @@ class AlignmentCheck:
                     return
             time.sleep(0.02)
         d_b = self.tp.R_map @ extreme                # workspace frame
-        i, sgn = dominant_axis(d_b) if np.linalg.norm(extreme) > 0 else (desired, 1.0)
+        moved = np.linalg.norm(extreme) > 0
+        i, sgn = dominant_axis(d_b) if moved else (desired, 1.0)
+        # the largest excursion is kept so a consistent frame yaw can still be estimated from a too-small move
         self.results.append(StepResult(name, None, f"hand moved only {np.linalg.norm(extreme) * 100:.1f} cm "
-                                                   f"(need {self.HAND_MIN_M * 100:.0f})", (i, sgn)))
+                                                   f"(need {self.HAND_MIN_M * 100:.0f})", (i, sgn),
+                                       d_b.copy() if moved else None))
         print(f"   TIMEOUT: {self.results[-1].measured}")
+
+    def _wait_rest(self, hand0: np.ndarray) -> np.ndarray:
+        """Return the hand position once it has stayed within REST_MOVE_M for REST_WINDOW_S; after REST_WAIT_S
+        of continuous motion, the current position. Measuring from rest means a hand that is still travelling
+        when the countdown ends is not measured from mid-move (a short, mixed-direction result after GO)."""
+        t0 = time.time()
+        hist: List[Tuple[float, np.ndarray]] = [(t0, hand0)]
+        warned = False
+        while time.time() - t0 < self.REST_WAIT_S and not self.tp.s.stop_requested:
+            time.sleep(0.02)
+            h = self._hand()
+            if h is None:
+                continue
+            now = time.time()
+            hist.append((now, h))
+            hist = [(ts, p) for ts, p in hist if now - ts <= self.REST_WINDOW_S]
+            if now - hist[0][0] >= self.REST_WINDOW_S - 0.03 and \
+                    max(float(np.linalg.norm(p - h)) for _, p in hist) < self.REST_MOVE_M:
+                return h
+            if not warned and now - t0 > 1.0:
+                print("   hold still a moment... (the move is measured from rest)")
+                warned = True
+        h = self._hand()
+        return hand0 if h is None else h
 
     def run(self) -> bool:
         ok = self._run_once()

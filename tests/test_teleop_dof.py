@@ -424,3 +424,59 @@ def test_alignment_under_the_wrong_180deg_map_is_a_yaw_and_is_corrected_or_fails
     out2 = buf.getvalue()
     assert not ok2 and "ALIGNMENT FAILED" in out2 and f"map that fits what you did: {T.BESIDE_AXIS_MAP}" in out2
     assert "headset tracking frame is yawed" in out2, "up passed, horizontal rotated -> recenter advice"
+
+
+class _StillMovingAtGoController(T.ScriptedCheckController):
+    """The operator is still travelling (up, 10 cm over 0.8 s from the moment the check starts) when the first
+    step's countdown ends, then holds still; the scripted step moves play on top as usual."""
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.t_start = time.time()
+
+    def get(self):
+        pose, b = super().get()
+        pose[:3, 3] += self.axes["up"] * 0.10 * self._ramp(time.time() - self.t_start, 0.0, 0.8)
+        return pose, b
+
+
+def test_alignment_waits_for_the_hand_to_rest_before_go_so_a_move_in_progress_is_not_measured():
+    robot = FakeRobot(verbose=False).connect()
+    ctrl = _StillMovingAtGoController(reaction_s=0.1, axis_map=T.BESIDE_AXIS_MAP)
+    tp = T.Teleop(robot, ctrl, T.TeleopConfig(axis_map=T.BESIDE_AXIS_MAP, input_hz=120.0), verbose=False)
+    T.AlignmentCheck.COUNTDOWN_S = 0.0
+    tp.start()
+    try:
+        with contextlib.redirect_stdout(io.StringIO()) as buf:
+            chk = T.AlignmentCheck(tp, timeout=6.0, attempts=1)
+            ok = chk.run()
+    finally:
+        tp.shutdown()
+    out = buf.getvalue()
+    # measured from the start of the countdown the first move would be 6 cm of mostly +z and fail "forward";
+    # measured from rest it is the clean 10 cm +x the script makes
+    assert ok and "ALIGNMENT FAILED" not in out, out
+    fwd = chk.results[0]
+    assert fwd.name == "forward" and fwd.passed and fwd.delta is not None
+    # (a step returns as soon as the hand has travelled HAND_MIN_M, so the recorded delta is ~6 cm, not the full 10)
+    assert fwd.delta[0] > 0.055 and abs(fwd.delta[1]) < 0.01 and abs(fwd.delta[2]) < 0.01, fwd.delta
+    assert "hold still a moment" in out, out          # the wait was long enough to say why GO had not come yet
+
+
+def test_alignment_timed_out_moves_still_carry_their_delta_so_the_yaw_estimate_works():
+    robot = FakeRobot(verbose=False).connect()
+    ctrl = T.ScriptedCheckController(reaction_s=0.1, axis_map=T.BESIDE_AXIS_MAP, frame_yaw_deg=45.0)
+    ctrl.HAND = 0.05                                   # every move stays below HAND_MIN_M (6 cm): all steps time out
+    tp = T.Teleop(robot, ctrl, T.TeleopConfig(axis_map=T.BESIDE_AXIS_MAP, input_hz=120.0), verbose=False)
+    T.AlignmentCheck.COUNTDOWN_S = 0.0
+    tp.start()
+    try:
+        with contextlib.redirect_stdout(io.StringIO()) as buf:
+            chk = T.AlignmentCheck(tp, timeout=2.5, attempts=1)
+            ok = chk.run()
+    finally:
+        tp.shutdown()
+    out = buf.getvalue()
+    assert not ok and out.count("TIMEOUT: hand moved only 5.") == 6, out
+    assert "Applying a -45 deg headset-yaw correction" in out and abs(chk.yaw_applied_deg + 45.0) < 2.0, out
+    assert all(r.passed is None and r.delta is not None for r in chk.results)
