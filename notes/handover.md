@@ -295,3 +295,27 @@ python agent/runner.py --real --fake --auto-score s --skill ... --object-pose ..
 python real2sim/scan_to_mjcf.py real2sim/scans/<obj>/<file>.obj --name <obj> --up-axis y \
     --height-mm <calipers> --mass-g <scale> --material <m> --remove-floor [--hollow] [--dry-run]
 ```
+
+## Reaching Franka Desk from the Mac (2026-11-30)
+
+Desk (https://172.16.0.2) lives on nt-box's robot link only. Tunnel it through nt-box and open https://localhost:8443
+(accept the certificate warning once):
+
+```bash
+ssh -L 8443:172.16.0.2:443 ende@192.168.1.239          # in the office: nt-box on the MissionRobotics Wi-Fi
+ssh -L 8443:172.16.0.2:443 ende@10.168.209.246         # remote: ZeroTier
+```
+
+The ZeroTier route drops several times an hour ("Host is down" on the Mac, "Connection reset by peer" in nt-box's
+sshd log): nt-box's uplink is Wi-Fi with power save on and a weak signal (-66 dBm), and ZeroTier's UDP heartbeats
+do not survive it. Prefer the LAN address when on the same Wi-Fi. Remote, keep the tunnel alive and self-healing:
+
+```bash
+autossh -f -M 0 -N -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o ExitOnForwardFailure=yes \
+    -L 8443:172.16.0.2:443 ende@10.168.209.246
+pkill -f '8443:172.16.0.2'                              # stop it / free the port after a dead ssh
+```
+
+The cure is on nt-box (admin only, network config): Wi-Fi power save off (`wifi.powersave 2` on the connection) or a
+wired uplink via a USB Ethernet adapter, since eno1 is taken by the robot. Desk through a tunnel can unlock brakes
+and run tasks from anywhere: use it for status and error recovery, keep moves to the station with the E-stop in hand.
