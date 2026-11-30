@@ -179,11 +179,13 @@ measured EE pose are latched as a pair; the target is the latched EE pose plus t
   stops it once it is going, so it is treated like a guard trip: controller stopped, clutch dropped, grip blocked
   until released; `ring_count` in the log and report. On the 10:35 log it would have fired one tick before the reflex.
 * Trigger-home (`--home-hold-s 1.0`; 0 disables): hold the index trigger for 1 s with the grip released and the
-  arm goes back to HOME. A 3 s countdown runs first with the trigger still held (release it to cancel), then the
-  hand is lifted 15 cm through the normal impedance path (leashes and guards on) so the joint motion does not start
-  with the fingers in the mat, then the tracker is stopped and the same slow blocking JointMotion as `--home-first`
-  runs. Refused while the gripper holds something; the joystick click and the E-stop stop it; the next grip
-  re-latches from HOME. Status `clutch=HOMING`, log column `home_count`. This is the reset for a wound-up arm: once
+  arm goes back to HOME. Hold-to-run: it moves only while the trigger stays pressed, and releasing it stops the
+  sequence at any stage (during the joint motion `robot.stop()` ramps it down and the arm stays where it stopped).
+  A 2 s countdown runs first, then the hand is lifted 15 cm through the normal impedance path (leashes and guards
+  on) so the joint motion does not start with the fingers in the mat, then the tracker is stopped and the same
+  JointMotion as `--home-first` runs asynchronously at `--home-dyn 2.0` x `--robot-dyn` (0.2 of full dynamics,
+  5-6 s from the table; the 13:36 runs took 22 s at the old 0.5). Refused while the gripper holds something; the
+  joystick click and the E-stop stop it too; the next grip re-latches wherever the arm is. Status `clutch=HOMING`, log column `home_count`. This is the reset for a wound-up arm: once
   the 12:58 run was on the swung-base branch nothing short of re-homing could bring the wrist back.
 * Clutched posture recovery (`--posture-k 10`; 0 disables): while the grip is held, the impedance controller's
   nullspace posture task pulls joint 6, the wrist hinge, toward its home angle of 90 deg (retuned at runtime through
@@ -220,8 +222,8 @@ measured EE pose are latched as a pair; the target is the latched EE pose plus t
   within `--home-tol-deg 5` of HOME_Q, printing current vs expected joints.
 * `--home-first`: after connecting and before the home / alignment checks, print current vs HOME_Q; if the arm
   is already within tolerance nothing moves, otherwise a 3 s countdown (`--home-countdown-s`, Ctrl-C aborts) and
-  the slow homing move: `robot.home()` as a blocking JointMotion at `--home-dyn 0.5` x `--robot-dyn` (0.05 of
-  full dynamics by default). `--home-confirm` asks instead (Enter to continue, `q` quits with exit code 4,
+  the homing move: `robot.home()` as a blocking JointMotion at `--home-dyn 2.0` x `--robot-dyn` (0.2 of full
+  dynamics by default; 0.5 until 2026-11-30). `--home-confirm` asks instead (Enter to continue, `q` quits with exit code 4,
   nothing moved). The home check that follows is satisfied by it. This moves the arm: hand on the E-stop.
 * Tracking wake step: the tracking check now starts by asking you to wave the controller in front of the headset
   until it is tracked (10 cm of tracked travel, then 1.5 s with no tracking jump), and the hold-still step fails
@@ -268,7 +270,7 @@ Options: `--pos-scale 0.75 --rot-scale 1.0 --alpha 0.3 --max-speed-mps 0.6 --max
 --posture-stiffness 2 --gripper-force 30 --open-width 0.08 --gripper-speed 0.1 --gripper-jog-speed 0.010 --gripper-jog-segment-mm 15 --gripper-tap-s 0.15
 --engage-max-m 0.05 --engage-max-deg 30
 --track-max-m 0.10 --track-max-deg 45 --leash-m 0.03 --leash-deg 10 --qlim-soft-deg 15 --qlim-hard-deg 5 --qlim-push 0.1 --sing-soft-deg 12 --sing-hard-deg 6 --contact-n 8 --contact-full-n 16 --ring-dq 1.0 --ring-reversals 3 --dq-leash-start 0.5 --dq-leash-full 0.8 --ctrl-jump-m 0.05 --ctrl-jump-deg 20 --z-min 0.01
---auto-recover --home-tol-deg 5 --home-dyn 0.5`
+--auto-recover --home-tol-deg 5 --home-dyn 2.0`
 (600/30 and posture 2 are the 4-DOF settings proven on the arm 2026-10-29, `logs/teleop_dof4_tau10_k600_1554.csv`,
 at tau_frac 1.0; the default was raised to 1.5 the same evening, see "Commanded-torque budget")
 (collision thresholds also on `wrist_wiggle.py`; Franka factory 20/20, franky's own default 20/30).

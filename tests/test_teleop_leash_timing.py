@@ -10,6 +10,7 @@ import os
 import stat
 import subprocess
 import sys
+import threading
 import time
 
 import numpy as np
@@ -557,7 +558,8 @@ def test_trigger_home_runs_after_a_hold_with_the_grip_released():
     assert tp._servo_step() is None                # the servo thread runs the sequence (countdown 0 in the test)
     assert tp.s.home_count == 1 and not tp.s.homing and not tp.s.home_requested
     assert any("servo target" in line for line in robot.log)       # the lift went through the impedance servo
-    assert any("stop()" in line for line in robot.log) and any("home(" in line for line in robot.log)
+    assert any("stop()" in line for line in robot.log) and any("home(blocking=False" in line for line in robot.log)
+    assert sum("stop()" in line for line in robot.log) == 1          # the tracker stop only: the motion was not cut short
     assert robot.log.index(next(l for l in robot.log if "stop()" in l)) < robot.log.index(next(l for l in robot.log if "home(" in l))
     assert np.allclose(robot.get_state()["ee_pose"], R.HOME_POSE) and tp.s.target is None
     assert "home_count" in T.TeleopLogger.COLUMNS and "home_count" in T.TeleopLogger.COUNTER_COLUMNS
@@ -585,6 +587,28 @@ def test_trigger_home_is_refused_while_holding_and_cancelled_when_released():
     tp._input_step(t0 + 3.3)                       # rtr_held False before the servo thread gets to it
     tp._servo_step()
     assert tp.s.home_count == 0 and not any("home(" in l for l in robot.log) and not tp.s.homing
+    # released during the JointMotion: robot.stop(), no home counted, the next grip re-latches where the arm is
+    robot4 = FakeRobot(verbose=False, servo_alpha=0.5).connect()
+    robot4, ctrl4, tp4 = make(robot4, home_hold_s=1.0, home_countdown_s=0.0, home_lift_m=0.0, qlim_soft_deg=0.0, sing_soft_deg=0.0)
+    ctrl4.buttons["RTr"] = True
+    tp4._input_step(t0); tp4._input_step(t0 + 1.2)
+    assert tp4.s.home_requested
+    robot4.log.clear()
+    threading.Timer(0.1, lambda: setattr(tp4.s, "rtr_held", False)).start()   # the fake motion lasts 0.3 s
+    tp4._servo_step()
+    assert tp4.s.home_count == 0 and not tp4.s.homing
+    assert any("home(blocking=False" in l for l in robot4.log) and sum("stop()" in l for l in robot4.log) == 2
+    ctrl4.buttons["RTr"] = False; ctrl4.buttons["RG"] = True
+    tp4._input_step(t0 + 3.0); assert tp4._servo_step() is not None and tp4.s.clutch
+    # released during the lift: the hand holds where it got to
+    robot5 = FakeRobot(verbose=False, servo_alpha=0.05).connect()
+    robot5, ctrl5, tp5 = make(robot5, home_hold_s=1.0, home_countdown_s=0.0, home_lift_m=0.30, qlim_soft_deg=0.0, sing_soft_deg=0.0)
+    ctrl5.buttons["RTr"] = True
+    tp5._input_step(t0); tp5._input_step(t0 + 1.2)
+    threading.Timer(0.15, lambda: setattr(tp5.s, "rtr_held", False)).start()
+    tp5._servo_step()
+    assert tp5.s.home_count == 0 and tp5.s.hold and tp5.s.target is not None
+    assert not any("home(" in l for l in robot5.log)
     # off by flag
     _, ctrl3, tp3 = make(FakeRobot(verbose=False).connect(), home_hold_s=0.0)
     ctrl3.buttons["RTr"] = True

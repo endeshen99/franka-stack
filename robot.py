@@ -1157,12 +1157,15 @@ class FakeRobot:
         return np.zeros(3)
 
     # motions
+    FAKE_MOTION_S = 0.3          # a non-blocking move_joints/move_ee reports is_moving() for this long
+
     def move_joints(self, q: Sequence[float], blocking: bool = True, dynamics: float = 1.0) -> None:
         q = np.asarray(q, dtype=float).reshape(7)
         self._say(f"move_joints(blocking={blocking}) -> {np.round(q, 4).tolist()}")
         self._dq = q - self._q
         self._q = q
         self._moving = not blocking
+        self._motion_end = time.time() + self.FAKE_MOTION_S if not blocking else None
 
     def move_ee(self, pose: PoseLike, blocking: bool = True, dynamics: float = 1.0) -> None:
         T = as_pose_matrix(pose)
@@ -1171,6 +1174,7 @@ class FakeRobot:
         self._pose = T
         self._target_pose = T.copy()
         self._moving = not blocking
+        self._motion_end = time.time() + self.FAKE_MOTION_S if not blocking else None
 
     def home(self, blocking: bool = True, dynamics: float = 1.0) -> None:
         self._say(f"home(blocking={blocking}, dynamics={dynamics})")
@@ -1183,6 +1187,9 @@ class FakeRobot:
         return True
 
     def is_moving(self) -> bool:
+        end = getattr(self, "_motion_end", None)
+        if self._moving and end is not None and time.time() >= end:
+            self._moving, self._motion_end = False, None       # the fake JointMotion has arrived
         return self._moving
 
     def servo(self, pose: PoseLike, dynamics: Optional[float] = None) -> None:

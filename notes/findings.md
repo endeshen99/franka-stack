@@ -286,3 +286,34 @@ reaches 38 deg of margin 30 cm to either side, with the base swung 60 deg.
 Operator-side: the wrist roll-rate was 2 deg/s during that wind-up, so no rate cap would have caught it; the way
 to keep the wrist is to set the hand's roll before entering the q6 > 165 deg region, and a 90 deg bracket between
 flange and Hand remains the real fix for horizontal work.
+
+### 2026-11-30 13:36 run: the scoop near the table, "the wrist will not swing to the right"
+
+Two scoop attempts on the operator's side (T 150-290 s at x 0.36-0.45, y 0.20-0.26, z 0.14-0.21; T 320-475 s at
+x 0.39-0.44, y 0.25-0.28, z 0.15-0.16; gripper 20-40 deg off vertical, fingertips toward +x+y). In 1000+ clutched
+ticks per attempt the rotation leash sat at its 5 deg cap and the rotation left unserved was a roll about base x
+(66 % / 80 % of ticks), i.e. the fingertips swinging sideways, which is what a scoop needs. At those ticks joint 6
+was at 161-178 deg (wrist straight) and in the first attempt joint 7 was also at -153..-170 (stop at -173), so
+both the singularity guard and the joint-limit guard were holding. A straight wrist (joints 5 and 7 collinear)
+has exactly one rotation it cannot produce, and the sideways swing at that pose is it.
+
+Why the wrist was straight: low and close to the base the forearm points steeply down, so pointing the gripper
+down needs almost no wrist bend. Sim IK over the elbow-down family (joint limits enforced), best achievable
+wrist/limit margin [deg] for the scoop orientation at y = +0.25:
+
+    z \ x   0.30  0.35  0.40  0.45  0.50  0.55  0.60  0.65  0.70
+    0.10       7    16    26    30    28    32    30    31    34
+    0.15       9    16    27    25    23    21    29    32    36
+    0.20      10    17    15    13    20    26    31    40    39
+
+and on the centreline (y 0) 40-48 for x >= 0.55. With the gripper straight down instead of tilted the margins are
+15-25 deg better everywhere (x 0.45 / z 0.15 / y 0.25: 38). Null-space replay from the first scoop pose with the
+joint-6 pull on: no change (q6 stays 177), the pose has no bent-wrist configuration in reach; the only good
+branches there have the base swung 70-100 deg the other way. Joint 7 wound from -7 to -170 between the first home
+(T 34) and the first scoop, because nothing centres joints 5/7 while the wrist is near straight (they are
+interchangeable there). Practical: scoop 15-25 cm further from the base (x >= 0.55) or on the centreline, approach
+pointing straight down and tilt at the spot, and trigger-home when q6 reads above ~150.
+
+Trigger-home is now hold-to-run (release = stop at any stage) and runs at --home-dyn 2.0 (0.2 of full dynamics):
+the two homes in this run took 22 s each at 0.5. The second one ran while the controller was untracked (jumps
+every tick), which is why the trigger state is now read before the jump check.
