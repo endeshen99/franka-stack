@@ -221,3 +221,21 @@ a coarse pre-shape in 15 mm exact steps at 10 mm/s (14 % paused), nothing is sen
 finger control that follows the hand, the fix is a different gripper (Robotiq 2F-85 or a Dynamixel gripper), not
 software. Also found on the way: a `std::async` future dropped by the gripper thread would block it (kept alive
 now), and the Quest only tracks the controller when the headset sees it (tracking check added, 2979bb8).
+
+## 2026-11-30 — wrist singularity: a 7 Hz joint-5/7 swing at q6 = 158 deg (teleop, 10:13)
+
+Teleop with `--dof 6`, hand tilted 31 deg and twisted toward a kettle handle (the grasp had closed on nothing,
+width 0). From 13 s the orientation error sat at the 10 deg clip, i.e. the spring moment was saturated at 4.6 Nm
+and the arm was not following the requested rotation. Joint 6 had reached 2.78 rad (158 deg), 22 deg short of the
+wrist singularity at 180 deg where the axes of joints 5 and 7 coincide. At 15.9 s joints 5 and 7 began swinging
+against each other at ~7 Hz with growing amplitude (3.3 rad/s on joint 7 within 0.4 s) while the hand hardly
+moved; the joint-velocity leash caught it at 61 % and Ende pressed the E-stop at 16.3 s. No reflex, no joint
+limit involved (`qmargin=j4:23deg`), servo period steady at 33 ms. Mechanism: next to the singularity the 5-vs-7
+counter-rotation is a near-nullspace motion that the saturated Cartesian moment drives and the Cartesian damping
+cannot see; the 30 Hz reference updates feed it.
+
+Fix (same commit): the Jacobian joint-limit guard treats q6 = 0 and q6 = 180 deg as barriers
+(`--sing-soft-deg 30 --sing-hard-deg 20`): inside 30 deg the toward-singularity moment is scaled down, from 20 deg
+on joint 6 is pushed away with 1.2 Nm whatever the hand asks; status/log modes `sing-hold` / `sing-push`. Replaying
+the log: hold from 14.9 s (150 deg), push from 160 deg, a second before the swing began. Operator side: approach
+handles with the wrist near its home attitude instead of twisting into them.

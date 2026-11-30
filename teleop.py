@@ -88,6 +88,10 @@ the limit, the lead is adjusted so the spring pushes the joint OUT with ``qlim_p
 2026-11-29 15:24: the hand was tilted from vertical to 79 deg over the session (6-DOF), which puts joint 6 at
 its range end at table height; the velocity leash held it 121 ticks but the joint still drifted 6 deg past the
 limit and a 0.07 rad/s twitch tripped the reflex. The status shows ``tilt`` (hand from vertical) and ``qlim``.
+The same guard keeps joint 6 away from 0 and 180 deg (``--sing-soft-deg`` 30, ``--sing-hard-deg`` 20), the wrist
+singularity where joints 5 and 7 line up: station 2026-11-30 10:13, at q6 = 158 deg with the orientation error
+pinned at the clip, joints 5 and 7 swung against each other at 7 Hz with growing amplitude (3.3 rad/s on joint 7,
+the hand hardly moving) until the E-stop; modes ``sing-hold`` / ``sing-push`` in the status and log.
 
 Guards
 ------
@@ -199,6 +203,9 @@ DQ_LEASH_START = 0.5         # --dq-leash-start: fraction of a joint's velocity 
 QLIM_SOFT_DEG = 15.0         # --qlim-soft-deg: a joint this close to a position limit stops being pushed toward it ...
 QLIM_HARD_DEG = 5.0          # --qlim-hard-deg: ... fully here, and from here on it is pushed back out
 QLIM_PUSH = 0.1              # --qlim-push: the push-out torque as a fraction of the joint's rated torque (FR3_TAU_MAX)
+SING_SOFT_DEG = 30.0         # --sing-soft-deg: joint 6 this close to 0 or 180 deg (joints 5 and 7 aligned: the wrist
+SING_HARD_DEG = 20.0         # singularity) is no longer pushed closer ... and from --sing-hard-deg on it is pushed away
+                             # (the 2026-11-30 swing started 22 deg out, so the push begins well before that)
 DQ_LEASH_FULL = 0.8          # --dq-leash-full: fraction at which the reference is placed on the arm (zero lead)
 MAX_SPEED_MPS = 0.6          # --max-speed-mps: commanded target speed cap, applied per servo tick (20 mm at 30 Hz)
 POS_SCALE = 0.75             # --pos-scale: hand displacement -> EE displacement (0.5 until 2026-10-29)
@@ -569,6 +576,8 @@ class TeleopConfig:
     qlim_soft_deg: float = QLIM_SOFT_DEG     # joint-limit guard margins [deg] (0 = off) and push-out torque fraction
     qlim_hard_deg: float = QLIM_HARD_DEG
     qlim_push: float = QLIM_PUSH
+    sing_soft_deg: float = SING_SOFT_DEG   # wrist-singularity guard margins [deg] for joint 6 about 0 / 180 deg (0 = off)
+    sing_hard_deg: float = SING_HARD_DEG
     k_trans: float = DEFAULT_K_TRANS         # impedance gains, as configured on the robot (the guard's torque model)
     k_rot: float = DEFAULT_K_ROT
     headset_yaw: float = 0.0                 # per-session yaw correction of the headset tracking frame [rad] (--headset-yaw;
@@ -1056,7 +1065,7 @@ class Teleop:
         # joint-limit guard: with the Jacobian, stop the spring pushing a near-limit joint further in, and push it
         # back out from the hard margin on (the leashes above cannot tell which way is out)
         qlim_joint, qlim_mode = -1, ""
-        if cfg.qlim_soft_deg > 0 and q is not None:
+        if (cfg.qlim_soft_deg > 0 or cfg.sing_soft_deg > 0) and q is not None:
             lead6 = np.concatenate([new[:3, 3] - actual[:3, 3], matrix_to_rotvec(new[:3, :3] @ actual[:3, :3].T)])
             lead6, qlim_joint, qlim_mode = self._joint_limit_guard(lead6, np.asarray(q, dtype=float).reshape(7))
             if qlim_mode:
@@ -1066,12 +1075,21 @@ class Teleop:
                 if now - self._qlim_last_print_t >= 1.0:
                     self._qlim_last_print_t = now
                     qj = float(np.asarray(q, dtype=float).reshape(7)[qlim_joint])
-                    margin = math.degrees(min(qj - FR3_Q_MIN[qlim_joint], FR3_Q_MAX[qlim_joint] - qj))
-                    print(f"[teleop] JOINT-LIMIT GUARD: joint {qlim_joint + 1} is {margin:.0f} deg from its position limit "
-                          f"(q={qj:+.2f} in [{FR3_Q_MIN[qlim_joint]:+.2f}, {FR3_Q_MAX[qlim_joint]:+.2f}]); "
-                          + ("pushing it back out" if qlim_mode == "push" else "no longer pushing it toward the limit")
-                          + f" (ticks so far: {s.qlim_count + 1}). Hand tilt {s.tilt_deg:.0f} deg from vertical: "
-                          "bring the gripper back toward pointing down / come back toward the middle of the table.")
+                    if qlim_mode.startswith("sing-"):
+                        near = 0.0 if abs(qj) < abs(qj - math.pi) else 180.0
+                        print(f"[teleop] WRIST-SINGULARITY GUARD: joint 6 is {math.degrees(abs(qj - math.radians(near))):.0f} deg "
+                              f"from {near:.0f} deg (q6={math.degrees(qj):+.0f} deg), where joints 5 and 7 line up and the "
+                              "wrist can swing between them; "
+                              + ("pushing it away" if qlim_mode.endswith("push") else "no longer pushing it closer")
+                              + f" (ticks so far: {s.qlim_count + 1}). Hand tilt {s.tilt_deg:.0f} deg from vertical: "
+                              "untwist the wrist back toward how it sits at home.")
+                    else:
+                        margin = math.degrees(min(qj - FR3_Q_MIN[qlim_joint], FR3_Q_MAX[qlim_joint] - qj))
+                        print(f"[teleop] JOINT-LIMIT GUARD: joint {qlim_joint + 1} is {margin:.0f} deg from its position limit "
+                              f"(q={qj:+.2f} in [{FR3_Q_MIN[qlim_joint]:+.2f}, {FR3_Q_MAX[qlim_joint]:+.2f}]); "
+                              + ("pushing it back out" if qlim_mode == "push" else "no longer pushing it toward the limit")
+                              + f" (ticks so far: {s.qlim_count + 1}). Hand tilt {s.tilt_deg:.0f} deg from vertical: "
+                              "bring the gripper back toward pointing down / come back toward the middle of the table.")
         # workspace floor: never command the EE below z_min; the raw hand target keeps its value (like the leash)
         zclamp = cfg.z_min is not None and new[2, 3] < cfg.z_min
         if zclamp:
@@ -1111,15 +1129,31 @@ class Teleop:
         a joint within ``qlim_hard_deg`` (or past the limit) back out with ``qlim_push`` x its rated torque.
         Torque model: tau_j = J[:, j] . (K lead) with K = diag(k_trans x3, k_rot x3) (the spring wrench mapped
         through the Jacobian; the clip and the other joints are ignored, the sign is what matters). Returns
-        (lead, joint acted on or -1, "" / "hold" / "push")."""
+        (lead, joint acted on or -1, "" / "hold" / "push" / "sing-hold" / "sing-push"). The same rule keeps joint 6
+        ``sing_soft_deg`` / ``sing_hard_deg`` away from 0 and 180 deg, the wrist singularity."""
         cfg = self.cfg
-        soft, hard = math.radians(cfg.qlim_soft_deg), math.radians(min(cfg.qlim_hard_deg, cfg.qlim_soft_deg))
-        margins_hi, margins_lo = FR3_Q_MAX - q, q - FR3_Q_MIN
-        worst = int(np.argmin(np.minimum(margins_hi, margins_lo)))
-        margin = float(min(margins_hi[worst], margins_lo[worst]))
-        if margin >= soft:
+        # barriers: the position limits of every joint, and for joint 6 the wrist singularity at 0 and 180 deg
+        # (joints 5 and 7 line up there; the spring's moment then pumps a 5-vs-7 swing that moves the hand hardly
+        # at all - station 2026-11-30 10:13, q6 = 158 deg, 7 Hz, 3.3 rad/s on joint 7). Deepest barrier wins.
+        cands = []                                   # (depth 0..1, margin, joint, sign, soft, hard, kind)
+        if cfg.qlim_soft_deg > 0:
+            soft, hard = math.radians(cfg.qlim_soft_deg), math.radians(min(cfg.qlim_hard_deg, cfg.qlim_soft_deg))
+            margins_hi, margins_lo = FR3_Q_MAX - q, q - FR3_Q_MIN
+            worst = int(np.argmin(np.minimum(margins_hi, margins_lo)))
+            margin = float(min(margins_hi[worst], margins_lo[worst]))
+            if margin < soft:
+                sign = 1.0 if margins_hi[worst] <= margins_lo[worst] else -1.0    # +1: the upper limit is the near one
+                cands.append(((soft - margin) / soft, margin, worst, sign, soft, hard, ""))
+        if cfg.sing_soft_deg > 0:
+            soft, hard = math.radians(cfg.sing_soft_deg), math.radians(min(cfg.sing_hard_deg, cfg.sing_soft_deg))
+            for s in (0.0, math.pi):
+                margin = abs(float(q[5]) - s)
+                if margin < soft:
+                    sign = 1.0 if float(q[5]) < s else -1.0                         # +1: the singular value is above q6
+                    cands.append(((soft - margin) / soft, margin, 5, sign, soft, hard, "sing-"))
+        if not cands:
             return lead6, -1, ""
-        sign = 1.0 if margins_hi[worst] <= margins_lo[worst] else -1.0    # +1: the upper limit is the near one
+        _, margin, worst, sign, soft, hard, kind = max(cands)
         K = np.array([cfg.k_trans] * 3 + [cfg.k_rot] * 3)
         u = fr3_jacobian(q)[:, worst]
         denom = float(u @ (K * u))
@@ -1137,7 +1171,7 @@ class Teleop:
         if not mode:
             return lead6, -1, ""
         lead6 = lead6 + ((sign * want - tau) / denom) * u
-        return lead6, worst, mode
+        return lead6, worst, kind + mode
 
     def _servo_loop(self) -> None:
         dt = 1.0 / self.cfg.servo_hz
@@ -2506,6 +2540,11 @@ def main(argv=None) -> int:
                     help="from this margin on (and past the limit) the joint is pushed back out")
     ap.add_argument("--qlim-push", type=float, default=QLIM_PUSH,
                     help="the push-out torque as a fraction of the joint's rated torque (87 Nm joints 1-4, 12 Nm joints 5-7)")
+    ap.add_argument("--sing-soft-deg", type=float, default=SING_SOFT_DEG,
+                    help="wrist-singularity guard: joint 6 this close [deg] to 0 or 180 deg (joints 5 and 7 aligned) is no "
+                         "longer pushed closer (linearly, fully at --sing-hard-deg); 0 disables it")
+    ap.add_argument("--sing-hard-deg", type=float, default=SING_HARD_DEG,
+                    help="from this margin on joint 6 is pushed away from the singularity with --qlim-push x 12 Nm")
     ap.add_argument("--leash-deg", type=float, default=LEASH_DEG,
                     help="the commanded orientation may never lead the measured one by more than this [deg]; the excess is "
                          "held back like --leash-m (0 disables)")
@@ -2639,6 +2678,7 @@ def main(argv=None) -> int:
                        track_max_m=args.track_max_m, track_max_deg=args.track_max_deg, leash_m=args.leash_m,
                        dq_leash_start=args.dq_leash_start, dq_leash_full=args.dq_leash_full, leash_deg=args.leash_deg,
                        qlim_soft_deg=args.qlim_soft_deg, qlim_hard_deg=args.qlim_hard_deg, qlim_push=args.qlim_push,
+                       sing_soft_deg=args.sing_soft_deg, sing_hard_deg=args.sing_hard_deg,
                        k_trans=args.k_trans, k_rot=args.k_rot, headset_yaw=math.radians(args.headset_yaw),
                        ctrl_jump_m=args.ctrl_jump_m, ctrl_jump_deg=args.ctrl_jump_deg,
                        z_min=None if args.no_z_min else args.z_min, auto_recover=args.auto_recover,
@@ -2657,6 +2697,7 @@ def main(argv=None) -> int:
           f"tracking {args.track_max_m * 1000:.0f} mm / {args.track_max_deg:.0f} deg; leash {args.leash_m * 1000:.0f} mm / {args.leash_deg:.0f} deg; "
           f"joint-velocity leash {args.dq_leash_start * 100:.0f}-{args.dq_leash_full * 100:.0f} % of the joint limits; "
           f"joint-limit guard {args.qlim_soft_deg:.0f}/{args.qlim_hard_deg:.0f} deg, push {args.qlim_push:g}; "
+          f"wrist-singularity guard {args.sing_soft_deg:.0f}/{args.sing_hard_deg:.0f} deg; "
           f"controller jump {args.ctrl_jump_m * 1000:.0f} mm / {args.ctrl_jump_deg:.0f} deg per input tick; "
           f"z-min {'off' if args.no_z_min else f'{args.z_min:.3f} m'}; "
           f"soft-reflex auto-recover {'on' if args.auto_recover else 'off'}")
