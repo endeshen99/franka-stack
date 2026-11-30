@@ -40,7 +40,7 @@ stack on a laptop without franky.
 | `scripts/cam_stream.py` | Browser preview of both cameras on one page (`:8080`): ZED left | depth and D405 colour | depth as MJPEG streams, `/status` for frame counters. ZED depth via `pyzed` (SDK depth mode `--zed-depth`, default `performance`), with a UVC fallback (no depth) when `pyzed` does not match the installed SDK; picks the best D405 mode the USB link allows. Holds both cameras while it runs. |
 | `scripts/quest_awake.sh` | Keeps the Meta Quest awake for a teleop session: `adb devices` check (fails if none usable), the four `adb shell settings`/`am broadcast` commands, then `dumpsys power` must say `mWakefulness=Awake`. |
 | `tests/test_gripper_poller.py` | `FrankaArm` gripper thread: `get_state()` < 2 ms with an 80 ms stub width read, commands dispatched off the caller's thread, results cached, clean shutdown; tau_frac 1.5 bounds. |
-| `tests/test_teleop_leash_timing.py` | Baked impedance defaults, `--leash-m` hold-back behaviour, the joint-velocity leash, rotation leash, Jacobian joint-limit and wrist-singularity guards, contact leash, wrist-ring detector, per-tick timing columns and stall attribution in the tracking report, `scripts/quest_awake.sh` against a fake `adb`. |
+| `tests/test_teleop_leash_timing.py` | Baked impedance defaults, `--leash-m` hold-back behaviour, the joint-velocity leash, rotation leash, Jacobian joint-limit and wrist-singularity guards, contact leash, wrist-ring detector, clutched posture recovery, per-tick timing columns and stall attribution in the tracking report, `scripts/quest_awake.sh` against a fake `adb`. |
 | `tests/test_teleop_home_report.py` | `--home-first` prompt / blocking slow home / exit codes; `--tracking-report` statistics on synthetic arrays and on a FakeRobot servo log. |
 | `tests/test_check_mode.py` | Axis-map syntax, axis-map suggestion logic, retired calib file is ignored with a warning. |
 | `logs/teleop_*.csv` | One row per servo tick from every teleop run (normal and `--check`): controller pose/buttons, clutch, mapped delta, target, actual EE, gripper width, check step id. |
@@ -178,6 +178,15 @@ measured EE pose are latched as a pair; the target is the latched EE pose plus t
   within 0.5 s at more than 1 rad/s is the 7 Hz swing that ended the 10:13 and 10:35 runs. Nothing in the leashes
   stops it once it is going, so it is treated like a guard trip: controller stopped, clutch dropped, grip blocked
   until released; `ring_count` in the log and report. On the 10:35 log it would have fired one tick before the reflex.
+* Clutched posture recovery (`--posture-k 10`; 0 disables): while the grip is held, the impedance controller's
+  nullspace posture task pulls joints 5 and 7 toward their home angles (retuned at runtime through franky's
+  `set_nullspace_gains`, torque-capped by the posture share of `--tau-frac`, about 2.5 Nm). The hand pose is not
+  changed by it: the pull lives in the arm's redundant elbow/wrist swivel, so it only changes how the joints share
+  a motion the operator is already commanding. Grip released = damping only, nothing moves on its own (the old weak
+  all-joint pull toward the start posture is gone when this is on). Status `posture=j5/j7`, log column
+  `posture_on`. 2026-11-30 11:46: rolling the hand horizontal with joint 6 at 171 deg wound joint 5 from -118 to
+  -157 deg in 20 s; it then sat 10 deg from its stop for 3.5 min with the joint-limit guard active every tick and
+  the hand answering a quarter of the commanded rotation. Nothing in the controller pulled it back.
 * Joint-velocity leash (`--dq-leash-start 0.5 --dq-leash-full 0.8`; 0 disables): every servo tick reads the
   joint positions and velocities and computes each joint's velocity limit in its direction of motion from
   libfranka's FR3 envelope (`robot.fr3_joint_velocity_limits`: nominally 2.62-5.26 rad/s, shrinking to zero at

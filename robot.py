@@ -42,7 +42,7 @@ import os
 import queue
 import threading
 import time
-from typing import Any, Dict, Optional, Sequence, Union
+from typing import Any, Dict, Optional, Sequence, Tuple, Union
 
 import numpy as np
 
@@ -195,6 +195,7 @@ DEFAULT_TAU_FRAC = 1.5    # the impedance wrench may demand at most this fractio
                           # libfranka's own tau_J_range_violation reflex still guards the real limit (raised 2026-10-29)
 DEFAULT_POSTURE_STIFFNESS = 2.0  # nullspace posture task gain toward the start posture (0 = off); was 5
 POSTURE_TORQUE_SHARE = 0.2  # part of the budget reserved for the nullspace posture task (PostureTask.max_torque)
+NULLSPACE_DAMPING = 2.0     # set_posture_pull(): joint damping [Nms/rad] on the joints that are not pulled (and on all when off)
 
 #: FR3 joint torque limits [Nm] (Franka datasheet: 87 Nm on joints 1-4, 12 Nm on joints 5-7). The robot
 #: enforces them itself with a reflex stop (tau_j_range_violation); they are not a clamp.
@@ -499,6 +500,7 @@ class FrankaArm:
             tau_monitor=False,           # 1 kHz read-only callback recording peak |tau_J| per joint (debug aid)
         )
         self._tracking = None            # the live CartesianImpedanceTrackingMotion, if any
+        self._posture_pull: Optional[Tuple[Tuple[int, ...], float]] = None   # set_posture_pull(): (joints, stiffness) wanted
         self._tau_bounds = None          # (F_axis, M_axis, binding_joint) of the running tracker, if bounded
         self.tau_peak = np.zeros(7)      # filled by the tau_monitor callback: max |tau_J| per joint [Nm]
         self.tau_over_budget_cycles = 0  # tau_monitor: control cycles where any |tau_J| exceeded tau_frac * FR3_TAU_MAX
@@ -903,6 +905,8 @@ class FrankaArm:
         motion.set_reference(fk.CartesianReference(target=robot.current_pose.end_effector_pose))
         robot.move(motion, asynchronous=True)
         self._tracking = motion
+        if self._posture_pull is not None:        # a pull chosen before the tracker existed applies now
+            self.set_posture_pull(*self._posture_pull)
 
     def _end_tracking(self) -> None:
         """Ramp a running impedance controller down with TorqueStopMotion (franky's documented way)."""
@@ -970,6 +974,44 @@ class FrankaArm:
         return bool(fut.get())
 
     # ----- safety ---------------------------------------------------------------------
+    def posture_pull_torque(self, n_joints: int) -> float:
+        """Per-joint torque cap [Nm] for a nullspace posture pull on ``n_joints`` joints: the posture share of the
+        tau_frac budget (POSTURE_TORQUE_SHARE x tau_frac x the smallest FR3 rating), divided by the sqrt(n) by
+        which the nullspace projector can mix n non-zero joint torques onto one joint."""
+        frac = float(self.servo_params.get("tau_frac") or 1.0)
+        return POSTURE_TORQUE_SHARE * frac * float(FR3_TAU_MAX.min()) / math.sqrt(max(int(n_joints), 1))
+
+    def set_posture_pull(self, joints: Sequence[int], stiffness: float) -> None:
+        """Retune the impedance controller's nullspace posture task while it runs (franky set_nullspace_gains,
+        smoothed in the 1 kHz loop): pull the given joints (0-based) toward the start posture with ``stiffness``
+        [Nm/rad] (per-joint torque capped by :meth:`posture_pull_torque`), every other joint damped only.
+        ``stiffness`` 0 or no joints = damping only (NULLSPACE_DAMPING on every joint): the redundant elbow /
+        wrist swivel then never moves on its own. Teleop switches this with the clutch (posture recovery while
+        the grip is held, nothing otherwise). Takes effect when the tracker exists, else at its start. Needs
+        configure_servo(posture_stiffness > 0): without a posture task there is nothing to retune."""
+        joints = tuple(int(j) for j in joints)
+        stiffness = float(stiffness)
+        if any(j < 0 or j > 6 for j in joints):
+            raise ValueError(f"joint indices must be 0..6, got {joints}")
+        if stiffness < 0:
+            raise ValueError("stiffness must be >= 0")
+        self._posture_pull = (joints, stiffness)
+        if self._tracking is None:
+            return
+        if not self.servo_params.get("posture_stiffness", 0.0) > 0:
+            return                                        # no posture task in this tracker
+        k = np.zeros(7)
+        d = np.full(7, NULLSPACE_DAMPING)
+        if stiffness > 0 and joints:
+            for j in joints:
+                k[j] = stiffness
+                d[j] = 2.0 * math.sqrt(stiffness)        # critical for the pulled joints
+        g = self._tracking.get_nullspace_gains()
+        g.posture_stiffness = k
+        g.posture_damping = d
+        g.posture_max_torque = self.posture_pull_torque(len(joints)) if stiffness > 0 and joints else 0.0
+        self._tracking.set_nullspace_gains(g)
+
     def stop(self) -> None:
         """Stop all running motions (and any gripper command).
 
@@ -1060,6 +1102,8 @@ class FakeRobot:
         self._servo_dynamics = 1.0
         self.servo_mode = "impedance"
         self.servo_params: Dict[str, Any] = {}
+        self.posture_pull: Optional[Tuple[Tuple[int, ...], float]] = None   # last set_posture_pull() (joints, stiffness)
+        self.posture_pull_calls: list = []
         self.log: list[str] = []
 
     def _say(self, msg: str) -> None:
@@ -1162,6 +1206,14 @@ class FakeRobot:
 
     def set_servo_dynamics(self, factor: float) -> None:
         self._servo_dynamics = float(factor)
+
+    def posture_pull_torque(self, n_joints: int) -> float:
+        return FrankaArm.posture_pull_torque(self, n_joints)   # same budget arithmetic (uses self.servo_params)
+
+    def set_posture_pull(self, joints: Sequence[int], stiffness: float) -> None:
+        self.posture_pull = (tuple(int(j) for j in joints), float(stiffness))
+        self.posture_pull_calls.append(self.posture_pull)
+        self._say(f"posture pull {'off' if not stiffness else f'on joints {[j + 1 for j in self.posture_pull[0]]} k={stiffness:g}'}")
 
     def configure_servo(self, mode: str = "impedance", **params: Any) -> None:
         if mode not in SERVO_MODES:

@@ -256,3 +256,19 @@ with the tilted gripper both times. Contact + slip, not the singularity, is the 
 the external-force estimate (push into the contact scaled from 8 N to nothing at 16 N, off while holding a load)
 and a wrist-ring detector (joint 5/7 reversing 3x within 0.5 s above 1 rad/s stops the controller; one tick before
 the 10:35 reflex on replay).
+
+Fourth and fifth runs (11:28, 11:46; 12/6 band, contact leash, ring detector): no swing. Ende pressed the kettle's
+switch and poured. The 11:46 log explains "the wrist loses control toward the end": the hand/controller rotation
+ratio per clutched segment went 0.59 (first 20 s) -> 0.13 (q6 at 164-173 deg, rotation leash at 3 deg) -> 0.23
+(60-280 s: joint 5 at -156 deg, 10 deg from its stop, joint-limit guard `hold` on nearly every tick) -> 0.08 (q6
+back near 180). The target-to-hand orientation error stayed 3-6 deg throughout: the robot followed what it was
+given, the guards gave it a fraction of the request. Joint 5 got there in one 20 s hand roll (60 -> 100 deg tilt)
+made with q6 at 171 deg, where a roll is cheapest as a joint-5/7 counter-rotation (q5 -118 -> -157, q7 77 -> 120),
+and nothing pulled it back: the nullspace posture task (2 Nm/rad, 1.36 Nm cap) is far too weak, the guard only
+holds. The horizontal pour pose on the operator's side has exactly one configuration on this side of the
+singularity (sim IK, all other branches have q6 > 230 deg), and it is that one. Fix: clutched posture recovery,
+`--posture-k 10`: franky's `set_nullspace_gains` retunes the posture task at runtime, joints 5/7 pulled toward home
+while the grip is held (cap 2.5 Nm, the posture share of the budget over sqrt(2)), damping only when released.
+Operator-side: the wrist roll-rate was 2 deg/s during that wind-up, so no rate cap would have caught it; the way
+to keep the wrist is to set the hand's roll before entering the q6 > 165 deg region, and a 90 deg bracket between
+flange and Hand remains the real fix for horizontal work.

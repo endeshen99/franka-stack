@@ -510,6 +510,68 @@ def test_contact_leash_scales_the_push_into_a_contact_and_leaves_everything_else
     assert tp_off.cfg.contact_n == 0.0
 
 
+def test_clutched_posture_recovery_follows_the_grip():
+    robot = FakeRobot(verbose=False, servo_alpha=0.1).connect()
+    robot, ctrl, tp = make(robot, posture_k=10.0, qlim_soft_deg=0.0, sing_soft_deg=0.0)
+    # constructing teleop puts the controller's nullspace in damping-only mode (no pull without the grip)
+    assert robot.posture_pull == ((4, 6), 0.0) and not tp.s.posture_on
+    tp._servo_step()                                         # unclutched tick: still off, no extra call
+    assert robot.posture_pull_calls == [((4, 6), 0.0)]
+    engage(ctrl, tp)                                         # the engage tick itself does not pull yet
+    assert not tp.s.posture_on
+    tp._input_step(time.time()); tp._servo_step()
+    assert tp.s.posture_on and robot.posture_pull == ((4, 6), 10.0)
+    tp._input_step(time.time()); tp._servo_step()
+    assert robot.posture_pull_calls == [((4, 6), 0.0), ((4, 6), 10.0)]     # no re-sends while the state holds
+    ctrl.buttons["RG"] = False                               # grip released: the held target is still served, pull off
+    tp._input_step(time.time()); tp._servo_step()
+    assert tp.s.hold and not tp.s.posture_on and robot.posture_pull == ((4, 6), 0.0)
+    ctrl.buttons["RG"] = True                                # re-grip: on again after the engage tick
+    tp._input_step(time.time()); tp._servo_step(); tp._input_step(time.time()); tp._servo_step()
+    assert tp.s.posture_on
+    tp._refuse("engage", "test", stop_robot=False)           # any refusal drops it at once
+    assert not tp.s.posture_on and robot.posture_pull == ((4, 6), 0.0)
+    # off by flag: the robot is never asked (the legacy weak all-joint pull stays as configured)
+    robot2 = FakeRobot(verbose=False)
+    robot2, ctrl2, tp2 = make(robot2.connect(), posture_k=0.0)
+    engage(ctrl2, tp2); tp2._input_step(time.time()); tp2._servo_step()
+    assert robot2.posture_pull_calls == [] and not tp2.s.posture_on
+
+
+def test_posture_pull_torque_is_the_posture_share_of_the_budget():
+    arm = R.FrankaArm()                                      # tau_frac 1.5, share 0.2, smallest rating 12 Nm
+    assert np.isclose(arm.posture_pull_torque(2), 0.2 * 1.5 * 12.0 / math.sqrt(2))
+    assert np.isclose(arm.posture_pull_torque(7), 0.2 * 1.5 * 12.0 / math.sqrt(7))
+    arm.set_posture_pull((4, 6), 10.0)                      # no tracker yet: remembered, applied when it starts
+    assert arm._posture_pull == ((4, 6), 10.0)
+    with pytest.raises(ValueError):
+        arm.set_posture_pull((7,), 10.0)
+    with pytest.raises(ValueError):
+        arm.set_posture_pull((4,), -1.0)
+    assert R.NULLSPACE_DAMPING > 0
+
+
+def test_sim_posture_pull_only_moves_the_listed_joints_in_the_nullspace():
+    from sim.sim_robot import SimRobot
+    sim = SimRobot(verbose=False).connect()
+    q = R.HOME_Q.copy()
+    T_home = sim.get_state()["ee_pose"]
+    # a vector gain on joints 5/7 with the arm at home: nothing to pull, the step is a no-op
+    q1, _, _ = sim._ik_step(q, T_home, posture_gain=np.array([0, 0, 0, 0, 0.02, 0, 0.02]))
+    assert np.allclose(q1, q, atol=1e-6)
+    # wrist wound away from home: the pull on 5/7 acts, the hand pose is kept to first order
+    q_w = q.copy(); q_w[4] += 0.6; q_w[6] -= 0.6
+    p_w, R_w, _ = sim._fk(q_w)
+    T_w = np.eye(4); T_w[:3, :3], T_w[:3, 3] = R_w, p_w
+    q2, _, _ = sim._ik_step(q_w, T_w, posture_gain=np.array([0, 0, 0, 0, 0.02, 0, 0.02]))
+    assert abs(q2[4] - q_w[4]) > 1e-4 and (q2[4] - q_w[4]) * (R.HOME_Q[4] - q_w[4]) > 0   # toward home
+    p2, _, _ = sim._fk(q2)
+    assert np.linalg.norm(p2 - p_w) < 1e-3
+    sim.set_posture_pull((4, 6), 10.0)
+    assert sim.posture_pull == ((4, 6), 10.0) and sim.posture_pull_calls == [((4, 6), 10.0)]
+    assert np.isclose(sim.posture_pull_torque(2), 0.2 * 1.5 * 12.0 / math.sqrt(2))
+
+
 def test_wrist_ring_detector_stops_the_controller_on_three_fast_reversals():
     robot = DqFake(verbose=False, servo_alpha=0.1).connect()
     robot, ctrl, tp = make(robot, pos_scale=1.0, dq_leash_start=0.0, qlim_soft_deg=0.0, sing_soft_deg=0.0,
@@ -567,6 +629,7 @@ def test_joint_limit_guard_acts_in_the_servo_step_and_is_logged(tmp_path):
     out = buf.getvalue()
     assert rc == 0 and "joint-limit guard 12/5 deg" in out and "joint-limit guard: 0 servo ticks" in out
     assert "contact leash 8-16 N" in out and "contact leash: 0 servo ticks" in out and "wrist-ring detector: 0 trip(s)" in out
+    assert "clutched posture recovery joints 5/7 k=10 Nm/rad" in out
     with open(tmp_path / "l.csv", newline="") as fh:
         rows = list(csv.DictReader(fh))
     assert "qlim_count" in rows[0] and "tilt_deg" in rows[0] and abs(float(rows[-1]["tilt_deg"])) < 1.0

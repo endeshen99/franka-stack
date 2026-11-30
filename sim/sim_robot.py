@@ -45,7 +45,7 @@ import sys
 import threading
 import time
 import zlib
-from typing import Any, Callable, Dict, Optional, Sequence
+from typing import Any, Callable, Dict, Optional, Sequence, Tuple
 
 # Headless Linux (no X/Wayland display): MuJoCo's default GLFW backend aborts the process at the first offscreen
 # render ("__cxa_guard_acquire detected recursive initialization"); EGL renders on the GPU without a display.
@@ -65,7 +65,7 @@ if REPO_ROOT not in sys.path:
 
 from robot import (  # noqa: E402
     DEFAULT_COLLISION_FORCE_N, DEFAULT_COLLISION_TORQUE_NM, DEFAULT_K_ROT, DEFAULT_K_TRANS, DEFAULT_POSTURE_STIFFNESS,
-    DEFAULT_TAU_FRAC,
+    DEFAULT_TAU_FRAC, FR3_TAU_MAX, POSTURE_TORQUE_SHARE,
     GRIPPER_SPEED, HOME_Q, POSE_SERVO_MAX_EFFECTIVE_DYN,
     POSE_SERVO_MAX_STEP_M, POSE_SERVO_MAX_STEP_RAD, ROBOT_IP, SERVO_MODES, PoseLike, as_pose_matrix,
     clamp_pose_toward, pose_to_pos_quat, rotvec_to_matrix,
@@ -328,6 +328,8 @@ class SimRobot:
         self._q_cmd = HOME_Q.copy()
         self._traj: Optional[Dict[str, Any]] = None
         self._servo_ref: Optional[np.ndarray] = None
+        self.posture_pull: Optional[Tuple[Tuple[int, ...], float]] = None   # set_posture_pull(): None = legacy all-joint pull
+        self.posture_pull_calls: list = []
         self._servo_ref_t = 0.0
         self._gripper: Optional[_GripperCmd] = None
         self._gripper_future: Optional[SimFuture] = None   # last command's future (gripper_wait)
@@ -423,7 +425,7 @@ class SimRobot:
 
     def _ik_step(self, q: np.ndarray, T_target: np.ndarray, pos_clip: float = np.inf, rot_clip: float = np.inf,
                  max_dq: Optional[np.ndarray] = None, gain: float = 1.0, damping: float = 0.02,
-                 posture_gain: float = 0.0):
+                 posture_gain=0.0):
         """One damped-least-squares step toward ``T_target``. Returns (q_new, pos_err, rot_err)."""
         p, R, J = self._fk(q)
         e_p = T_target[:3, 3] - p
@@ -437,9 +439,9 @@ class SimRobot:
         W = np.diag([1, 1, 1, 0.3, 0.3, 0.3])     # rotation errors weighted lower (rad vs m)
         Jw = W @ J
         dq = Jw.T @ np.linalg.solve(Jw @ Jw.T + damping ** 2 * np.eye(6), W @ e)
-        if posture_gain > 0:
+        if np.any(np.asarray(posture_gain) > 0):          # scalar, or a per-joint vector (set_posture_pull)
             N = np.eye(7) - np.linalg.pinv(J) @ J
-            dq += N @ (posture_gain * (HOME_Q - q))
+            dq += N @ (np.asarray(posture_gain) * (HOME_Q - q))
         if max_dq is not None:
             scale = np.max(np.abs(dq) / max_dq)
             if scale > 1.0:
@@ -480,6 +482,16 @@ class SimRobot:
 
     def set_dynamics(self, factor: float) -> None:
         self._robot_dynamics = float(factor)
+
+    def posture_pull_torque(self, n_joints: int) -> float:
+        frac = float(self.servo_params.get("tau_frac") or 1.0)
+        return POSTURE_TORQUE_SHARE * frac * float(FR3_TAU_MAX.min()) / math.sqrt(max(int(n_joints), 1))
+
+    def set_posture_pull(self, joints, stiffness: float) -> None:
+        """Mirror of FrankaArm.set_posture_pull: the nullspace step of the servo IK then pulls only ``joints``
+        toward HOME_Q (0.002 x stiffness per physics step, like the legacy all-joint pull), nothing when 0."""
+        self.posture_pull = (tuple(int(j) for j in joints), float(stiffness))
+        self.posture_pull_calls.append(self.posture_pull)
 
     def set_servo_dynamics(self, factor: float) -> None:
         self._servo_dynamics = float(factor)
@@ -585,10 +597,15 @@ class SimRobot:
         p = self.servo_params
         if self.servo_mode == "impedance":
             max_dq = Q_DOT_MAX * PHYSICS_DT
+            if self.posture_pull is None:                 # legacy: a weak pull of every joint toward home
+                pg = 0.002 * float(p.get("posture_stiffness", 0.0))
+            else:                                         # teleop's clutched posture recovery: the listed joints only
+                joints, k = self.posture_pull
+                pg = np.zeros(7)
+                pg[list(joints)] = 0.002 * k
             q, _, _ = self._ik_step(self._q_cmd, self._servo_ref, pos_clip=float(p["translational_error_clip"]),
                                     rot_clip=float(p["rotational_error_clip"]), max_dq=max_dq,
-                                    gain=PHYSICS_DT / self.servo_tau,
-                                    posture_gain=0.002 * float(p.get("posture_stiffness", 0.0)))
+                                    gain=PHYSICS_DT / self.servo_tau, posture_gain=pg)
         else:
             eff = min(self._servo_dynamics * self._robot_dynamics, POSE_SERVO_MAX_EFFECTIVE_DYN)
             q, _, _ = self._ik_step(self._q_cmd, self._servo_ref, max_dq=Q_DOT_MAX * eff * PHYSICS_DT,

@@ -96,6 +96,11 @@ soft margin the rotation leash also shrinks (to ``SING_ROT_MIN`` x ``--leash-deg
 the moment that fed the swing. The margins are narrow on purpose: a vertical gripper low and close to the base
 needs q6 around 160 deg on this table (10:27 run: with 30/20 the guard held the wrist for 795 ticks and the
 operator could not tilt the hand).
+Clutched posture recovery (``--posture-k`` 10; 0 disables): while the grip is held the controller's nullspace
+posture task pulls joints 5 and 7 toward home (runtime ``set_nullspace_gains``, capped at the posture share of the
+torque budget); grip released = damping only. Station 2026-11-30 11:46: a hand roll at q6 = 171 deg wound joint 5
+to 10 deg from its stop in 20 s and nothing brought it back for 3.5 min (guard active every tick, the hand turning
+a quarter of what the controller asked). Status ``posture=j5/j7``, log column ``posture_on``.
 Contact leash (``--contact-n`` 8, ``--contact-full-n`` 16; 0 disables) and wrist-ring detector (``--ring-dq`` 1.0,
 ``--ring-reversals`` 3): both swings followed a ~15 N press of the tilted gripper on the kettle's switch (target held
 15-30 mm below a hand that did not descend) and a slip. The external force estimate (``f_ext`` in the state,
@@ -227,6 +232,9 @@ CONTACT_N = 8.0              # --contact-n: external force [N] above which the r
 CONTACT_FULL_N = 16.0        # --contact-full-n: ... down to nothing here (the hand can touch things, not lean on them).
                              # Off while the gripper holds something (the load masks the estimate). Both 2026-11-30 swings
                              # followed a 15 N press of the tilted gripper on the kettle's switch and a slip.
+POSTURE_K = 10.0             # --posture-k: clutched posture recovery: nullspace pull of joints 5 and 7 toward their home
+                             # angles [Nm/rad] while the grip is held (0 = off); torque-capped by the robot's posture budget
+POSTURE_JOINTS = (4, 6)      # the wrist roll joints (0-based 5 and 7): the ones that wind up (station 2026-11-30 11:46)
 RING_DQ = 1.0                # --ring-dq: wrist-ring detector: joint 5 or 7 reversing direction at more than this [rad/s]
 RING_REVERSALS = 3           # --ring-reversals: ... this many times within RING_WINDOW_S -> controller stopped at once
 RING_WINDOW_S = 0.5
@@ -535,6 +543,7 @@ class TeleopLogger:
         "leash_held_deg", "hold",      # rotation leash hold-back; hold = the released target was still being served
         "qlim_count", "tilt_deg",      # joint-limit guard ticks (cumulative); hand tilt from vertical
         "fext_n", "contact_count", "ring_count",   # |external force| [N]; contact-leash ticks; wrist-ring trips (cumulative)
+        "posture_on",                              # clutched posture recovery pulling joints 5/7 toward home this tick
     ]
     COUNTER_COLUMNS = ("ctrl_jump_count", "recover_count", "zmin_clamp_count", "dq_leash_count", "qlim_count",
                        "contact_count", "ring_count")
@@ -617,6 +626,7 @@ class TeleopConfig:
     contact_full_n: float = CONTACT_FULL_N
     ring_dq: float = RING_DQ               # wrist-ring detector [rad/s] (0 = off) / reversals within RING_WINDOW_S
     ring_reversals: int = RING_REVERSALS
+    posture_k: float = POSTURE_K           # clutched posture recovery [Nm/rad] on POSTURE_JOINTS (0 = off)
     k_trans: float = DEFAULT_K_TRANS         # impedance gains, as configured on the robot (the guard's torque model)
     k_rot: float = DEFAULT_K_ROT
     headset_yaw: float = 0.0                 # per-session yaw correction of the headset tracking frame [rad] (--headset-yaw;
@@ -686,6 +696,7 @@ class TeleopState:
     dq_leash_scale: float = 1.0                   # lead multiplier applied on the last tick (1 = untouched, 0 = on the arm)
     dq_leash_active: bool = False                 # the last tick was scaled
     dq_leash_count: int = 0                       # servo ticks scaled by the joint-velocity leash
+    posture_on: bool = False                      # clutched posture recovery currently pulling (grip held)
     qlim_joint: int = -1                          # joint-limit guard: the joint acted on last tick (0-based), -1 = none
     qlim_mode: str = ""                           # "" / "hold" (toward-limit component removed) / "push" (pushed out)
     qlim_count: int = 0                           # servo ticks the guard changed the command
@@ -724,6 +735,10 @@ class Teleop:
         self._zmin_last_print_t = 0.0
         self._dq_last_print_t = 0.0
         self._qlim_last_print_t = 0.0
+        if self.cfg.posture_k > 0:          # from the start: nullspace damping only until the first grip (see _set_posture)
+            setter = getattr(self.robot, "set_posture_pull", None)
+            if setter is not None:
+                setter(POSTURE_JOINTS, 0.0)
         self._contact_last_print_t = 0.0
         self._ring_hist: List[Tuple[float, float, float]] = []   # (t, dq5, dq7) over the last RING_WINDOW_S
 
@@ -975,6 +990,7 @@ class Teleop:
         s.clutch, s.grip_blocked, s.raw_target, s.hold = False, True, None, False
         s.guard_trips += 1
         s.last_guard = f"{kind}: {msg}"
+        self._set_posture(False)
         print(f"[teleop] {kind.upper()} GUARD: {msg} -> clutch refused, nothing commanded; "
               "release and re-press the grip to try again")
         if stop_robot:
@@ -990,14 +1006,31 @@ class Teleop:
         da = float(np.linalg.norm(matrix_to_rotvec(T_a[:3, :3] @ T_b[:3, :3].T)))
         return dp, da
 
+    def _set_posture(self, on: bool) -> None:
+        """Clutched posture recovery: while the grip is held the robot's nullspace posture task pulls joints 5 and 7
+        toward their home angles (the hand pose is unchanged to first order: the pull lives in the redundant elbow /
+        wrist swivel); the moment the grip is released it is damping only, so nothing moves on its own. The wrist
+        wound joint 5 onto its end stop in 20 s and kept it there for 3.5 min at the station (2026-11-30 11:46)."""
+        s, cfg = self.s, self.cfg
+        on = bool(on) and cfg.posture_k > 0
+        if on == s.posture_on:
+            return
+        setter = getattr(self.robot, "set_posture_pull", None)
+        if setter is not None:
+            setter(POSTURE_JOINTS, cfg.posture_k if on else 0.0)
+        s.posture_on = on
+
     def _servo_step(self, st: Optional[Dict] = None) -> Optional[np.ndarray]:
         s, cfg = self.s, self.cfg
         with self._lock:
             holding = s.hold and not s.clutch and s.target is not None and not s.stop_requested
-            if not holding and (not s.clutch or s.raw_target is None or s.target is None):
+            clutched = s.clutch and not s.stop_requested and s.raw_target is not None and s.target is not None
+            if not holding and not clutched:
+                self._set_posture(False)
                 return None
             raw, prev = (s.target.copy() if holding else s.raw_target.copy()), s.target.copy()
             engaging = s.engage_pending and not holding
+        self._set_posture(clutched and not engaging)
         if st is None:
             t0 = time.perf_counter()
             st = self.robot.get_state()
@@ -1355,7 +1388,7 @@ class Teleop:
             hold = s.hold
             dq_frac = s.dq_frac if serving else None
             jumps, recovers, zclamps, dql = s.ctrl_jump_count, s.recover_count, s.zmin_clamp_count, s.dq_leash_count
-            fext_n, ccount, rcount = s.f_ext_n, s.contact_count, s.ring_count
+            fext_n, ccount, rcount, posture_on = s.f_ext_n, s.contact_count, s.ring_count, s.posture_on
         tnow = time.perf_counter()
         dt_ms = None if self._tick_t0 is None or self._prev_tick_t0 is None else (self._tick_t0 - self._prev_tick_t0) * 1000.0
         tick_ms = None if self._tick_t0 is None else (tnow - self._tick_t0) * 1000.0
@@ -1392,7 +1425,7 @@ class Teleop:
                dt_ms, tick_ms, ctrl_ms, self._tm.get("state_ms"), self._tm.get("servo_ms"), self._log_ms_prev,
                grip_ms, leash_mm, jumps, recovers, zclamps, dq_frac, dql,
                *(np.round(np.asarray(st["q"], dtype=float).reshape(7), 4).tolist() if st.get("q") is not None else [None] * 7),
-               leash_deg, hold, s.qlim_count, round(s.tilt_deg, 1), round(fext_n, 2), ccount, rcount]
+               leash_deg, hold, s.qlim_count, round(s.tilt_deg, 1), round(fext_n, 2), ccount, rcount, posture_on]
         t0 = time.perf_counter()
         self.logger.write(row)
         self._log_ms_prev = (time.perf_counter() - t0) * 1000.0
@@ -1414,6 +1447,7 @@ class Teleop:
             j = int(np.argmin(margin))
             qm = f" qmargin=j{j + 1}:{math.degrees(margin[j]):.0f}deg"
         ql = f" qlim=j{s.qlim_joint + 1}({s.qlim_mode})" if s.qlim_mode else ""
+        ql += " posture=j5/j7" if s.posture_on else ""
         return (f"t={t_loop:5.1f}s clutch={'ON ' if s.clutch else ('hold' if s.hold else 'off')}{'(blocked)' if s.grip_blocked else ''} "
                 f"target={tgt} actual={act} "
                 f"rot_err_deg={trv} gripper={s.gripper_jog or ('HELD' if s.gripper_closed else 'open')} w={gw:.3f} "
@@ -2674,6 +2708,11 @@ def main(argv=None) -> int:
                     help="contact leash: above this external force [N] the reference's push into the contact is scaled down "
                          "(to nothing at --contact-full-n); off while the gripper holds something; 0 disables")
     ap.add_argument("--contact-full-n", type=float, default=CONTACT_FULL_N)
+    ap.add_argument("--posture-k", type=float, default=POSTURE_K,
+                    help="clutched posture recovery: while the grip is held, the controller's nullspace posture task pulls "
+                         "joints 5 and 7 toward their home angles with this stiffness [Nm/rad] (torque-capped by the "
+                         "posture share of --tau-frac); grip released = damping only, nothing moves on its own; 0 = off "
+                         "(then the weak all-joint pull of --posture-stiffness stays on as before)")
     ap.add_argument("--ring-dq", type=float, default=RING_DQ,
                     help="wrist-ring detector: joint 5 or 7 reversing direction --ring-reversals times within 0.5 s at more "
                          "than this [rad/s] stops the controller at once; 0 disables")
@@ -2813,7 +2852,7 @@ def main(argv=None) -> int:
                        qlim_soft_deg=args.qlim_soft_deg, qlim_hard_deg=args.qlim_hard_deg, qlim_push=args.qlim_push,
                        sing_soft_deg=args.sing_soft_deg, sing_hard_deg=args.sing_hard_deg,
                        contact_n=args.contact_n, contact_full_n=args.contact_full_n,
-                       ring_dq=args.ring_dq, ring_reversals=args.ring_reversals,
+                       ring_dq=args.ring_dq, ring_reversals=args.ring_reversals, posture_k=args.posture_k,
                        k_trans=args.k_trans, k_rot=args.k_rot, headset_yaw=math.radians(args.headset_yaw),
                        ctrl_jump_m=args.ctrl_jump_m, ctrl_jump_deg=args.ctrl_jump_deg,
                        z_min=None if args.no_z_min else args.z_min, auto_recover=args.auto_recover,
@@ -2835,6 +2874,7 @@ def main(argv=None) -> int:
           f"wrist-singularity guard {args.sing_soft_deg:.0f}/{args.sing_hard_deg:.0f} deg; "
           f"contact leash {args.contact_n:.0f}-{args.contact_full_n:.0f} N; wrist-ring detector {args.ring_reversals} reversals "
           f"> {args.ring_dq:.1f} rad/s; "
+          f"clutched posture recovery {'off' if args.posture_k <= 0 or args.posture_stiffness <= 0 else f'joints 5/7 k={args.posture_k:g} Nm/rad'}; "
           f"controller jump {args.ctrl_jump_m * 1000:.0f} mm / {args.ctrl_jump_deg:.0f} deg per input tick; "
           f"z-min {'off' if args.no_z_min else f'{args.z_min:.3f} m'}; "
           f"soft-reflex auto-recover {'on' if args.auto_recover else 'off'}")
