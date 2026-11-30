@@ -463,6 +463,8 @@ class ScriptedCheckController:
         self.anchor = self.home.copy()   # hand position when the current phase started
         self.grip = False
         self.lost = False                # True: the hand teleports 60 cm mid-sweep (headset tracking lost)
+        self.asleep_s = 0.0              # the controller is untracked for this long after construction: a frozen pose
+        self.t_born = time.time()        # (0.1 mm jitter, like the Quest's parked pose) whatever the phase
         self.wrong_first = 0             # N: the first N attempts of every forward/left/up step go along the wrong axis
         self._phase_counts: Dict[str, int] = {}
         # real tracking jitters at the sub-mm level; without it the stale-pose watchdog
@@ -492,6 +494,10 @@ class ScriptedCheckController:
                 axis = 0.4 * axis + self.axes["up" if p != "up" else "forward"]
             pos += axis * self.HAND * self._ramp(t, self.reaction, 1.5)
             self.grip = True
+        elif p == "wake":
+            # wave slowly in front of the headset: a 6 cm circle, ramped in
+            wave = np.array([0.06 * math.sin(2.5 * t), 0.06 * (1 - math.cos(2.5 * t)), 0.0])
+            pos += wave * self._ramp(t, self.reaction, 0.5)
         elif p == "still":
             pass                         # hold where the hand is (jitter only)
         elif p == "sweep":
@@ -517,6 +523,9 @@ class ScriptedCheckController:
             rj = t > self.reaction
         self.pos = pos
         pose = np.eye(4)
+        if time.time() - self.t_born < self.asleep_s:          # untracked: frozen at the parked pose, 0.1 mm jitter
+            pose[:3, 3] = np.array([0.024, 0.0, -0.638]) + self.rng.normal(scale=5e-5, size=3)
+            return pose, _buttons(grip=self.grip, rj=rj, a=a, b=b)
         pose[:3, 3] = pos + self.rng.normal(scale=self.jitter, size=3)
         return pose, _buttons(grip=self.grip, rj=rj, a=a, b=b)
 
@@ -2143,10 +2152,14 @@ class AlignmentCheck:
 class TrackingCheck:
     """Prove the headset is tracking the controller before the alignment moves and before any command is possible.
 
-    oculus_reader hands over poses only (no validity flag), so this is behavioural. Two steps with the grip NOT
-    engaged: (1) hold the controller still for STILL_S: the pose stream must keep coming (>= MIN_RATE_HZ distinct
-    updates) and the position may wander at most STILL_MAX_M; (2) sweep the hand slowly ~20 cm away and back: it
-    must reach SWEEP_MIN_M and return to within RETURN_MAX_M of the start. In both steps the controller-jump guard
+    oculus_reader hands over poses only (no validity flag), so this is behavioural. Three steps with the grip NOT
+    engaged: (0) wake: wave the controller in front of the headset until it is tracked (the hand has travelled
+    WAKE_PATH_M with no jump for WAKE_QUIET_S); an untracked controller reports a frozen pose (the Quest's parked
+    pose, 0.1 mm of jitter, station 2026-11-30 11:25 and 13:1x), which used to pass the still step with "wandered
+    0 mm" and then fail the sweep the moment tracking started; (1) hold the controller still for STILL_S: the pose
+    stream must keep coming (>= MIN_RATE_HZ distinct updates), the position may wander at most STILL_MAX_M and must
+    wander at least STILL_MIN_M (a tracked hand jitters 1-5 mm; frozen = not tracked); (2) sweep the hand slowly
+    ~20 cm away and back: it must reach SWEEP_MIN_M and return to within RETURN_MAX_M of the start. In both steps the controller-jump guard
     (``--ctrl-jump-m`` per input tick, counted in ``ctrl_jump_count``) must not trip: a headset that cannot see
     the controller, or is re-solving its own position (lying on its back looking at the ceiling, lenses covered,
     just moved), teleports the controller tens of centimetres with no stall in the stream, which is exactly what
@@ -2157,6 +2170,9 @@ class TrackingCheck:
     COUNTDOWN_S = 2.0
     STILL_S = 2.0
     STILL_MAX_M = 0.010      # resting wander allowed over STILL_S (real tracking: ~1 mm)
+    STILL_MIN_M = 0.0003     # ... and required: below this the position is frozen = the controller is not tracked
+    WAKE_PATH_M = 0.10       # wake step: the hand must travel this far (tracked) ...
+    WAKE_QUIET_S = 1.5       # ... and then go this long without a tracking jump
     MIN_RATE_HZ = 20.0       # distinct pose updates per second while still (the stream runs at 30-60 Hz)
     SWEEP_MIN_M = 0.15       # the slow sweep must get at least this far from the start
     RETURN_MAX_M = 0.03      # and come back this close to it
@@ -2189,7 +2205,7 @@ class TrackingCheck:
             return int(self.tp.s.ctrl_jump_count)
 
     def _countdown(self, n: int, text: str) -> Optional[np.ndarray]:
-        print(f"\n[tracking {n}/2] {text}")
+        print(f"\n[tracking {n}/3] {text}")
         for k in range(int(round(self.COUNTDOWN_S)), 0, -1):
             print(f"   get ready... {k}")
             time.sleep(1.0)
@@ -2201,9 +2217,51 @@ class TrackingCheck:
             print("   TIMEOUT: no controller pose received")
         return hand0
 
+    def step_wake(self) -> None:
+        """Wait until the headset actually tracks the controller: the operator waves it in view until the hand has
+        travelled WAKE_PATH_M and WAKE_QUIET_S have passed since the last tracking jump (the jump is what happens
+        when tracking locks on from the parked pose). Nothing is commanded."""
+        self.tp.step_id = "track_wake"
+        print("\n[tracking 1/3] WAVE the controller slowly in front of the headset (grip NOT held; nothing is commanded) "
+              "until tracking locks on...")
+        self._phase("wake")
+        t0 = time.time()
+        while self._hand() is None and time.time() - t0 < self.timeout:
+            time.sleep(0.02)
+        last = self._hand()
+        if last is None:
+            self.results.append(StepResult("wake", None, "no controller pose"))
+            print("   TIMEOUT: no controller pose received")
+            return
+        path, jumps0, t_quiet = 0.0, self._jumps(), time.time()
+        shown = -1
+        while time.time() - t0 < self.timeout and not self.tp.s.stop_requested:
+            h = self._hand()
+            j = self._jumps()
+            if j != jumps0:                       # tracking (re)locked: the pose teleported; start the quiet clock again
+                jumps0, t_quiet, path = j, time.time(), 0.0
+            elif h is not None:
+                step = float(np.linalg.norm(h - last))
+                if step < 0.05:                   # (a jump is counted above, not as path)
+                    path += step
+            last = h if h is not None else last
+            quiet = time.time() - t_quiet
+            if path >= self.WAKE_PATH_M and quiet >= self.WAKE_QUIET_S:
+                break
+            pct = int(min(path / self.WAKE_PATH_M, 1.0) * 100)
+            if shown < 0 or pct // 25 != shown // 25:
+                shown = pct
+                print(f"   tracked travel {path * 100:.0f} / {self.WAKE_PATH_M * 100:.0f} cm")
+            time.sleep(0.02)
+        ok = path >= self.WAKE_PATH_M and time.time() - t_quiet >= self.WAKE_QUIET_S
+        msg = (f"tracking locked: {path * 100:.0f} cm of tracked travel, quiet for {time.time() - t_quiet:.1f} s" if ok else
+               f"the controller never settled into tracking ({path * 100:.0f} cm of tracked travel, {self._jumps()} jumps)")
+        self.results.append(StepResult("wake", ok, msg))
+        print(f"   {'PASS' if ok else 'FAIL'}: {msg}")
+
     def step_still(self) -> None:
         self.tp.step_id = "track_still"
-        hand0 = self._countdown(1, f"HOLD the controller still for {self.STILL_S:.0f} s (grip NOT held; nothing is commanded).")
+        hand0 = self._countdown(2, f"HOLD the controller still for {self.STILL_S:.0f} s (grip NOT held; nothing is commanded).")
         if hand0 is None:
             self.results.append(StepResult("still", None, "no controller pose"))
             return
@@ -2224,14 +2282,16 @@ class TrackingCheck:
         wander = float(np.max(np.linalg.norm(arr - arr.mean(axis=0), axis=1)))
         rate = updates / max(time.time() - t0, 1e-6)
         jumps = self._jumps() - j0
-        ok = wander <= self.STILL_MAX_M and rate >= self.MIN_RATE_HZ and jumps == 0
-        msg = f"held still: wandered {wander * 1000:.0f} mm, {rate:.0f} pose updates/s, {jumps} jumps"
+        frozen = wander < self.STILL_MIN_M
+        ok = not frozen and wander <= self.STILL_MAX_M and rate >= self.MIN_RATE_HZ and jumps == 0
+        msg = (f"position FROZEN (wandered {wander * 1000:.2f} mm): the headset is not tracking the controller"
+               if frozen else f"held still: wandered {wander * 1000:.0f} mm, {rate:.0f} pose updates/s, {jumps} jumps")
         self.results.append(StepResult("still", ok, msg))
         print(f"   {'PASS' if ok else 'FAIL'}: {msg}")
 
     def step_sweep(self) -> None:
         self.tp.step_id = "track_sweep"
-        hand0 = self._countdown(2, "Move the controller SLOWLY about 20 cm in any direction and bring it back "
+        hand0 = self._countdown(3, "Move the controller SLOWLY about 20 cm in any direction and bring it back "
                                    "(grip NOT held; nothing is commanded).")
         if hand0 is None:
             self.results.append(StepResult("sweep", None, "no controller pose"))
@@ -2271,16 +2331,18 @@ class TrackingCheck:
         print("TRACKING CHECK  (is the headset tracking the controller? nothing is commanded)")
         print("=" * 78)
         try:
-            self._with_retries(self.step_still, "hold the controller still, arm supported if it helps")
+            self.step_wake()
+            if self.results and self.results[-1].passed:
+                self._with_retries(self.step_still, "hold the controller still, arm supported if it helps")
             if self.results and self.results[-1].passed:
                 self._with_retries(self.step_sweep, "one slow move of ~20 cm out and back to where it started")
         finally:
             with tp._lock:
                 tp.s.align_mode = False
             tp.step_id = ""
-        ok = len(self.results) == 2 and all(r.passed for r in self.results)
+        ok = len(self.results) == 3 and all(r.passed for r in self.results)
         if ok:
-            print(f"[teleop] tracking OK: {self.results[0].measured}; {self.results[1].measured}")
+            print(f"[teleop] tracking OK: {self.results[0].measured}; {self.results[1].measured}; {self.results[2].measured}")
             return True
         print("!" * 78)
         print("[teleop] TRACKING FAILED - refusing to start. Measured:")
@@ -2290,7 +2352,11 @@ class TrackingCheck:
         if jumps:
             print("    The controller pose JUMPED (more than --ctrl-jump-m in one input tick) with no stall in the stream: "
                   "the headset is re-solving its own position or cannot see the controller.")
-        elif self.results and self.results[0].passed is False and "updates/s" in self.results[0].measured:
+        elif any(r.passed is False and ("FROZEN" in r.measured or "never settled" in r.measured) for r in self.results):
+            print("    The controller is not being tracked: its reported position is frozen (the Quest's parked pose). "
+                  "Wear the headset, or point it at the controller, and wave the controller in its view; the ring and "
+                  "the controller's LEDs must be visible to the headset cameras.")
+        elif any(r.passed is False and "updates/s" in r.measured for r in self.results):
             print("    The controller wandered while held still, or the pose stream is too slow: the headset is not "
                   "tracking it steadily.")
         elif len(self.results) == 2:

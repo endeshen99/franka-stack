@@ -288,7 +288,51 @@ def test_tracking_check_passes_with_a_steadily_tracked_controller_and_commands_n
     ok, out, servo_calls, tp = _run_tracking()
     assert ok, out
     assert servo_calls == [] and tp.s.latch_count == 0 and not tp.s.align_mode
-    assert out.count("PASS") == 2 and "tracking OK" in out and tp.s.ctrl_jump_count == 0
+    assert out.count("PASS") == 3 and "tracking OK" in out and tp.s.ctrl_jump_count == 0
+    assert "tracking locked" in out and out.index("WAVE the controller") < out.index("HOLD the controller still")
+
+
+def test_tracking_check_waits_for_an_asleep_controller_to_be_tracked():
+    """Station 2026-11-30: an untracked controller reports the parked pose with 0.1 mm of jitter; the still step
+    used to pass on it ("wandered 0 mm") and the sweep then failed on the lock-on jump. The wake step now waits."""
+    robot = FakeRobot(verbose=False).connect()
+    ctrl = T.ScriptedCheckController(reaction_s=0.1)
+    ctrl.asleep_s = 1.5                                      # frozen for the first 1.5 s, then tracked (one jump)
+    tp = T.Teleop(robot, ctrl, T.TeleopConfig(axis_map=T.BESIDE_AXIS_MAP, input_hz=120.0), verbose=False)
+    T.TrackingCheck.COUNTDOWN_S = 0.0
+    T.TrackingCheck.STILL_S = 0.5
+    tp.start()
+    try:
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            ok = T.TrackingCheck(tp, timeout=10.0).run()
+    finally:
+        tp.shutdown()
+    out = buf.getvalue()
+    assert ok, out
+    assert tp.s.ctrl_jump_count >= 1 and "tracking locked" in out and "FROZEN" not in out
+
+
+def test_tracking_still_step_fails_on_a_frozen_pose():
+    robot = FakeRobot(verbose=False).connect()
+    ctrl = T.ScriptedCheckController(reaction_s=0.1)
+    ctrl.asleep_s = 60.0                                     # never tracked
+    tp = T.Teleop(robot, ctrl, T.TeleopConfig(axis_map=T.BESIDE_AXIS_MAP, input_hz=120.0), verbose=False)
+    T.TrackingCheck.COUNTDOWN_S = 0.0
+    T.TrackingCheck.STILL_S = 0.5
+    tp.start()
+    try:
+        chk = T.TrackingCheck(tp, timeout=2.0)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            chk.step_still()                                  # the still step alone, as the old check ran it
+            chk.results.clear()
+            ok = chk.run()                                    # the full check: the wake step times out first
+    finally:
+        tp.shutdown()
+    out = buf.getvalue()
+    assert "FROZEN" in out and "wandered 0." in out
+    assert not ok and "never settled" in out and "not being tracked" in out
 
 
 def test_tracking_check_fails_when_the_controller_teleports_mid_sweep():

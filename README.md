@@ -223,6 +223,11 @@ measured EE pose are latched as a pair; the target is the latched EE pose plus t
   the slow homing move: `robot.home()` as a blocking JointMotion at `--home-dyn 0.5` x `--robot-dyn` (0.05 of
   full dynamics by default). `--home-confirm` asks instead (Enter to continue, `q` quits with exit code 4,
   nothing moved). The home check that follows is satisfied by it. This moves the arm: hand on the E-stop.
+* Tracking wake step: the tracking check now starts by asking you to wave the controller in front of the headset
+  until it is tracked (10 cm of tracked travel, then 1.5 s with no tracking jump), and the hold-still step fails
+  on a frozen position (less than 0.3 mm of wander: a tracked hand jitters 1-5 mm). An untracked Quest controller
+  reports its parked pose with 0.1 mm of jitter, which used to pass the still step as "wandered 0 mm" and then
+  fail the sweep the moment tracking locked on; that was the most common stall at startup on 2026-11-30.
 * Tracking check (default with a real controller; `--no-tracking-check` skips): before the alignment moves,
   hold the controller still for 2 s (at most 1 cm of wander, a live stream) and sweep it slowly about 20 cm
   and back (must return within 3 cm, no controller-jump trips). oculus_reader gives poses only, no validity
