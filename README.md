@@ -37,7 +37,7 @@ stack on a laptop without franky.
 | `real2sim/calibration.json` | Written by calibrate.py: `<serial>_left: {pose, timestamp}` (DROID), `matrices`, `history`, `board`, `sim`. |
 | `tests/test_calibrate.py` | Hand-eye solvers on synthetic motions, Euler convention, board/marker detection, the fake rig end to end (wrist, shoulder, from-board, touch), residual refusal, calibration.json format/history, `--apply-to-sim`, board PDF. |
 | `tests/test_calibrate_mujoco.py` | `--fake --fake-renderer mujoco` (board textured into the MuJoCo scene); needs an OpenGL context, skipped without one. |
-| `scripts/cam_stream.py` | Browser preview of both cameras on one page (`:8080`): ZED left | depth and D405 colour | depth as MJPEG streams, `/status` for frame counters. Falls back to the ZED's UVC image (no depth) when `pyzed` does not match the installed SDK; picks a D405 mode the USB link allows. Holds both cameras while it runs. |
+| `scripts/cam_stream.py` | Browser preview of both cameras on one page (`:8080`): ZED left | depth and D405 colour | depth as MJPEG streams, `/status` for frame counters. ZED depth via `pyzed` (SDK depth mode `--zed-depth`, default `performance`), with a UVC fallback (no depth) when `pyzed` does not match the installed SDK; picks the best D405 mode the USB link allows. Holds both cameras while it runs. |
 | `scripts/quest_awake.sh` | Keeps the Meta Quest awake for a teleop session: `adb devices` check (fails if none usable), the four `adb shell settings`/`am broadcast` commands, then `dumpsys power` must say `mWakefulness=Awake`. |
 | `tests/test_gripper_poller.py` | `FrankaArm` gripper thread: `get_state()` < 2 ms with an 80 ms stub width read, commands dispatched off the caller's thread, results cached, clean shutdown; tau_frac 1.5 bounds. |
 | `tests/test_teleop_leash_timing.py` | Baked impedance defaults, `--leash-m` hold-back behaviour, the joint-velocity leash, per-tick timing columns and stall attribution in the tracking report, `scripts/quest_awake.sh` against a fake `adb`. |
@@ -156,13 +156,16 @@ measured EE pose are latched as a pair; the target is the latched EE pose plus t
   end at table height; the velocity leash held it 121 ticks but it still drifted 6 deg past the limit and a
   0.07 rad/s twitch tripped the reflex. The status shows `tilt=NNdeg` (hand from vertical) and
   `qlim=jN(hold|push)`; the report counts the guard's ticks.
-* Wrist-singularity guard (`--sing-soft-deg 30 --sing-hard-deg 20`; 0 disables): the same mechanism keeps
+* Wrist-singularity guard (`--sing-soft-deg 20 --sing-hard-deg 10`; 0 disables): the same mechanism keeps
   joint 6 away from 0 and 180 deg, where the axes of joints 5 and 7 line up and the wrist loses a direction. Near
   there the spring's moment pumps a 5-against-7 swing that hardly moves the hand and nothing damps it: on
   2026-11-30 (10:13) at q6 = 158 deg, with the orientation error pinned at the 10 deg clip, the swing grew at
   7 Hz to 3.3 rad/s on joint 7 within half a second and Ende hit the E-stop. Status/log modes `sing-hold` /
-  `sing-push`; the message says to untwist the wrist toward its home attitude. Replaying that log through the
-  guard: hold from 14.9 s (q6 = 150 deg), push from 160 deg, a second before the swing began.
+  `sing-push`; the message says to untwist the wrist toward its home attitude. Inside the soft margin the rotation
+  leash also shrinks, to 30 % of `--leash-deg` (3 deg) at the hard margin, which caps the spring moment that fed the
+  swing. The margins are narrow on purpose: with a vertical gripper low and close to the base, joint 6 sits near
+  160 deg on this table, and the first setting (30/20) held the wrist for 795 ticks of the 10:27 run so the hand
+  could not be tilted; 20/10 leaves that posture alone and acts from 160 deg (hold) and 170 deg (push).
 * Joint-velocity leash (`--dq-leash-start 0.5 --dq-leash-full 0.8`; 0 disables): every servo tick reads the
   joint positions and velocities and computes each joint's velocity limit in its direction of motion from
   libfranka's FR3 envelope (`robot.fr3_joint_velocity_limits`: nominally 2.62-5.26 rad/s, shrinking to zero at
@@ -226,7 +229,7 @@ Options: `--pos-scale 0.75 --rot-scale 1.0 --alpha 0.3 --max-speed-mps 0.6 --max
 --servo-mode impedance|pose --k-trans 600 --k-rot 30 --tau-frac 1.5 --error-clip-m 0.03 --error-clip-deg 10
 --posture-stiffness 2 --gripper-force 30 --open-width 0.08 --gripper-speed 0.1 --gripper-jog-speed 0.010 --gripper-jog-segment-mm 15 --gripper-tap-s 0.15
 --engage-max-m 0.05 --engage-max-deg 30
---track-max-m 0.10 --track-max-deg 45 --leash-m 0.03 --leash-deg 10 --qlim-soft-deg 15 --qlim-hard-deg 5 --qlim-push 0.1 --sing-soft-deg 30 --sing-hard-deg 20 --dq-leash-start 0.5 --dq-leash-full 0.8 --ctrl-jump-m 0.05 --ctrl-jump-deg 20 --z-min 0.01
+--track-max-m 0.10 --track-max-deg 45 --leash-m 0.03 --leash-deg 10 --qlim-soft-deg 15 --qlim-hard-deg 5 --qlim-push 0.1 --sing-soft-deg 20 --sing-hard-deg 10 --dq-leash-start 0.5 --dq-leash-full 0.8 --ctrl-jump-m 0.05 --ctrl-jump-deg 20 --z-min 0.01
 --auto-recover --home-tol-deg 5 --home-dyn 0.5`
 (600/30 and posture 2 are the 4-DOF settings proven on the arm 2026-10-29, `logs/teleop_dof4_tau10_k600_1554.csv`,
 at tau_frac 1.0; the default was raised to 1.5 the same evening, see "Commanded-torque budget")

@@ -241,7 +241,9 @@ def main() -> int:
     ap.add_argument("--port", type=int, default=8080)
     ap.add_argument("--no-zed", action="store_true", help="do not open the ZED (leave it for another process)")
     ap.add_argument("--no-wrist", action="store_true", help="do not open the RealSense")
-    ap.add_argument("--zed-depth", default="neural_light", help="ZED depth mode: none, performance, neural_light, neural")
+    ap.add_argument("--zed-depth", default="performance",
+                    help="ZED depth mode: none, performance, quality, neural_light, neural (the neural modes optimise their "
+                         "model on first use, which can take minutes and needs write access to the SDK's resources)")
     ap.add_argument("--wrist-max-m", type=float, default=1.0, help="far end of the wrist depth colour map [m] (D405 ideal range 7-50 cm; 1 m shows the table from home)")
     ap.add_argument("--fps", type=float, default=15.0, help="encode at most this many frames/s per camera")
     args = ap.parse_args()

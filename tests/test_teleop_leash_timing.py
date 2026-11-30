@@ -357,25 +357,30 @@ def test_joint_limit_guard_holds_then_pushes_out_and_never_touches_the_way_out()
 
 def test_wrist_singularity_guard_keeps_joint_6_away_from_0_and_180_deg():
     robot, ctrl, tp = make(k_trans=600.0, k_rot=30.0, qlim_soft_deg=15.0, qlim_hard_deg=5.0, qlim_push=0.1,
-                           sing_soft_deg=30.0, sing_hard_deg=20.0)
+                           sing_soft_deg=20.0, sing_hard_deg=10.0)
     K = np.array([600.0] * 3 + [30.0] * 3)
     def tau(lead, q, j):
         return float(R.fr3_jacobian(q)[:, j] @ (K * lead))
     # home (q6 = 90 deg): untouched
     lead = np.array([0.02, 0.0, 0.0, 0.0, 0.1, 0.0])
     assert tp._joint_limit_guard(lead.copy(), T.HOME_Q.copy())[1:] == (-1, "")
-    # the 2026-11-30 10:13 configuration: q6 22 deg below 180 (inside soft 30, outside hard 20): a lead that drives
-    # joint 6 further up keeps (1 - (30 - 22) / (30 - 20)) = 1/5 of its torque, the other way is untouched
-    q = T.HOME_Q.copy(); q[3] = -2.65; q[4] = -0.75; q[5] = math.pi - math.radians(22.0); q[6] = 0.43
+    # the 2026-11-30 10:27 working posture, q6 = 160 deg (20 deg out): untouched, the margins start there
+    q = T.HOME_Q.copy(); q[3] = -2.65; q[4] = -0.75; q[5] = math.pi - math.radians(20.0); q[6] = 0.43
+    u = R.fr3_jacobian(q)[:, 5]
+    lead_in = 0.02 * u / np.linalg.norm(u)
+    assert tp._joint_limit_guard(lead_in.copy(), q)[1:] == (-1, "")
+    # 15 deg below 180 (inside soft 20, outside hard 10): a lead that drives joint 6 further up keeps
+    # (1 - (20 - 15) / (20 - 10)) = 1/2 of its torque, the other way is untouched
+    q[5] = math.pi - math.radians(15.0)
     u = R.fr3_jacobian(q)[:, 5]
     lead_in = 0.02 * u / np.linalg.norm(u)
     assert tau(lead_in, q, 5) > 0
     out, j, mode = tp._joint_limit_guard(lead_in.copy(), q)
-    assert j == 5 and mode == "sing-hold" and np.isclose(tau(out, q, 5), 0.2 * tau(lead_in, q, 5), rtol=1e-6)
+    assert j == 5 and mode == "sing-hold" and np.isclose(tau(out, q, 5), 0.5 * tau(lead_in, q, 5), rtol=1e-6)
     out, j, mode = tp._joint_limit_guard(-lead_in.copy(), q)
     assert mode == "" and np.array_equal(out, -lead_in)
-    # 18 deg below 180: pushed down with 0.1 x 12 Nm whatever the hand asks; 8 deg above 180: pushed up
-    q[5] = math.pi - math.radians(18.0)
+    # 8 deg below 180: pushed down with 0.1 x 12 Nm whatever the hand asks; 8 deg above 180: pushed up
+    q[5] = math.pi - math.radians(8.0)
     for lead in (lead_in, -lead_in, np.zeros(6)):
         out, j, mode = tp._joint_limit_guard(lead.copy(), q)
         assert j == 5 and mode == "sing-push" and np.isclose(tau(out, q, 5), -1.2, rtol=1e-6)
@@ -389,14 +394,73 @@ def test_wrist_singularity_guard_keeps_joint_6_away_from_0_and_180_deg():
     q[5] = -math.radians(8.0)
     out, j, mode = tp._joint_limit_guard(np.zeros(6), q)
     assert mode == "sing-push" and np.isclose(tau(out, q, 5), -1.2, rtol=1e-6)
-    # a real position limit that is deeper wins: joint 4 at 2 deg from its lower limit beats q6 at 25 deg from 180
-    q = T.HOME_Q.copy(); q[3] = R.FR3_Q_MIN[3] + math.radians(2.0); q[5] = math.pi - math.radians(25.0)
+    # a real position limit that is deeper wins: joint 4 at 2 deg from its lower limit beats q6 at 17 deg from 180
+    q = T.HOME_Q.copy(); q[3] = R.FR3_Q_MIN[3] + math.radians(2.0); q[5] = math.pi - math.radians(17.0)
     out, j, mode = tp._joint_limit_guard(np.zeros(6), q)
     assert j == 3 and mode == "push"
     # off
     _, _, tp_off = make(sing_soft_deg=0.0, qlim_soft_deg=0.0)
     q = T.HOME_Q.copy(); q[5] = math.pi - math.radians(8.0)
     assert tp_off._joint_limit_guard(lead.copy(), q)[1:] == (-1, "")
+
+
+class QFake(DqFake):
+    """DqFake whose reported joint positions are set by the test as well."""
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.q_override = None
+
+    def get_state(self):
+        st = super().get_state()
+        if self.q_override is not None:
+            st["q"] = np.asarray(self.q_override, dtype=float).copy()
+        return st
+
+
+def test_rotation_leash_shrinks_next_to_the_wrist_singularity():
+    robot = QFake(verbose=False, servo_alpha=0.1).connect()
+    robot, ctrl, tp = make(robot, dof=6, rot_scale=1.0, max_step_deg=90.0, leash_deg=10.0,
+                           sing_soft_deg=20.0, sing_hard_deg=10.0, qlim_soft_deg=0.0)
+    tp._joint_limit_guard = lambda lead6, q: (lead6, -1, "")     # the guard's own push is tested elsewhere
+    engage(ctrl, tp)
+    c, s_ = math.cos(math.radians(30)), math.sin(math.radians(30))
+    ctrl.pose[:3, :3] = np.array([[c, -s_, 0], [s_, c, 0], [0, 0, 1]]) @ ctrl.pose[:3, :3]   # 30 deg turn of the hand
+    tp._input_step(time.time())
+
+    def lead_deg():
+        actual = robot.get_state()["ee_pose"].copy()
+        new = tp._servo_step()
+        return math.degrees(np.linalg.norm(T.matrix_to_rotvec(new[:3, :3] @ actual[:3, :3].T)))
+
+    q = T.HOME_Q.copy()
+    robot.q_override = q                       # q6 = 90 deg: the plain 10 deg leash
+    assert np.isclose(lead_deg(), 10.0, atol=1e-6)
+    q[5] = math.pi - math.radians(15.0)        # 15 deg out: half way between soft and hard -> 5 deg
+    robot.q_override = q
+    assert np.isclose(lead_deg(), 5.0, atol=1e-6)
+    q[5] = math.pi - math.radians(6.0)         # inside the hard margin: the 30 % floor, 3 deg
+    robot.q_override = q
+    assert np.isclose(lead_deg(), 3.0, atol=1e-6)
+    q[5] = math.radians(12.0)                  # the other singular value, q6 = 0: 12 deg out -> 2 deg of 10 -> 20 % -> floor 30 %
+    robot.q_override = q
+    assert np.isclose(lead_deg(), 3.0, atol=1e-6)
+
+
+def test_logger_never_overwrites_a_log_that_has_data(tmp_path):
+    path = str(tmp_path / "run.csv")
+    with open(path, "w") as fh:
+        fh.write("t,step\n1,x\n")
+    lg = T.TeleopLogger(path)
+    lg.close()
+    assert lg.path == str(tmp_path / "run_2.csv") and open(path).read() == "t,step\n1,x\n"
+    lg2 = T.TeleopLogger(path)                 # run_2 now exists (header) -> the next free name
+    assert lg2.path == str(tmp_path / "run_3.csv")
+    lg2.close()
+    empty = str(tmp_path / "empty.csv")
+    open(empty, "w").close()
+    lg3 = T.TeleopLogger(empty)                # an empty file is simply taken
+    assert lg3.path == empty
+    lg3.close()
 
 
 def test_joint_limit_guard_acts_in_the_servo_step_and_is_logged(tmp_path):

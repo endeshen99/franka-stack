@@ -88,10 +88,14 @@ the limit, the lead is adjusted so the spring pushes the joint OUT with ``qlim_p
 2026-11-29 15:24: the hand was tilted from vertical to 79 deg over the session (6-DOF), which puts joint 6 at
 its range end at table height; the velocity leash held it 121 ticks but the joint still drifted 6 deg past the
 limit and a 0.07 rad/s twitch tripped the reflex. The status shows ``tilt`` (hand from vertical) and ``qlim``.
-The same guard keeps joint 6 away from 0 and 180 deg (``--sing-soft-deg`` 30, ``--sing-hard-deg`` 20), the wrist
+The same guard keeps joint 6 away from 0 and 180 deg (``--sing-soft-deg`` 20, ``--sing-hard-deg`` 10), the wrist
 singularity where joints 5 and 7 line up: station 2026-11-30 10:13, at q6 = 158 deg with the orientation error
 pinned at the clip, joints 5 and 7 swung against each other at 7 Hz with growing amplitude (3.3 rad/s on joint 7,
-the hand hardly moving) until the E-stop; modes ``sing-hold`` / ``sing-push`` in the status and log.
+the hand hardly moving) until the E-stop; modes ``sing-hold`` / ``sing-push`` in the status and log. Inside the
+soft margin the rotation leash also shrinks (to ``SING_ROT_MIN`` x ``--leash-deg`` at the hard margin), which caps
+the moment that fed the swing. The margins are narrow on purpose: a vertical gripper low and close to the base
+needs q6 around 160 deg on this table (10:27 run: with 30/20 the guard held the wrist for 795 ticks and the
+operator could not tilt the hand).
 
 Guards
 ------
@@ -203,9 +207,13 @@ DQ_LEASH_START = 0.5         # --dq-leash-start: fraction of a joint's velocity 
 QLIM_SOFT_DEG = 15.0         # --qlim-soft-deg: a joint this close to a position limit stops being pushed toward it ...
 QLIM_HARD_DEG = 5.0          # --qlim-hard-deg: ... fully here, and from here on it is pushed back out
 QLIM_PUSH = 0.1              # --qlim-push: the push-out torque as a fraction of the joint's rated torque (FR3_TAU_MAX)
-SING_SOFT_DEG = 30.0         # --sing-soft-deg: joint 6 this close to 0 or 180 deg (joints 5 and 7 aligned: the wrist
-SING_HARD_DEG = 20.0         # singularity) is no longer pushed closer ... and from --sing-hard-deg on it is pushed away
-                             # (the 2026-11-30 swing started 22 deg out, so the push begins well before that)
+SING_SOFT_DEG = 20.0         # --sing-soft-deg: joint 6 this close to 0 or 180 deg (joints 5 and 7 aligned: the wrist
+SING_HARD_DEG = 10.0         # singularity) is no longer pushed closer ... and from --sing-hard-deg on it is pushed away.
+                             # A vertical gripper low and close to the base needs q6 ~ 160 deg on this table (10:27 run:
+                             # 30/20 held the wrist 795 ticks and the operator could not tilt it), so the margins are
+                             # narrow and the energy source is handled separately: see SING_ROT_MIN.
+SING_ROT_MIN = 0.3           # inside the soft margin the rotation leash shrinks linearly to this fraction of --leash-deg
+                             # at the hard margin (10 -> 3 deg), capping the spring moment that pumped the 10:13 swing
 DQ_LEASH_FULL = 0.8          # --dq-leash-full: fraction at which the reference is placed on the arm (zero lead)
 MAX_SPEED_MPS = 0.6          # --max-speed-mps: commanded target speed cap, applied per servo tick (20 mm at 30 Hz)
 POS_SCALE = 0.75             # --pos-scale: hand displacement -> EE displacement (0.5 until 2026-10-29)
@@ -517,6 +525,15 @@ class TeleopLogger:
     def __init__(self, path: str) -> None:
         self.path = os.path.abspath(path)
         os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
+        # never overwrite a log that has data (a re-run with the same --log path, e.g. pasted from the scrollback,
+        # emptied logs/teleop_coffee_1027.csv on 2026-11-30): take the next free _2, _3, ... name instead
+        if os.path.exists(self.path) and os.path.getsize(self.path) > 0:
+            root, ext = os.path.splitext(self.path)
+            n = 2
+            while os.path.exists(f"{root}_{n}{ext}") and os.path.getsize(f"{root}_{n}{ext}") > 0:
+                n += 1
+            print(f"[teleop] {self.path} already has data; logging to {root}_{n}{ext} instead")
+            self.path = f"{root}_{n}{ext}"
         self._f = open(self.path, "w", newline="")
         self._w = csv.writer(self._f)
         self._w.writerow(self.COLUMNS)
@@ -1020,12 +1037,22 @@ class Teleop:
             if dist > cfg.leash_m:
                 held = dist - cfg.leash_m
                 new[:3, 3] = actual[:3, 3] + ahead * (cfg.leash_m / dist)
-        # rotation leash: the commanded orientation may never lead the measured one by more than leash_deg
+        # rotation leash: the commanded orientation may never lead the measured one by more than leash_deg. Near the
+        # wrist singularity (joint 6 within sing_soft_deg of 0 / 180 deg) the allowance shrinks to SING_ROT_MIN of
+        # that at the hard margin: a saturated spring moment is what fed the joint-5/7 swing there (2026-11-30 10:13)
         held_deg = 0.0
+        q_now = st.get("q")
+        sing_scale = 1.0
+        if cfg.sing_soft_deg > 0 and q_now is not None:
+            q6 = float(np.asarray(q_now, dtype=float).reshape(7)[5])
+            s_soft, s_hard = math.radians(cfg.sing_soft_deg), math.radians(min(cfg.sing_hard_deg, cfg.sing_soft_deg))
+            s_margin = min(abs(q6), abs(q6 - math.pi))
+            if s_margin < s_soft:
+                sing_scale = max(SING_ROT_MIN, (s_margin - s_hard) / max(s_soft - s_hard, 1e-9))
         if cfg.leash_deg > 0:
             rv_lead = matrix_to_rotvec(new[:3, :3] @ actual[:3, :3].T)
             lead = float(np.linalg.norm(rv_lead))
-            max_lead = math.radians(cfg.leash_deg)
+            max_lead = math.radians(cfg.leash_deg * sing_scale)
             if lead > max_lead:
                 held_deg = math.degrees(lead - max_lead)
                 new[:3, :3] = rotvec_to_matrix(rv_lead * (max_lead / lead)) @ actual[:3, :3]

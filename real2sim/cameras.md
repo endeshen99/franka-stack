@@ -7,7 +7,7 @@ home since 2026-10-30 (see `notes/handover.md`); the Mac is a pull-only viewer a
 | Role | Model | Serial | Firmware | Mount | Interface | Software |
 | --- | --- | --- | --- | --- | --- | --- |
 | shoulder (tabletop) | Stereolabs ZED 2i | 38898172 | 1523 | fixed on the table, looking at the workspace; pose nominal in `sim/scenes/table_cup.xml` until calibrated | USB 3 | ZED SDK + `pyzed` (wheel built for the venv's Python 3.14) |
-| wrist | Intel RealSense D405 | 412622272773 | 5.13.0.55 | under the hand, looking along the approach axis; pose pending calibration | USB 3 | `pyrealsense2` in `.venv` |
+| wrist | Intel RealSense D405 | 412622272773 | 5.13.0.55 | under the hand, looking along the approach axis; pose pending calibration | USB 3 (check `usb_type_descriptor`: a USB 2 port silently limits it) | `pyrealsense2` in `.venv` |
 
 ZED 2i left camera intrinsics at HD720 (1280x720), from the SDK's `calibration_parameters.left_cam`:
 fx = fy = 534.636, cx = 636.004, cy = 365.374 (rectified, zero distortion). Other modes scale with the
@@ -23,11 +23,13 @@ the real rig yet (2026-10-30). See the README section "Camera hand-eye calibrati
 Only one process may hold a camera at a time (`pgrep -af 'zed|cam_stream'`; `scripts/cam_stream.py` is the preview
 server for both cameras and holds them while it runs; `scripts/zed_stream.py` is the older ZED-only one).
 
-State on 2026-11-30: the ZED SDK on nt-box is 5.5.1 (updated 2026-11-09) while the `pyzed` wheel in `.venv` was
-built on 2026-10-29 against 5.1, so `import pyzed.sl` fails with an undefined-symbol error; `cam_stream.py` and
-`cameras.py` use the UVC path (left image, no SDK depth) until the wheel is rebuilt for 5.5.1. The D405 is plugged
-into a USB 2 port (`usb_type_descriptor` 2.1): colour + depth run at 640x480 @ 30 fps there; a USB 3 port gives the
-full 848x480/1280x720 modes.
+`pyzed` must match the installed ZED SDK: the SDK on nt-box went to 5.5.1 on 2026-11-09 and the 5.1 wheel built
+on 2026-10-29 then failed to import (undefined symbol). Fixed 2026-11-30 with Stereolabs' prebuilt wheel for
+Python 3.14, `https://download.stereolabs.com/zedsdk/5.5/whl/linux_x86_64/pyzed-5.5-cp314-cp314-linux_x86_64.whl`
+(`pip install --no-deps --force-reinstall` into `.venv`); after the next SDK update, repeat with the matching
+`<major>.<minor>` in the URL. `cam_stream.py` falls back to the UVC image (no depth) if the import fails again. The
+D405 was on a USB 2 port that morning (`usb_type_descriptor` 2.1: 640x480 @ 30 max for colour + depth); it is on a
+USB 3.2 link since, which gives the 848x480 and 1280x720 modes.
 
 ---
 

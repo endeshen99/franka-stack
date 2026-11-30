@@ -236,6 +236,13 @@ cannot see; the 30 Hz reference updates feed it.
 
 Fix (same commit): the Jacobian joint-limit guard treats q6 = 0 and q6 = 180 deg as barriers
 (`--sing-soft-deg 30 --sing-hard-deg 20`): inside 30 deg the toward-singularity moment is scaled down, from 20 deg
-on joint 6 is pushed away with 1.2 Nm whatever the hand asks; status/log modes `sing-hold` / `sing-push`. Replaying
-the log: hold from 14.9 s (150 deg), push from 160 deg, a second before the swing began. Operator side: approach
-handles with the wrist near its home attitude instead of twisting into them.
+on joint 6 is pushed away with 1.2 Nm whatever the hand asks; status/log modes `sing-hold` / `sing-push`.
+
+Second run (10:27, margins 30/20): no swing, but working low and close to the base (x 0.39-0.45 m, z 0.10-0.20 m)
+with a vertical gripper puts q6 at 159-161 deg on this table, so the guard held or pushed for 795 ticks and the
+operator could not tilt the hand ("couldn't lift my wrist"). That posture is the normal one for cups on this table,
+so the margins went to 20/10 (hold from 160 deg, push from 170) and the energy source is handled instead: inside
+the soft margin the rotation leash shrinks to 30 % of `--leash-deg` (3 deg) at the hard margin, which caps the
+spring moment at ~1.6 Nm there. Operator side: approach handles with the wrist near its home attitude instead of
+twisting into them. (The 10:27 log itself was lost: a re-run with the same `--log` path truncated it; the logger
+now takes a `_2` name instead of overwriting a log with data.)
