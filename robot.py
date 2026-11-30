@@ -568,6 +568,8 @@ class FrankaArm:
             "ee_quat": quat,  # xyzw
             "q": np.asarray(s.q, dtype=float).reshape(7),
             "dq": np.asarray(s.dq, dtype=float).reshape(7),
+            # estimated external force on the EE [N], base frame (libfranka O_F_ext_hat_K; includes a held load)
+            "f_ext": np.asarray(s.O_F_ext_hat_K, dtype=float).reshape(6)[:3],
             "gripper_width": self.gripper_width,
             "robot_time": s.time.to_sec(),
             "timestamp": time.time(),
@@ -1045,6 +1047,7 @@ class FakeRobot:
         self._ip = None
         self._q = HOME_Q.copy()
         self._dq = np.zeros(7)
+        self._f_ext = np.zeros(3)        # tests set this to fake a contact
         self._pose = HOME_POSE.copy()
         self._target_pose = HOME_POSE.copy()
         self._gripper_width = 0.08
@@ -1089,6 +1092,7 @@ class FakeRobot:
             "ee_quat": quat,
             "q": self._q.copy(),
             "dq": self._dq.copy(),
+            "f_ext": np.asarray(self._f_ext, dtype=float).reshape(3).copy(),
             "gripper_width": self.gripper_width,
             "robot_time": time.time() - self._t0,
             "timestamp": time.time(),

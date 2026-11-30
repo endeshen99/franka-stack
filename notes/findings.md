@@ -246,3 +246,13 @@ the soft margin the rotation leash shrinks to 30 % of `--leash-deg` (3 deg) at t
 spring moment at ~1.6 Nm there. Operator side: approach handles with the wrist near its home attitude instead of
 twisting into them. (The 10:27 log itself was lost: a re-run with the same `--log` path truncated it; the logger
 now takes a `_2` name instead of overwriting a log with data.)
+
+Third run (10:35, margins 20/10): the same swing at q6 = 156 deg, outside the band, ending in `cartesian_reflex` +
+`tau_J_range_violation`. Both logs show the trigger: for 1-2 s before the swing the target sat 15-30 mm *below* a
+hand that did not descend (the spring at its 16 N clip), tilt 25-50 deg, then the error collapsed while joint 7
+rolled 40 deg in a second, then the ring. Ende confirmed: he was pressing the kettle's power switch near its base
+with the tilted gripper both times. Contact + slip, not the singularity, is the trigger; the band is now 12/6 (the
+10:39 run showed far-and-low work needs q6 = 166-168 deg) and the fixes are on the contact side: a contact leash on
+the external-force estimate (push into the contact scaled from 8 N to nothing at 16 N, off while holding a load)
+and a wrist-ring detector (joint 5/7 reversing 3x within 0.5 s above 1 rad/s stops the controller; one tick before
+the 10:35 reflex on replay).

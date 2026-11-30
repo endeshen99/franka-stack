@@ -396,12 +396,15 @@ class SimRobot:
         Includes forces transmitted through a held object (its weight, and the reaction when it is pressed
         onto something), like the real arm's O_F_ext_hat_K."""
         with self._lock:
-            m, d = self.model, self.data
-            mujoco.mj_rnePostConstraint(m, d)
-            f = np.zeros(3)
-            for name in ("hand/hand", "hand/left_finger", "hand/right_finger"):
-                f += d.cfrc_ext[m.body(name).id][3:6]
-            return f
+            return self._ext_force_locked()
+
+    def _ext_force_locked(self) -> np.ndarray:
+        m, d = self.model, self.data
+        mujoco.mj_rnePostConstraint(m, d)
+        f = np.zeros(3)
+        for name in ("hand/hand", "hand/left_finger", "hand/right_finger"):
+            f += d.cfrc_ext[m.body(name).id][3:6]
+        return f
 
     def body_pos(self, name: str) -> np.ndarray:
         with self._lock:
@@ -501,6 +504,7 @@ class SimRobot:
                 "ee_quat": quat,   # xyzw
                 "q": self.data.qpos[self.arm_qadr].copy(),
                 "dq": self.data.qvel[self.arm_dadr].copy(),
+                "f_ext": self._ext_force_locked(),
                 "gripper_width": self.gripper_width,
                 "robot_time": self.sim_time,
                 "timestamp": time.time(),

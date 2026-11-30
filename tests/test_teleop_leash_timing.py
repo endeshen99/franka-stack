@@ -463,6 +463,91 @@ def test_logger_never_overwrites_a_log_that_has_data(tmp_path):
     lg3.close()
 
 
+def test_contact_leash_scales_the_push_into_a_contact_and_leaves_everything_else_alone():
+    robot = DqFake(verbose=False, servo_alpha=0.1).connect()
+    robot, ctrl, tp = make(robot, pos_scale=1.0, leash_m=0.0, max_step_m=1.0, dq_leash_start=0.0, qlim_soft_deg=0.0,
+                           sing_soft_deg=0.0, contact_n=8.0, contact_full_n=16.0)
+    engage(ctrl, tp)
+    ee0 = robot.get_state()["ee_pose"][:3, 3].copy()
+    ctrl.pose[:3, 3] += [-0.02, -0.02, 0.0]    # hand: 2 cm to the left (headset -x) and 2 cm down (headset -y)
+    tp._input_step(time.time())
+    # no contact: the whole lead goes through
+    robot._f_ext = np.zeros(3)
+    new = tp._servo_step()
+    lead = new[:3, 3] - robot.get_state()["ee_pose"][:3, 3]
+    assert lead[2] < -0.015 and tp.s.contact_scale == 1.0 and tp.s.contact_count == 0 and tp.s.f_ext_n == 0.0
+    # the table pushes UP on the hand with 12 N (half way between 8 and 16): the downward part of the lead is halved,
+    # the lateral part is untouched
+    robot._f_ext = np.array([0.0, 0.0, 12.0])
+    ee = robot.get_state()["ee_pose"][:3, 3].copy()
+    tp._input_step(time.time())
+    new = tp._servo_step()
+    full = tp.s.raw_target[:3, 3] - ee               # the unscaled lead this tick (alpha 1, no leash, no caps)
+    lead = new[:3, 3] - ee
+    assert np.isclose(tp.s.contact_scale, 0.5, atol=1e-6) and tp.s.contact_count == 1 and np.isclose(tp.s.f_ext_n, 12.0)
+    assert lead[2] < 0 and np.isclose(lead[2], 0.5 * full[2], atol=1e-9)
+    assert np.isclose(lead[0], full[0], atol=1e-9) and np.isclose(lead[1], full[1], atol=1e-9)
+    # 20 N: the push is removed entirely (the command sits on the measured z), lateral still free
+    robot._f_ext = np.array([0.0, 0.0, 20.0])
+    ee = robot.get_state()["ee_pose"][:3, 3].copy()
+    tp._input_step(time.time())
+    new = tp._servo_step()
+    assert tp.s.contact_scale == 0.0 and np.isclose(new[2, 3], ee[2], atol=1e-9) and abs(new[1, 3] - ee[1]) > 1e-4
+    # a force the lead moves AWAY from (hand pulled up while the lead points down): untouched
+    robot._f_ext = np.array([0.0, 0.0, -20.0])
+    tp._input_step(time.time())
+    tp._servo_step()
+    assert tp.s.contact_scale == 1.0
+    # while the gripper holds something the estimate carries the load: the leash stays out of it
+    robot._f_ext = np.array([0.0, 0.0, 20.0])
+    tp.s.gripper_closed = True
+    tp._input_step(time.time())
+    tp._servo_step()
+    assert tp.s.contact_scale == 1.0 and tp.s.contact_count == 2
+    tp.s.gripper_closed = False
+    # off
+    _, _, tp_off = make(DqFake(verbose=False).connect(), contact_n=0.0)
+    assert tp_off.cfg.contact_n == 0.0
+
+
+def test_wrist_ring_detector_stops_the_controller_on_three_fast_reversals():
+    robot = DqFake(verbose=False, servo_alpha=0.1).connect()
+    robot, ctrl, tp = make(robot, pos_scale=1.0, dq_leash_start=0.0, qlim_soft_deg=0.0, sing_soft_deg=0.0,
+                           ring_dq=1.0, ring_reversals=3)
+    stops = []
+    robot.stop = lambda: stops.append(time.time())
+    engage(ctrl, tp)
+    # a slow back-and-forth of joint 7 (0.5 rad/s) is an operator, not a ring
+    for v in (0.5, -0.5, 0.5, -0.5, 0.5):
+        robot.dq[6] = v
+        tp._input_step(time.time())
+        assert tp._servo_step() is not None
+    assert tp.s.ring_count == 0 and tp.s.clutch
+    # the 10:35 pattern on joint 7: -2.0, +2.8, -3.3, +3.5 rad/s on successive ticks -> trips on the third reversal
+    seen = []
+    for v in (-2.0, 2.8, -3.3, 3.5):
+        robot.dq[6] = v
+        tp._input_step(time.time())
+        out = tp._servo_step()
+        seen.append((tp.s.ring_count, tp.s.clutch))
+    assert seen[:2] == [(0, True), (0, True)] and seen[2] == (0, True) and seen[3] == (1, False), seen
+    assert stops and tp.s.grip_blocked and tp.s.guard_trips == 1 and "wrist-ring" in tp.s.last_guard
+    assert "reversed direction 3 times" in tp.s.last_guard and "controller stopped" in tp.s.last_guard
+    # joint 5 counter-rotation is caught the same way (fresh teleop, the window is per instance)
+    robot2 = DqFake(verbose=False, servo_alpha=0.1).connect()
+    robot2, ctrl2, tp2 = make(robot2, dq_leash_start=0.0, qlim_soft_deg=0.0, sing_soft_deg=0.0, ring_dq=1.0, ring_reversals=3)
+    robot2.stop = lambda: None
+    engage(ctrl2, tp2)
+    for v in (1.5, -1.5, 1.5, -1.5):
+        robot2.dq[4] = v
+        tp2._input_step(time.time())
+        tp2._servo_step()
+    assert tp2.s.ring_count == 1 and "joint 5" in tp2.s.last_guard
+    # a trip is logged and reported
+    assert "fext_n" in T.TeleopLogger.COLUMNS and "contact_count" in T.TeleopLogger.COUNTER_COLUMNS \
+        and "ring_count" in T.TeleopLogger.COUNTER_COLUMNS
+
+
 def test_joint_limit_guard_acts_in_the_servo_step_and_is_logged(tmp_path):
     robot = DqFake(verbose=False, servo_alpha=0.1).connect()
     robot, ctrl, tp = make(robot, pos_scale=1.0, leash_m=0.03, max_step_m=1.0)
@@ -481,6 +566,7 @@ def test_joint_limit_guard_acts_in_the_servo_step_and_is_logged(tmp_path):
                      "--tracking-report"])
     out = buf.getvalue()
     assert rc == 0 and "joint-limit guard 12/5 deg" in out and "joint-limit guard: 0 servo ticks" in out
+    assert "contact leash 8-16 N" in out and "contact leash: 0 servo ticks" in out and "wrist-ring detector: 0 trip(s)" in out
     with open(tmp_path / "l.csv", newline="") as fh:
         rows = list(csv.DictReader(fh))
     assert "qlim_count" in rows[0] and "tilt_deg" in rows[0] and abs(float(rows[-1]["tilt_deg"])) < 1.0

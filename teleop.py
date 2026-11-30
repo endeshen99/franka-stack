@@ -96,6 +96,12 @@ soft margin the rotation leash also shrinks (to ``SING_ROT_MIN`` x ``--leash-deg
 the moment that fed the swing. The margins are narrow on purpose: a vertical gripper low and close to the base
 needs q6 around 160 deg on this table (10:27 run: with 30/20 the guard held the wrist for 795 ticks and the
 operator could not tilt the hand).
+Contact leash (``--contact-n`` 8, ``--contact-full-n`` 16; 0 disables) and wrist-ring detector (``--ring-dq`` 1.0,
+``--ring-reversals`` 3): both swings followed a ~15 N press of the tilted gripper on the kettle's switch (target held
+15-30 mm below a hand that did not descend) and a slip. The external force estimate (``f_ext`` in the state,
+``fext_n`` in the log and status) now scales the part of the position lead that pushes into the contact down to
+nothing at 16 N (off while the gripper holds a load), and joint 5 or 7 reversing direction 3 times within 0.5 s at
+more than 1 rad/s stops the controller through the guard path (``ring_count``; release and re-grip restarts it).
 
 Guards
 ------
@@ -217,6 +223,13 @@ SING_HARD_DEG = 6.0          # singularity) is no longer pushed closer ... and f
                              # handled separately: see SING_ROT_MIN and the contact handling.
 SING_ROT_MIN = 0.3           # inside the soft margin the rotation leash shrinks linearly to this fraction of --leash-deg
                              # at the hard margin (10 -> 3 deg), capping the spring moment that pumped the 10:13 swing
+CONTACT_N = 8.0              # --contact-n: external force [N] above which the reference's push INTO the contact is scaled
+CONTACT_FULL_N = 16.0        # --contact-full-n: ... down to nothing here (the hand can touch things, not lean on them).
+                             # Off while the gripper holds something (the load masks the estimate). Both 2026-11-30 swings
+                             # followed a 15 N press of the tilted gripper on the kettle's switch and a slip.
+RING_DQ = 1.0                # --ring-dq: wrist-ring detector: joint 5 or 7 reversing direction at more than this [rad/s]
+RING_REVERSALS = 3           # --ring-reversals: ... this many times within RING_WINDOW_S -> controller stopped at once
+RING_WINDOW_S = 0.5
 DQ_LEASH_FULL = 0.8          # --dq-leash-full: fraction at which the reference is placed on the arm (zero lead)
 MAX_SPEED_MPS = 0.6          # --max-speed-mps: commanded target speed cap, applied per servo tick (20 mm at 30 Hz)
 POS_SCALE = 0.75             # --pos-scale: hand displacement -> EE displacement (0.5 until 2026-10-29)
@@ -521,8 +534,10 @@ class TeleopLogger:
         "q1", "q2", "q3", "q4", "q5", "q6", "q7",
         "leash_held_deg", "hold",      # rotation leash hold-back; hold = the released target was still being served
         "qlim_count", "tilt_deg",      # joint-limit guard ticks (cumulative); hand tilt from vertical
+        "fext_n", "contact_count", "ring_count",   # |external force| [N]; contact-leash ticks; wrist-ring trips (cumulative)
     ]
-    COUNTER_COLUMNS = ("ctrl_jump_count", "recover_count", "zmin_clamp_count", "dq_leash_count", "qlim_count")
+    COUNTER_COLUMNS = ("ctrl_jump_count", "recover_count", "zmin_clamp_count", "dq_leash_count", "qlim_count",
+                       "contact_count", "ring_count")
     TIMING_COLUMNS = ("dt_ms", "tick_ms", "ctrl_read_ms", "state_read_ms", "servo_ms", "log_ms", "grip_read_ms")
 
     def __init__(self, path: str) -> None:
@@ -598,6 +613,10 @@ class TeleopConfig:
     qlim_push: float = QLIM_PUSH
     sing_soft_deg: float = SING_SOFT_DEG   # wrist-singularity guard margins [deg] for joint 6 about 0 / 180 deg (0 = off)
     sing_hard_deg: float = SING_HARD_DEG
+    contact_n: float = CONTACT_N           # contact leash [N]: start / full (0 = off)
+    contact_full_n: float = CONTACT_FULL_N
+    ring_dq: float = RING_DQ               # wrist-ring detector [rad/s] (0 = off) / reversals within RING_WINDOW_S
+    ring_reversals: int = RING_REVERSALS
     k_trans: float = DEFAULT_K_TRANS         # impedance gains, as configured on the robot (the guard's torque model)
     k_rot: float = DEFAULT_K_ROT
     headset_yaw: float = 0.0                 # per-session yaw correction of the headset tracking frame [rad] (--headset-yaw;
@@ -670,6 +689,10 @@ class TeleopState:
     qlim_joint: int = -1                          # joint-limit guard: the joint acted on last tick (0-based), -1 = none
     qlim_mode: str = ""                           # "" / "hold" (toward-limit component removed) / "push" (pushed out)
     qlim_count: int = 0                           # servo ticks the guard changed the command
+    f_ext_n: float = 0.0                          # |estimated external force| [N] at the last servo tick
+    contact_scale: float = 1.0                    # contact leash: fraction of the push into the contact kept (1 = idle)
+    contact_count: int = 0                        # servo ticks the contact leash scaled the reference
+    ring_count: int = 0                           # wrist-ring detector trips (controller stopped)
     tilt_deg: float = 0.0                         # hand z axis from straight down [deg]
 
 
@@ -701,6 +724,8 @@ class Teleop:
         self._zmin_last_print_t = 0.0
         self._dq_last_print_t = 0.0
         self._qlim_last_print_t = 0.0
+        self._contact_last_print_t = 0.0
+        self._ring_hist: List[Tuple[float, float, float]] = []   # (t, dq5, dq7) over the last RING_WINDOW_S
 
     # ---- frame handling -----------------------------------------------------------------
     def set_headset_yaw(self, yaw_rad: float) -> None:
@@ -1120,6 +1145,56 @@ class Teleop:
                               + ("pushing it back out" if qlim_mode == "push" else "no longer pushing it toward the limit")
                               + f" (ticks so far: {s.qlim_count + 1}). Hand tilt {s.tilt_deg:.0f} deg from vertical: "
                               "bring the gripper back toward pointing down / come back toward the middle of the table.")
+        # contact leash: the estimated external force says the hand is pressing on something. Scale the part of the
+        # position lead that pushes INTO the contact (along -F_ext) from 1 at contact_n to 0 at contact_full_n, so
+        # the spring can touch but not lean with its full 16 N. Off while the gripper holds a load (its weight is in
+        # the estimate). 2026-11-30: both wrist swings followed a 15 N press on the kettle's switch and a slip.
+        f_ext = st.get("f_ext")
+        f_n, contact_scale = 0.0, 1.0
+        if f_ext is not None:
+            f_ext = np.asarray(f_ext, dtype=float).reshape(3)
+            f_n = float(np.linalg.norm(f_ext))
+            if cfg.contact_n > 0 and f_n > cfg.contact_n and not s.gripper_closed:
+                into_dir = -f_ext / f_n
+                lead_p = new[:3, 3] - actual[:3, 3]
+                into = float(lead_p @ into_dir)
+                if into > 0:
+                    span = max(cfg.contact_full_n - cfg.contact_n, 1e-6)
+                    contact_scale = float(min(max((cfg.contact_full_n - f_n) / span, 0.0), 1.0))
+                    new[:3, 3] = actual[:3, 3] + lead_p - (1.0 - contact_scale) * into * into_dir
+                    now = time.time()
+                    if now - self._contact_last_print_t >= 1.0:
+                        self._contact_last_print_t = now
+                        print(f"[teleop] CONTACT LEASH: {f_n:.0f} N on the hand; the push into it is scaled to "
+                              f"{contact_scale * 100:.0f} % (ticks so far: {s.contact_count + 1}). Pressing harder does "
+                              "nothing: the hand can touch, not lean. Lift off before changing direction.")
+        # wrist-ring detector: joints 5 and 7 swinging against each other (7 Hz, growing) is the failure that ended
+        # the 10:13 and 10:35 runs; nothing in the leashes stops it once it is going, so stop the controller at once
+        if cfg.ring_dq > 0 and dq is not None:
+            now = time.time()
+            dq_arr = np.asarray(dq, dtype=float).reshape(7)
+            self._ring_hist.append((now, float(dq_arr[4]), float(dq_arr[6])))
+            self._ring_hist = [h for h in self._ring_hist if now - h[0] <= RING_WINDOW_S]
+            worst_j, worst_rev = -1, 0
+            for col, j in ((1, 4), (2, 6)):
+                signs = [math.copysign(1.0, h[col]) for h in self._ring_hist if abs(h[col]) >= cfg.ring_dq]
+                rev = sum(1 for a, b in zip(signs, signs[1:]) if a != b)
+                if rev > worst_rev:
+                    worst_j, worst_rev = j, rev
+            if worst_rev >= cfg.ring_reversals:
+                col = 1 if worst_j == 4 else 2
+                peak = max(abs(h[col]) for h in self._ring_hist)
+                q6_deg = math.degrees(float(np.asarray(q, dtype=float).reshape(7)[5])) if q is not None else float("nan")
+                self._ring_hist = []
+                with self._lock:
+                    s.ring_count += 1
+                    s.f_ext_n = f_n
+                    self._refuse("wrist-ring", f"joint {worst_j + 1} reversed direction {worst_rev} times within "
+                                               f"{RING_WINDOW_S:.1f} s at more than {cfg.ring_dq:.1f} rad/s (peak {peak:.1f} rad/s): "
+                                               f"the wrist is ringing (q6={q6_deg:.0f} deg, {f_n:.0f} N on the hand); controller "
+                                               "stopped. Lift the hand off whatever it touched and untwist the wrist",
+                                 stop_robot=True)
+                return actual.copy()
         # workspace floor: never command the EE below z_min; the raw hand target keeps its value (like the leash)
         zclamp = cfg.z_min is not None and new[2, 3] < cfg.z_min
         if zclamp:
@@ -1144,6 +1219,9 @@ class Teleop:
             s.qlim_joint, s.qlim_mode = qlim_joint, qlim_mode
             if qlim_mode:
                 s.qlim_count += 1
+            s.f_ext_n, s.contact_scale = f_n, contact_scale
+            if contact_scale < 1.0:
+                s.contact_count += 1
             s.tilt_deg = math.degrees(math.acos(max(-1.0, min(1.0, float(-actual[2, 2])))))
             s.zmin_active = zclamp
             if zclamp:
@@ -1277,6 +1355,7 @@ class Teleop:
             hold = s.hold
             dq_frac = s.dq_frac if serving else None
             jumps, recovers, zclamps, dql = s.ctrl_jump_count, s.recover_count, s.zmin_clamp_count, s.dq_leash_count
+            fext_n, ccount, rcount = s.f_ext_n, s.contact_count, s.ring_count
         tnow = time.perf_counter()
         dt_ms = None if self._tick_t0 is None or self._prev_tick_t0 is None else (self._tick_t0 - self._prev_tick_t0) * 1000.0
         tick_ms = None if self._tick_t0 is None else (tnow - self._tick_t0) * 1000.0
@@ -1313,7 +1392,7 @@ class Teleop:
                dt_ms, tick_ms, ctrl_ms, self._tm.get("state_ms"), self._tm.get("servo_ms"), self._log_ms_prev,
                grip_ms, leash_mm, jumps, recovers, zclamps, dq_frac, dql,
                *(np.round(np.asarray(st["q"], dtype=float).reshape(7), 4).tolist() if st.get("q") is not None else [None] * 7),
-               leash_deg, hold, s.qlim_count, round(s.tilt_deg, 1)]
+               leash_deg, hold, s.qlim_count, round(s.tilt_deg, 1), round(fext_n, 2), ccount, rcount]
         t0 = time.perf_counter()
         self.logger.write(row)
         self._log_ms_prev = (time.perf_counter() - t0) * 1000.0
@@ -1341,7 +1420,8 @@ class Teleop:
                 f"in={hz_in:.0f}Hz servo={hz_servo:.0f}Hz dof={self.cfg.dof} guard_trips={s.guard_trips} "
                 f"leash_held={s.leash_held_m * 1000:.0f}mm/{s.leash_held_deg:.0f}deg dq={s.dq_frac * 100:.0f}%"
                 f"{f'(j{s.dq_leash_joint + 1})' if s.dq_leash_joint >= 0 else ''}{'(LEASH)' if s.dq_leash_active else ''}{qm}{ql} "
-                f"tilt={s.tilt_deg:.0f}deg "
+                f"tilt={s.tilt_deg:.0f}deg fext={s.f_ext_n:.0f}N{'(CONTACT)' if s.contact_scale < 1.0 else ''}"
+                f"{f' rings={s.ring_count}' if s.ring_count else ''} "
                 f"ctrl_jumps={s.ctrl_jump_count} recoveries={s.recover_count} "
                 f"zmin={'CLAMP' if s.zmin_active else 'ok'}")
 
@@ -2161,7 +2241,7 @@ def load_servo_log(path: str, with_timing: bool = False):
 
     with open(path, newline="") as fh:
         rd = csv.DictReader(fh)
-        tcols = [c for c in TeleopLogger.TIMING_COLUMNS + ("dq_frac",) if c in (rd.fieldnames or [])]
+        tcols = [c for c in TeleopLogger.TIMING_COLUMNS + ("dq_frac", "fext_n") if c in (rd.fieldnames or [])]
         for row in rd:
             t.append(f(row["t_rel"]))
             clutch.append(row.get("clutch", "") in ("1", "True", "true"))
@@ -2306,6 +2386,9 @@ class TrackingReport:
     dq_leash_ticks: Optional[int] = None          # servo ticks the joint-velocity leash scaled the reference
     dq_frac_max: Optional[float] = None           # highest fastest-joint fraction of its velocity limit while clutched
     qlim_ticks: Optional[int] = None              # servo ticks the joint-limit guard changed the command
+    contact_ticks: Optional[int] = None           # servo ticks the contact leash scaled the reference
+    fext_max_n: Optional[float] = None            # highest |external force| while serving
+    ring_events: Optional[List[float]] = None     # t_rel of each wrist-ring trip
 
     @property
     def lag_mean_s(self) -> float:
@@ -2412,7 +2495,12 @@ class TrackingReport:
                    dq_frac_max=(float(np.nanmax(timing["dq_frac"])) if timing and "dq_frac" in timing
                                 and np.isfinite(timing["dq_frac"]).any() else None),
                    qlim_ticks=(len(counter_events(t, timing, "qlim_count") or [])
-                               if timing and "qlim_count" in timing else None))
+                               if timing and "qlim_count" in timing else None),
+                   contact_ticks=(len(counter_events(t, timing, "contact_count") or [])
+                                  if timing and "contact_count" in timing else None),
+                   fext_max_n=(float(np.nanmax(timing["fext_n"])) if timing and "fext_n" in timing
+                               and np.isfinite(timing["fext_n"]).any() else None),
+                   ring_events=counter_events(t, timing, "ring_count"))
 
     def format(self) -> str:
         mm = 1000.0
@@ -2465,6 +2553,13 @@ class TrackingReport:
                        + (f"{self.dq_frac_max * 100:.0f} % of its velocity limit" if self.dq_frac_max is not None else "n/a"))
         if self.qlim_ticks is not None:
             out.append(f"  joint-limit guard: {self.qlim_ticks} servo ticks held back or pushed out of a position limit")
+        if self.contact_ticks is not None:
+            out.append(f"  contact leash: {self.contact_ticks} servo ticks with the push into a contact scaled; external force "
+                       f"peaked at {self.fext_max_n:.0f} N" if self.fext_max_n is not None else
+                       f"  contact leash: {self.contact_ticks} servo ticks with the push into a contact scaled")
+        if self.ring_events is not None:
+            out.append(f"  wrist-ring detector: {len(self.ring_events)} trip(s)"
+                       + (" at t=" + ", ".join(f"{x:.1f}" for x in self.ring_events) + " s" if self.ring_events else ""))
         tm = self.timing
         if tm is None:
             out.append("  loop timing: no timing columns in this log")
@@ -2575,6 +2670,14 @@ def main(argv=None) -> int:
                          "longer pushed closer (linearly, fully at --sing-hard-deg); 0 disables it")
     ap.add_argument("--sing-hard-deg", type=float, default=SING_HARD_DEG,
                     help="from this margin on joint 6 is pushed away from the singularity with --qlim-push x 12 Nm")
+    ap.add_argument("--contact-n", type=float, default=CONTACT_N,
+                    help="contact leash: above this external force [N] the reference's push into the contact is scaled down "
+                         "(to nothing at --contact-full-n); off while the gripper holds something; 0 disables")
+    ap.add_argument("--contact-full-n", type=float, default=CONTACT_FULL_N)
+    ap.add_argument("--ring-dq", type=float, default=RING_DQ,
+                    help="wrist-ring detector: joint 5 or 7 reversing direction --ring-reversals times within 0.5 s at more "
+                         "than this [rad/s] stops the controller at once; 0 disables")
+    ap.add_argument("--ring-reversals", type=int, default=RING_REVERSALS)
     ap.add_argument("--leash-deg", type=float, default=LEASH_DEG,
                     help="the commanded orientation may never lead the measured one by more than this [deg]; the excess is "
                          "held back like --leash-m (0 disables)")
@@ -2709,6 +2812,8 @@ def main(argv=None) -> int:
                        dq_leash_start=args.dq_leash_start, dq_leash_full=args.dq_leash_full, leash_deg=args.leash_deg,
                        qlim_soft_deg=args.qlim_soft_deg, qlim_hard_deg=args.qlim_hard_deg, qlim_push=args.qlim_push,
                        sing_soft_deg=args.sing_soft_deg, sing_hard_deg=args.sing_hard_deg,
+                       contact_n=args.contact_n, contact_full_n=args.contact_full_n,
+                       ring_dq=args.ring_dq, ring_reversals=args.ring_reversals,
                        k_trans=args.k_trans, k_rot=args.k_rot, headset_yaw=math.radians(args.headset_yaw),
                        ctrl_jump_m=args.ctrl_jump_m, ctrl_jump_deg=args.ctrl_jump_deg,
                        z_min=None if args.no_z_min else args.z_min, auto_recover=args.auto_recover,
@@ -2728,6 +2833,8 @@ def main(argv=None) -> int:
           f"joint-velocity leash {args.dq_leash_start * 100:.0f}-{args.dq_leash_full * 100:.0f} % of the joint limits; "
           f"joint-limit guard {args.qlim_soft_deg:.0f}/{args.qlim_hard_deg:.0f} deg, push {args.qlim_push:g}; "
           f"wrist-singularity guard {args.sing_soft_deg:.0f}/{args.sing_hard_deg:.0f} deg; "
+          f"contact leash {args.contact_n:.0f}-{args.contact_full_n:.0f} N; wrist-ring detector {args.ring_reversals} reversals "
+          f"> {args.ring_dq:.1f} rad/s; "
           f"controller jump {args.ctrl_jump_m * 1000:.0f} mm / {args.ctrl_jump_deg:.0f} deg per input tick; "
           f"z-min {'off' if args.no_z_min else f'{args.z_min:.3f} m'}; "
           f"soft-reflex auto-recover {'on' if args.auto_recover else 'off'}")
