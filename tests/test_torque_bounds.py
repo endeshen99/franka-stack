@@ -95,6 +95,9 @@ class _FakeFranky:
 
 
 class _FakeFrankyRobot:
+    relative_dynamics_factor = 0.1
+    joined = True
+
     class _State:
         q = R.HOME_Q.copy()
 
@@ -107,6 +110,16 @@ class _FakeFrankyRobot:
 
     def move(self, motion, asynchronous=False):
         self.moved = motion
+        self.moved_at_global = self.relative_dynamics_factor
+
+    def join_motion(self, timeout=None):
+        return self.joined
+
+    def poll_motion(self):
+        return not self.joined
+
+    def stop(self):
+        self.stopped = True
 
 
 def _arm_with_fake_franky(**servo_params):
@@ -180,3 +193,35 @@ def test_start_tracking_prints_the_binding_joint_rating_and_the_above_one_caveat
     arm._start_tracking()
     out = capsys.readouterr().out
     assert "worst-case 9.6 of its 12 Nm rating" in out and "tau_frac > 1" not in out
+
+
+class _JointMotion:
+    def __init__(self, q, reference_type, relative_dynamics_factor=1.0):
+        if not 0 < relative_dynamics_factor <= 1.0:            # franky: RelativeDynamicsFactor is bounded (0, 1]
+            raise TypeError(f"Value {relative_dynamics_factor} is out of bounds (0, 1] for parameter velocity")
+        self.q, self.factor = np.asarray(q), relative_dynamics_factor
+
+
+def test_home_dynamics_above_one_raises_the_global_factor_for_the_motion_only():
+    """Station 2026-11-30 13:5x: --home-dyn 2.0 was passed per motion and franky refused it; the 0.2 of full dynamics
+    is now served by the global factor for the duration of the motion."""
+    arm = R.FrankaArm()
+    fk = type("FK", (), {"JointMotion": _JointMotion, "ReferenceType": type("RT", (), {"Absolute": 0})})
+    arm._franky, arm._robot = fk, _FakeFrankyRobot()
+    arm._robot_dynamics = 0.1
+    arm.home(blocking=True, dynamics=2.0)                       # blocking: raised for the move, restored after
+    assert arm._robot.moved.factor == 1.0 and abs(arm._robot.moved_at_global - 0.2) < 1e-9
+    assert arm._robot.relative_dynamics_factor == 0.1
+    arm.home(blocking=True, dynamics=0.5)                       # <= 1: passed per motion, global untouched
+    assert arm._robot.moved.factor == 0.5 and arm._robot.moved_at_global == 0.1
+    arm._robot.joined = False                                   # asynchronous: restored once the motion has finished
+    arm.home(blocking=False, dynamics=2.0)
+    assert arm._robot.relative_dynamics_factor == 0.2 and arm.is_moving()
+    assert arm._robot.relative_dynamics_factor == 0.2
+    arm._robot.joined = True
+    assert not arm.is_moving() and arm._robot.relative_dynamics_factor == 0.1
+    arm._robot.joined = False
+    arm.home(blocking=False, dynamics=20.0)                     # capped at full dynamics
+    assert arm._robot.relative_dynamics_factor == 1.0
+    arm.stop()                                                  # a stop restores it too
+    assert arm._robot.stopped and arm._robot.relative_dynamics_factor == 0.1

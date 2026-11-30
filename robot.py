@@ -555,6 +555,33 @@ class FrankaArm:
     def set_dynamics(self, factor: float) -> None:
         """Set the global relative dynamics factor (velocity, acceleration, jerk)."""
         self._require().relative_dynamics_factor = float(factor)
+        self._robot_dynamics = float(factor)
+
+    def _motion_dynamics(self, dynamics: float) -> float:
+        """Per-motion factor to hand franky for a requested ``dynamics`` (x the global factor).
+
+        franky's ``RelativeDynamicsFactor`` must lie in (0, 1]. A request above 1 (teleop's trigger-home asks for 2.0
+        = 0.2 of full dynamics at the default global 0.1) is served by raising the global factor to the effective
+        value (capped at 1.0) for this motion and passing 1.0 per motion; :meth:`_restore_dynamics` puts the global
+        factor back once the motion has finished (franky fixes a motion's limits when it starts).
+        """
+        dynamics = float(dynamics)
+        if dynamics <= 1.0:
+            return dynamics
+        eff = min(dynamics * self._robot_dynamics, 1.0)
+        self._restore_dynamics()
+        self._dyn_restore = self._robot_dynamics
+        self._require().relative_dynamics_factor = eff
+        return 1.0
+
+    def _restore_dynamics(self) -> None:
+        old = getattr(self, "_dyn_restore", None)
+        if old is not None:
+            self._dyn_restore = None
+            try:
+                self._require().relative_dynamics_factor = old
+            except Exception as exc:  # noqa: BLE001
+                print(f"[FrankaArm] could not restore the global dynamics factor {old:g}: {exc}")
 
     # ----- state ----------------------------------------------------------------------
     def get_state(self) -> Dict[str, Any]:
@@ -745,16 +772,24 @@ class FrankaArm:
         fk = self._franky
         q = np.asarray(q, dtype=float).reshape(7)
         self._end_tracking()  # control-signal type (torque -> joint position) must not change mid-motion
-        motion = fk.JointMotion(q, fk.ReferenceType.Absolute, relative_dynamics_factor=float(dynamics))
-        self._require().move(motion, asynchronous=not blocking)
+        motion = fk.JointMotion(q, fk.ReferenceType.Absolute, relative_dynamics_factor=self._motion_dynamics(dynamics))
+        try:
+            self._require().move(motion, asynchronous=not blocking)
+        finally:
+            if blocking:
+                self._restore_dynamics()
 
     def move_ee(self, pose: PoseLike, blocking: bool = True, dynamics: float = 1.0) -> None:
         """Absolute Cartesian move (base frame) via CartesianMotion."""
         fk = self._franky
         T = as_pose_matrix(pose)
         self._end_tracking()
-        motion = fk.CartesianMotion(fk.Affine(T), fk.ReferenceType.Absolute, relative_dynamics_factor=float(dynamics))
-        self._require().move(motion, asynchronous=not blocking)
+        motion = fk.CartesianMotion(fk.Affine(T), fk.ReferenceType.Absolute, relative_dynamics_factor=self._motion_dynamics(dynamics))
+        try:
+            self._require().move(motion, asynchronous=not blocking)
+        finally:
+            if blocking:
+                self._restore_dynamics()
 
     def home(self, blocking: bool = True, dynamics: float = 1.0) -> None:
         """JointMotion to HOME_Q. ``dynamics`` is the per-motion factor (multiplied by the global one)."""
@@ -762,10 +797,20 @@ class FrankaArm:
 
     def wait(self, timeout: Optional[float] = None) -> bool:
         """Join the running motion. Re-raises errors from async motions (per franky docs)."""
-        return self._require().join_motion(timeout)
+        try:
+            done = self._require().join_motion(timeout)
+        except Exception:
+            self._restore_dynamics()
+            raise
+        if done:
+            self._restore_dynamics()
+        return done
 
     def is_moving(self) -> bool:
-        return bool(self._require().poll_motion())
+        moving = bool(self._require().poll_motion())
+        if not moving:
+            self._restore_dynamics()
+        return moving
 
     # ----- streaming ------------------------------------------------------------------
     def configure_servo(self, mode: str = "impedance", **params: Any) -> None:
@@ -1026,6 +1071,7 @@ class FrankaArm:
                 self._end_tracking()
             else:
                 robot.stop()
+                self._restore_dynamics()
         finally:
             if self._gripper is not None:
                 try:
