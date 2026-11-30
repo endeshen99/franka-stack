@@ -276,7 +276,13 @@ hand poses: base swung to -80..-100 deg, q3 +100, shoulder (q2) 6 deg from its -
 Sim replay from the 15 s posture with the hand pose held: pull on j6 -> 90 deg settles at q = [31 -52 4 -147 -80 90
 55], margin 28; pull on j5/j7 stays at q6 = 142, margin 20; from the 90 s posture nothing recovers (q2 on its
 limit blocks the swivel). Now: joint 6 pulled toward 90 deg (cap 3.6 Nm). Also in that run the finger direction kept
-a forward component (about 30 deg forward of right), which raises q6 as the hand goes low and far.
+a forward component (about 30 deg forward of right), which raises q6 as the hand goes low and far. Since there is
+no way back from that branch under teleop, the index trigger now homes the arm (hold 1 s with the grip released,
+3 s countdown, 15 cm lift through the impedance servo, then the --home-first JointMotion); the Desk "Home" task
+Ende exported uses the same joint angles as HOME_Q. Also checked with the full IK sweep: the arm has no handedness
+(fingers left mirrors fingers right, margins 46-67 deg across the table); the earlier "toward the operator is
+cramped" came from a one-roll search and was wrong. Fingers forward is impossible on the centreline and only
+reaches 38 deg of margin 30 cm to either side, with the base swung 60 deg.
 Operator-side: the wrist roll-rate was 2 deg/s during that wind-up, so no rate cap would have caught it; the way
 to keep the wrist is to set the hand's roll before entering the q6 > 165 deg region, and a 90 deg bracket between
 flange and Hand remains the real fix for horizontal work.

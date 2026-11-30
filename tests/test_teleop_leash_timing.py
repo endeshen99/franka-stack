@@ -538,6 +538,60 @@ def test_clutched_posture_recovery_follows_the_grip():
     assert robot2.posture_pull_calls == [] and not tp2.s.posture_on
 
 
+def test_trigger_home_runs_after_a_hold_with_the_grip_released():
+    robot = FakeRobot(verbose=False, servo_alpha=0.5).connect()
+    robot, ctrl, tp = make(robot, home_hold_s=1.0, home_countdown_s=0.0, home_lift_m=0.10, qlim_soft_deg=0.0, sing_soft_deg=0.0)
+    t0 = time.time()
+    # grip held: the trigger does nothing
+    ctrl.buttons["RG"] = True; ctrl.buttons["RTr"] = True
+    tp._input_step(t0); tp._input_step(t0 + 2.0)
+    assert not tp.s.home_requested and tp.s.rtr_held_since is None
+    ctrl.buttons["RG"] = False
+    tp._input_step(t0 + 3.0)                       # grip released on this tick; the timer starts on the next one
+    tp._input_step(t0 + 3.1)
+    tp._input_step(t0 + 3.6)
+    assert not tp.s.home_requested
+    tp._input_step(t0 + 4.3)                       # 1.2 s held with the grip released
+    assert tp.s.home_requested
+    robot.log.clear()
+    assert tp._servo_step() is None                # the servo thread runs the sequence (countdown 0 in the test)
+    assert tp.s.home_count == 1 and not tp.s.homing and not tp.s.home_requested
+    assert any("servo target" in line for line in robot.log)       # the lift went through the impedance servo
+    assert any("stop()" in line for line in robot.log) and any("home(" in line for line in robot.log)
+    assert robot.log.index(next(l for l in robot.log if "stop()" in l)) < robot.log.index(next(l for l in robot.log if "home(" in l))
+    assert np.allclose(robot.get_state()["ee_pose"], R.HOME_POSE) and tp.s.target is None
+    assert "home_count" in T.TeleopLogger.COLUMNS and "home_count" in T.TeleopLogger.COUNTER_COLUMNS
+    # the next grip re-latches from HOME as usual
+    ctrl.buttons["RTr"] = False; ctrl.buttons["RG"] = True
+    tp._input_step(t0 + 6.0); assert tp._servo_step() is not None and tp.s.clutch
+
+
+def test_trigger_home_is_refused_while_holding_and_cancelled_when_released():
+    robot = FakeRobot(verbose=False, servo_alpha=0.5).connect()
+    robot, ctrl, tp = make(robot, home_hold_s=1.0, home_countdown_s=0.3, qlim_soft_deg=0.0, sing_soft_deg=0.0)
+    t0 = time.time()
+    # holding something: refused, nothing moves
+    tp.s.gripper_closed = True; robot._gripper_width = 0.03
+    ctrl.buttons["RTr"] = True
+    tp._input_step(t0); tp._input_step(t0 + 1.2)
+    assert tp.s.home_requested
+    robot.log.clear(); tp._servo_step()
+    assert tp.s.home_count == 0 and not any("home(" in l for l in robot.log)
+    tp.s.gripper_closed = False; robot._gripper_width = 0.08
+    # released during the countdown: cancelled
+    tp._input_step(t0 + 2.0); tp._input_step(t0 + 3.2)
+    assert tp.s.home_requested
+    ctrl.buttons["RTr"] = False
+    tp._input_step(t0 + 3.3)                       # rtr_held False before the servo thread gets to it
+    tp._servo_step()
+    assert tp.s.home_count == 0 and not any("home(" in l for l in robot.log) and not tp.s.homing
+    # off by flag
+    _, ctrl3, tp3 = make(FakeRobot(verbose=False).connect(), home_hold_s=0.0)
+    ctrl3.buttons["RTr"] = True
+    tp3._input_step(t0); tp3._input_step(t0 + 5.0)
+    assert not tp3.s.home_requested
+
+
 def test_posture_pull_torque_is_the_posture_share_of_the_budget():
     arm = R.FrankaArm()                                      # tau_frac 1.5, share 0.2, smallest rating 12 Nm
     assert np.isclose(arm.posture_pull_torque(2), 0.2 * 1.5 * 12.0 / math.sqrt(2))
@@ -656,6 +710,7 @@ def test_joint_limit_guard_acts_in_the_servo_step_and_is_logged(tmp_path):
     assert rc == 0 and "joint-limit guard 12/5 deg" in out and "joint-limit guard: 0 servo ticks" in out
     assert "contact leash 8-16 N" in out and "contact leash: 0 servo ticks" in out and "wrist-ring detector: 0 trip(s)" in out
     assert "clutched posture recovery joint 6 -> 90 deg, k=10 Nm/rad" in out
+    assert "Hold the TRIGGER 1 s with the grip released = go HOME" in out
     with open(tmp_path / "l.csv", newline="") as fh:
         rows = list(csv.DictReader(fh))
     assert "qlim_count" in rows[0] and "tilt_deg" in rows[0] and abs(float(rows[-1]["tilt_deg"])) < 1.0

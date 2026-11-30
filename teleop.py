@@ -251,6 +251,11 @@ CTRL_JUMP_DEG = 20.0         # --ctrl-jump-deg: same for the controller rotation
 CTRL_JUMP_MAX_TICKS = 10.0   # the jump thresholds scale with the elapsed input ticks when the input thread was late, up to this
 STALL_MS = 60.0              # tracking report: a servo tick spaced more than this from the previous one is a stall
 HOME_DYN = 0.5               # --home-first: per-motion dynamics factor of the homing JointMotion (x --robot-dyn)
+HOME_HOLD_S = 1.0            # --home-hold-s: hold the index trigger this long (grip released) to ask for HOME (0 = off)
+HOME_COUNTDOWN_S = 3.0       # ... then a countdown, trigger still held (release = cancel), before anything moves
+HOME_LIFT_M = 0.15           # ... then the hand is lifted this much straight up through the impedance servo (leashes on)
+HOME_LIFT_S = 4.0            # (at most this long) before the tracker is stopped and the slow JointMotion to HOME runs
+HOME_HELD_MIN_W = 0.005      # refused while the gripper holds something wider than this [m] (put it down first)
 REPORT_SETTLE_M = 0.005      # --tracking-report: "within 5 mm" for the lag measurement
 REPORT_SETTLE_AFTER_S = 2.0  # --tracking-report: settled error is read this long after each release
 REPORT_MOVE_MPS = 0.01       # --tracking-report: target speed below this counts as "stopped"
@@ -547,9 +552,10 @@ class TeleopLogger:
         "qlim_count", "tilt_deg",      # joint-limit guard ticks (cumulative); hand tilt from vertical
         "fext_n", "contact_count", "ring_count",   # |external force| [N]; contact-leash ticks; wrist-ring trips (cumulative)
         "posture_on",                              # clutched posture recovery pulling joint 6 toward 90 deg this tick
+        "home_count",                              # trigger-homes completed so far
     ]
     COUNTER_COLUMNS = ("ctrl_jump_count", "recover_count", "zmin_clamp_count", "dq_leash_count", "qlim_count",
-                       "contact_count", "ring_count")
+                       "contact_count", "ring_count", "home_count")
     TIMING_COLUMNS = ("dt_ms", "tick_ms", "ctrl_read_ms", "state_read_ms", "servo_ms", "log_ms", "grip_read_ms")
 
     def __init__(self, path: str) -> None:
@@ -630,6 +636,10 @@ class TeleopConfig:
     ring_dq: float = RING_DQ               # wrist-ring detector [rad/s] (0 = off) / reversals within RING_WINDOW_S
     ring_reversals: int = RING_REVERSALS
     posture_k: float = POSTURE_K           # clutched posture recovery [Nm/rad] on POSTURE_JOINTS (0 = off)
+    home_hold_s: float = HOME_HOLD_S       # trigger-home: hold the index trigger this long with the grip released (0 = off)
+    home_countdown_s: float = HOME_COUNTDOWN_S
+    home_lift_m: float = HOME_LIFT_M
+    home_dyn: float = HOME_DYN             # dynamics factor of the homing JointMotion (x the robot's global factor)
     k_trans: float = DEFAULT_K_TRANS         # impedance gains, as configured on the robot (the guard's torque model)
     k_rot: float = DEFAULT_K_ROT
     headset_yaw: float = 0.0                 # per-session yaw correction of the headset tracking frame [rad] (--headset-yaw;
@@ -700,6 +710,11 @@ class TeleopState:
     dq_leash_active: bool = False                 # the last tick was scaled
     dq_leash_count: int = 0                       # servo ticks scaled by the joint-velocity leash
     posture_on: bool = False                      # clutched posture recovery currently pulling (grip held)
+    rtr_held: bool = False                        # index trigger currently pressed (input thread)
+    rtr_held_since: Optional[float] = None        # ... since when, with the grip released (trigger-home timer)
+    home_requested: bool = False                  # trigger held long enough: the servo thread runs the home sequence
+    homing: bool = False                          # the home sequence is running (countdown / lift / JointMotion)
+    home_count: int = 0                           # completed trigger-homes
     qlim_joint: int = -1                          # joint-limit guard: the joint acted on last tick (0-based), -1 = none
     qlim_mode: str = ""                           # "" / "hold" (toward-limit component removed) / "push" (pushed out)
     qlim_count: int = 0                           # servo ticks the guard changed the command
@@ -820,6 +835,18 @@ class Teleop:
         ctrl_pos, ctrl_rot = pose[:3, 3], pose[:3, :3]
 
         rg = bool(buttons.get("RG", False)) and not s.align_mode   # alignment check: the grip never engages
+        # trigger-home: the index trigger held for home_hold_s with the grip released asks the servo thread to run the
+        # home sequence (countdown, trigger still held; lift; slow JointMotion to HOME). Resets the arm's configuration
+        # when the wrist has wound itself up (the 12:58 run ended on a branch nothing could unwind).
+        rtr = bool(buttons.get("RTr", False))
+        s.rtr_held = rtr
+        if self.cfg.home_hold_s > 0 and rtr and not rg and not s.clutch and not s.homing and not s.align_mode:
+            if s.rtr_held_since is None:
+                s.rtr_held_since = now
+            elif now - s.rtr_held_since >= self.cfg.home_hold_s and not s.home_requested:
+                s.home_requested = True
+        else:
+            s.rtr_held_since = None
         if s.grip_blocked:
             if not rg:
                 s.grip_blocked = False          # released: the next press may latch again
@@ -1025,8 +1052,72 @@ class Teleop:
             setter(POSTURE_JOINTS, cfg.posture_k if on else 0.0)
         s.posture_on = on
 
+    def _home_sequence(self) -> None:
+        """Trigger-home (servo thread, blocking): countdown with the trigger held (release = cancel), nothing moves;
+        then the hand is lifted ``home_lift_m`` straight up through the normal impedance path (leashes, guards and
+        the velocity caps all apply) so the JointMotion does not start with the fingers in the mat; then the
+        tracker is stopped and ``robot.home()`` runs as the same slow blocking JointMotion as --home-first. The next
+        grip re-latches from HOME. Refused while the gripper holds something. The joystick click / E-stop stop it."""
+        s, cfg = self.s, self.cfg
+        s.home_requested, s.homing = False, True
+        try:
+            st = self.robot.get_state()
+            w = st.get("gripper_width")
+            if s.gripper_closed and w is not None and float(w) > HOME_HELD_MIN_W:
+                print(f"[teleop] HOME refused: the gripper is holding something ({float(w) * 1000:.0f} mm). Put it down "
+                      "(B), then hold the trigger again.")
+                return
+            t0, shown = time.time(), None
+            while time.time() - t0 < cfg.home_countdown_s:
+                if not s.rtr_held or s.stop_requested:
+                    print("[teleop] HOME cancelled (trigger released)")
+                    return
+                left = int(math.ceil(cfg.home_countdown_s - (time.time() - t0)))
+                if left != shown:
+                    shown = left
+                    print(f"[teleop] HOME in {left}... keep the trigger held (release = cancel). Hand on the E-stop.")
+                time.sleep(0.05)
+            if not s.rtr_held or s.stop_requested:
+                print("[teleop] HOME cancelled (trigger released)")
+                return
+            with self._lock:
+                s.clutch, s.hold, s.raw_target = False, False, None
+            self._set_posture(False)
+            actual = np.asarray(st["ee_pose"], dtype=float).copy()
+            goal = actual.copy()
+            goal[2, 3] = actual[2, 3] + cfg.home_lift_m
+            print(f"[teleop] HOME: lifting {cfg.home_lift_m * 100:.0f} cm first (z {actual[2, 3]:.2f} -> {goal[2, 3]:.2f} m)")
+            prev = actual.copy()
+            t0 = time.time()
+            while time.time() - t0 < HOME_LIFT_S and not s.stop_requested:
+                st = self.robot.get_state()
+                actual = np.asarray(st["ee_pose"], dtype=float)
+                if actual[2, 3] >= goal[2, 3] - 0.02:
+                    break
+                prev = self._serve(goal, prev, actual, st, raw_is_goal=True)
+                time.sleep(1.0 / cfg.servo_hz)
+            if s.stop_requested:
+                return
+            print(f"[teleop] HOME: JointMotion to HOME_Q at dynamics {cfg.home_dyn:g} x the robot's factor; the next grip "
+                  "re-latches from HOME")
+            self.robot.stop()                     # ends the impedance tracker; servo() starts a new one afterwards
+            self.robot.home(blocking=True, dynamics=cfg.home_dyn)
+            with self._lock:
+                s.target, s.raw_target, s.hold = None, None, False
+            s.home_count += 1
+            print(f"[teleop] HOME: done (trigger-home #{s.home_count})")
+        except Exception as exc:
+            s.grip_blocked = True
+            print(f"[teleop] HOME failed: {exc} -> release and re-press the grip (it re-latches where the arm is)")
+        finally:
+            s.homing = False
+            s.rtr_held_since = None
+
     def _servo_step(self, st: Optional[Dict] = None) -> Optional[np.ndarray]:
         s, cfg = self.s, self.cfg
+        if s.home_requested and not s.stop_requested:
+            self._home_sequence()
+            return None
         with self._lock:
             holding = s.hold and not s.clutch and s.target is not None and not s.stop_requested
             clutched = s.clutch and not s.stop_requested and s.raw_target is not None and s.target is not None
@@ -1393,7 +1484,7 @@ class Teleop:
             hold = s.hold
             dq_frac = s.dq_frac if serving else None
             jumps, recovers, zclamps, dql = s.ctrl_jump_count, s.recover_count, s.zmin_clamp_count, s.dq_leash_count
-            fext_n, ccount, rcount, posture_on = s.f_ext_n, s.contact_count, s.ring_count, s.posture_on
+            fext_n, ccount, rcount, posture_on, hcount = s.f_ext_n, s.contact_count, s.ring_count, s.posture_on, s.home_count
         tnow = time.perf_counter()
         dt_ms = None if self._tick_t0 is None or self._prev_tick_t0 is None else (self._tick_t0 - self._prev_tick_t0) * 1000.0
         tick_ms = None if self._tick_t0 is None else (tnow - self._tick_t0) * 1000.0
@@ -1430,7 +1521,7 @@ class Teleop:
                dt_ms, tick_ms, ctrl_ms, self._tm.get("state_ms"), self._tm.get("servo_ms"), self._log_ms_prev,
                grip_ms, leash_mm, jumps, recovers, zclamps, dq_frac, dql,
                *(np.round(np.asarray(st["q"], dtype=float).reshape(7), 4).tolist() if st.get("q") is not None else [None] * 7),
-               leash_deg, hold, s.qlim_count, round(s.tilt_deg, 1), round(fext_n, 2), ccount, rcount, posture_on]
+               leash_deg, hold, s.qlim_count, round(s.tilt_deg, 1), round(fext_n, 2), ccount, rcount, posture_on, hcount]
         t0 = time.perf_counter()
         self.logger.write(row)
         self._log_ms_prev = (time.perf_counter() - t0) * 1000.0
@@ -1453,7 +1544,7 @@ class Teleop:
             qm = f" qmargin=j{j + 1}:{math.degrees(margin[j]):.0f}deg"
         ql = f" qlim=j{s.qlim_joint + 1}({s.qlim_mode})" if s.qlim_mode else ""
         ql += " posture=j6" if s.posture_on else ""
-        return (f"t={t_loop:5.1f}s clutch={'ON ' if s.clutch else ('hold' if s.hold else 'off')}{'(blocked)' if s.grip_blocked else ''} "
+        return (f"t={t_loop:5.1f}s clutch={'HOMING' if s.homing else ('ON ' if s.clutch else ('hold' if s.hold else 'off'))}{'(blocked)' if s.grip_blocked else ''} "
                 f"target={tgt} actual={act} "
                 f"rot_err_deg={trv} gripper={s.gripper_jog or ('HELD' if s.gripper_closed else 'open')} w={gw:.3f} "
                 f"in={hz_in:.0f}Hz servo={hz_servo:.0f}Hz dof={self.cfg.dof} guard_trips={s.guard_trips} "
@@ -2718,6 +2809,10 @@ def main(argv=None) -> int:
                          "joint 6 (the wrist hinge) toward its home angle of 90 deg with this stiffness [Nm/rad] (torque-capped by the "
                          "posture share of --tau-frac); grip released = damping only, nothing moves on its own; 0 = off "
                          "(then the weak all-joint pull of --posture-stiffness stays on as before)")
+    ap.add_argument("--home-hold-s", type=float, default=HOME_HOLD_S,
+                    help="trigger-home: hold the index trigger this long with the grip released to send the arm HOME "
+                         "(3 s countdown with the trigger held, release cancels; lifts 15 cm through the impedance servo, "
+                         "then the slow JointMotion of --home-first; refused while the gripper holds something); 0 disables")
     ap.add_argument("--ring-dq", type=float, default=RING_DQ,
                     help="wrist-ring detector: joint 5 or 7 reversing direction --ring-reversals times within 0.5 s at more "
                          "than this [rad/s] stops the controller at once; 0 disables")
@@ -2861,6 +2956,7 @@ def main(argv=None) -> int:
                        k_trans=args.k_trans, k_rot=args.k_rot, headset_yaw=math.radians(args.headset_yaw),
                        ctrl_jump_m=args.ctrl_jump_m, ctrl_jump_deg=args.ctrl_jump_deg,
                        z_min=None if args.no_z_min else args.z_min, auto_recover=args.auto_recover,
+                       home_hold_s=args.home_hold_s, home_dyn=args.home_dyn,
                        input_hz=args.input_hz, servo_hz=args.servo_hz,
                        gripper_force=args.gripper_force, gripper_open_width=args.open_width,
                        gripper_speed=args.gripper_speed, gripper_jog_speed=args.gripper_jog_speed, gripper_tap_s=args.gripper_tap_s,
@@ -2919,7 +3015,10 @@ def main(argv=None) -> int:
     print(f"[teleop] hold side grip to move; A tap = grasp and hold ({cfg.gripper_force:.0f} N), B tap = release "
           f"(to {cfg.gripper_open_width * 100:.0f} cm); HOLD A/B = close/open slowly ({cfg.gripper_jog_speed * 1000:.0f} mm/s), "
           f"in {cfg.gripper_jog_segment_m * 1000:.0f} mm steps with the Hand's 0.24 s pause between them, let go = the current "
-          f"step finishes; joystick click = stop. The trigger does nothing.")
+          f"step finishes; joystick click = stop. "
+          + (f"Hold the TRIGGER {args.home_hold_s:g} s with the grip released = go HOME ({HOME_COUNTDOWN_S:.0f} s countdown, "
+             f"release to cancel; lifts {HOME_LIFT_M * 100:.0f} cm, then the slow JointMotion; refused while holding something)."
+             if args.home_hold_s > 0 else "The trigger does nothing."))
     tp.run(duration=None if args.fake_controller else args.duration)
     if args.tracking_report:
         try:

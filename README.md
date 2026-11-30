@@ -22,7 +22,7 @@ stack on a laptop without franky.
 | `robot.py` | `FrankaArm` (franky.Robot + franky.Gripper wrapper) and `FakeRobot` with the same interface. Pose math helpers (`ee_delta_to_pose`, quaternion/matrix conversions). |
 | `cameras.py` | `Cameras`: ZED 2i left image via OpenCV (UVC side-by-side frame, left half cropped, no ZED SDK) plus a RealSense colour stream via `pyrealsense2` when present. |
 | `examples/wrist_wiggle.py` | Reads `q`, moves joint 7 by +0.035 rad with a slow `JointMotion`, prints `done`. |
-| `teleop.py` | Meta Quest right-controller teleop driving `FrankaArm`/`FakeRobot` through `servo()`. Clutch on the side grip (relative-on-engage), A = grasp and hold, B = release, joystick click = stop (the trigger does nothing); `--dof 4` (default, orientation locked) or `6`; engage/tracking guards, `--require-home`, alignment check. Fixed stance map (operator beside the robot facing the direction the arm reaches at home, `robot.py` WORKSPACE_YAW). |
+| `teleop.py` | Meta Quest right-controller teleop driving `FrankaArm`/`FakeRobot` through `servo()`. Clutch on the side grip (relative-on-engage), A = grasp and hold, B = release, joystick click = stop, index trigger held 1 s with the grip released = go HOME (`--home-hold-s`); `--dof 4` (default, orientation locked) or `6`; engage/tracking guards, `--require-home`, alignment check. Fixed stance map (operator beside the robot facing the direction the arm reaches at home, `robot.py` WORKSPACE_YAW). |
 | `third_party/oculus_reader/` | jborbik's maintained fork of RAIL's `oculus_reader` (Quest 3 support, OpenXR app). Installed editable into `.venv`. APK fetched from Git LFS, not installed on any headset. |
 | `third_party/oculus_reader_rail_berkeley/` | The original RAIL repo DROID pins as a submodule (legacy VrApi APK, Quest 1/2). Reference only. |
 | `sim/sim_robot.py` | `SimRobot`: MuJoCo backend with the `FrankaArm` interface (joint position actuators, DLS IK on the EE site, gripper futures). `build_model()` composes the scene. |
@@ -178,6 +178,13 @@ measured EE pose are latched as a pair; the target is the latched EE pose plus t
   within 0.5 s at more than 1 rad/s is the 7 Hz swing that ended the 10:13 and 10:35 runs. Nothing in the leashes
   stops it once it is going, so it is treated like a guard trip: controller stopped, clutch dropped, grip blocked
   until released; `ring_count` in the log and report. On the 10:35 log it would have fired one tick before the reflex.
+* Trigger-home (`--home-hold-s 1.0`; 0 disables): hold the index trigger for 1 s with the grip released and the
+  arm goes back to HOME. A 3 s countdown runs first with the trigger still held (release it to cancel), then the
+  hand is lifted 15 cm through the normal impedance path (leashes and guards on) so the joint motion does not start
+  with the fingers in the mat, then the tracker is stopped and the same slow blocking JointMotion as `--home-first`
+  runs. Refused while the gripper holds something; the joystick click and the E-stop stop it; the next grip
+  re-latches from HOME. Status `clutch=HOMING`, log column `home_count`. This is the reset for a wound-up arm: once
+  the 12:58 run was on the swung-base branch nothing short of re-homing could bring the wrist back.
 * Clutched posture recovery (`--posture-k 10`; 0 disables): while the grip is held, the impedance controller's
   nullspace posture task pulls joint 6, the wrist hinge, toward its home angle of 90 deg (retuned at runtime through
   franky's `set_nullspace_gains`, torque-capped by the posture share of `--tau-frac`, 3.6 Nm). The hand pose is not
