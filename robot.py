@@ -570,8 +570,10 @@ class FrankaArm:
             "ee_quat": quat,  # xyzw
             "q": np.asarray(s.q, dtype=float).reshape(7),
             "dq": np.asarray(s.dq, dtype=float).reshape(7),
-            # estimated external force on the EE [N], base frame (libfranka O_F_ext_hat_K; includes a held load)
-            "f_ext": np.asarray(s.O_F_ext_hat_K, dtype=float).reshape(6)[:3],
+            # estimated external force on the EE [N], base frame (libfranka O_F_ext_hat_K; includes a held load);
+            # None when the state has no such field (test stubs)
+            "f_ext": (np.asarray(s.O_F_ext_hat_K, dtype=float).reshape(6)[:3]
+                      if getattr(s, "O_F_ext_hat_K", None) is not None else None),
             "gripper_width": self.gripper_width,
             "robot_time": s.time.to_sec(),
             "timestamp": time.time(),
