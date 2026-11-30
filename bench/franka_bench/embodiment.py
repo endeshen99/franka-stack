@@ -1,0 +1,341 @@
+"""The FR3 cell as Inspect Robots embodiments, backed by scripts/robot_server.py.
+
+Two policy interfaces on one arm (the framework requires distinct control modes per morphology):
+
+* ``franka_eef`` (control mode ``eef_abs_pose``): 7 dims ``x y z rx ry rz grip`` in the robot base frame. ``rx ry rz``
+  are a rotation vector [rad] applied relative to the orientation at the start of the trial (all zero = the start
+  orientation, gripper pointing straight down after homing). ``grip`` is the normalized opening, 1 = open (80 mm),
+  0 = closed. This is the surface the LLM agents drive: the agent's ``move_to`` tool interpolates targets in
+  Cartesian space. Rotation representation is declared ``none`` so the framework clamps the three rotation dims
+  per dimension (the only representation it allows for absolute poses besides rot6d).
+* ``franka_joint`` (control mode ``joint_pos``): 8 dims, the seven joints [rad] and the normalized gripper, the
+  DROID convention that pi0.5 / GR00T / MolmoAct2 checkpoints emit.
+
+Both run at 15 Hz and declare ``self_paced``: the server paces the real arm; the simulator advances 1/15 s per
+command. Every command is clamped again by the server (workspace box, per-call step, joint limits), whatever
+this plugin or the framework's own guards let through. ``backend="sim"`` talks to the server's MuJoCo backend
+(the bench scene with the cube and the target marker) and reports privileged success for ``cube_on_target``
+targets; ``backend="real"`` is the arm.
+"""
+from __future__ import annotations
+
+import math
+import sys
+import time
+from typing import Any, Dict, Mapping, Optional, Sequence
+
+import numpy as np
+
+from inspect_robots.embodiment import (PRIVILEGED_SUCCESS, RESETTABLE, SEEDABLE, SELF_PACED, EmbodimentBase,
+                                       EmbodimentInfo, HealthCheck, HealthReport, Readiness)
+from inspect_robots.scene import Scene
+from inspect_robots.spaces import (ActionSemantics, Box, CameraSpec, ObservationSpace, StateField, StateSpec)
+from inspect_robots.types import Action, Observation, StepResult
+
+from franka_bench.link import RobotLink, RobotLinkError
+
+# FR3 joint position limits [rad] minus the server's 0.05 rad margin (robot.py FR3_Q_MIN/MAX)
+_Q_MIN = np.array([-2.7501, -1.7918, -2.9065, -3.0481, -2.8101, -0.54092, -3.0196]) + 0.05
+_Q_MAX = np.array([2.7501, 1.7918, 2.9065, -0.1458, 2.8101, 4.5205, 3.0196]) - 0.05
+GRIPPER_MAX_WIDTH = 0.08
+MORPHOLOGY = "fr3-franka-hand-nt"
+_GRIP_DEADBAND = 0.1          # normalized; a smaller change in the commanded grip sends no new finger command
+
+_EEF_DOCS = """Franka FR3 arm with the two-finger Franka Hand on a table. Coordinates are metres and radians in the \
+robot BASE frame: +x points forward, away from the base (the direction the arm reaches), +y to the arm's left, \
++z up. The table top is at z = 0 and the reported z is the height of the point between the fingertips above \
+it, so a small object standing on the table is grasped at z of about 0.015-0.02. At the start of every trial \
+the gripper points straight down and rx = ry = rz = 0 mean that start orientation; rz turns the fingers about \
+the vertical (positive = counter-clockwise seen from above), rx and ry tilt the gripper. grip is the finger \
+opening: 1 = fully open (80 mm), 0 = closed; closing clamps with force and holds, so grasp by setting grip to \
+0 while the object is between the fingers. The fingers open along the gripper's own y axis, which at the \
+start orientation runs along the table's x direction. A move is reached when the readback matches the setpoint \
+within about a centimetre; the controller is compliant, so a target below a surface is not reached."""
+
+_JOINT_DOCS = """Franka FR3 arm with the Franka Hand: j1..j7 are the joint angles in radians (j1 the base yaw, j4 the \
+elbow, j7 the wrist roll; home is [0, -0.785, 0, -2.356, 0, 1.571, 0.785]), grip the normalized finger opening \
+(1 = open 80 mm, 0 = closed, closing clamps with force)."""
+
+
+# ----- rotation helpers (numpy only; the harness env has no robot.py) --------------------------------------------
+def rotvec_to_matrix(rv: Sequence[float]) -> np.ndarray:
+    r = np.asarray(rv, dtype=float).reshape(3)
+    a = float(np.linalg.norm(r))
+    if a < 1e-12:
+        return np.eye(3)
+    k = r / a
+    K = np.array([[0, -k[2], k[1]], [k[2], 0, -k[0]], [-k[1], k[0], 0]])
+    return np.eye(3) + math.sin(a) * K + (1 - math.cos(a)) * (K @ K)
+
+
+def matrix_to_rotvec(R: np.ndarray) -> np.ndarray:
+    R = np.asarray(R, dtype=float)
+    cos = max(-1.0, min(1.0, (np.trace(R) - 1.0) / 2.0))
+    a = math.acos(cos)
+    if a < 1e-9:
+        return np.zeros(3)
+    ax = np.array([R[2, 1] - R[1, 2], R[0, 2] - R[2, 0], R[1, 0] - R[0, 1]])
+    n = np.linalg.norm(ax)
+    if n < 1e-12:
+        w, v = np.linalg.eigh(R)
+        return v[:, int(np.argmin(np.abs(w - 1.0)))] * a
+    return ax / n * a
+
+
+def quat_to_matrix(q: Sequence[float]) -> np.ndarray:
+    x, y, z, w = np.asarray(q, dtype=float) / np.linalg.norm(q)
+    return np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+                     [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+                     [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]])
+
+
+def matrix_to_quat(R: np.ndarray) -> np.ndarray:
+    R = np.asarray(R, dtype=float)
+    t = np.trace(R)
+    if t > 0:
+        s = math.sqrt(t + 1.0) * 2
+        w, x, y, z = 0.25 * s, (R[2, 1] - R[1, 2]) / s, (R[0, 2] - R[2, 0]) / s, (R[1, 0] - R[0, 1]) / s
+    elif R[0, 0] > R[1, 1] and R[0, 0] > R[2, 2]:
+        s = math.sqrt(1.0 + R[0, 0] - R[1, 1] - R[2, 2]) * 2
+        w, x, y, z = (R[2, 1] - R[1, 2]) / s, 0.25 * s, (R[0, 1] + R[1, 0]) / s, (R[0, 2] + R[2, 0]) / s
+    elif R[1, 1] > R[2, 2]:
+        s = math.sqrt(1.0 + R[1, 1] - R[0, 0] - R[2, 2]) * 2
+        w, x, y, z = (R[0, 2] - R[2, 0]) / s, (R[0, 1] + R[1, 0]) / s, 0.25 * s, (R[1, 2] + R[2, 1]) / s
+    else:
+        s = math.sqrt(1.0 + R[2, 2] - R[0, 0] - R[1, 1]) * 2
+        w, x, y, z = (R[1, 0] - R[0, 1]) / s, (R[0, 2] + R[2, 0]) / s, (R[1, 2] + R[2, 1]) / s, 0.25 * s
+    q = np.array([x, y, z, w])
+    if q[3] < 0:
+        q = -q
+    return q / np.linalg.norm(q)
+
+
+# ----- the embodiment ---------------------------------------------------------------------------------------------
+class FrankaEmbodiment(EmbodimentBase):
+    """One class, two policy interfaces (``mode``) and two backends (``backend``); see the module docstring.
+
+    The constructor touches no hardware (the framework's conformance checks and ``doctor`` construct it); the
+    connection to the robot server opens in ``reset()`` / ``health()``.
+    """
+
+    def __init__(self, *, mode: str = "eef", backend: str = "sim", host: str = "127.0.0.1", port: int = 7447,
+                 hz: float = 15.0, x_min: float = 0.20, x_max: float = 0.75, y_min: float = -0.45, y_max: float = 0.45,
+                 z_min: float = 0.005, z_max: float = 0.70, rot_max: float = 1.6, step_m: float = 0.01,
+                 step_rad: float = 0.05, joint_step_rad: float = 0.05, image_width: int = 640,
+                 image_height: int = 480, images_every: int = 1, attended: bool = True,
+                 link: Optional[RobotLink] = None) -> None:
+        if mode not in ("eef", "joint"):
+            raise ValueError(f"mode must be 'eef' or 'joint', got {mode!r}")
+        if backend not in ("sim", "real", "fake"):
+            raise ValueError(f"backend must be 'sim', 'real' or 'fake', got {backend!r}")
+        self.mode, self.backend = mode, backend
+        self.hz = float(hz)
+        self.image_size = (int(image_width), int(image_height))
+        self.images_every = max(1, int(images_every))
+        self.attended = bool(attended)
+        self._link = link or RobotLink(host, int(port))
+        self._session = None
+        self._scene: Optional[Scene] = None
+        self._R0 = np.eye(3)
+        self._grip_sent: Optional[float] = None
+        self._steps = 0
+        self._last_images: Dict[str, np.ndarray] = {}
+        self._last_image_times: Dict[str, float] = {}
+        sim = backend != "real"
+        cameras = (CameraSpec("shoulder", self.image_size[1], self.image_size[0], 3),
+                   CameraSpec("wrist", self.image_size[1], self.image_size[0], 3))
+        if mode == "eef":
+            low = np.array([x_min, y_min, z_min, -rot_max, -rot_max, -rot_max, 0.0])
+            high = np.array([x_max, y_max, z_max, rot_max, rot_max, rot_max, 1.0])
+            space = Box(shape=(7,), low=low, high=high, semantics=ActionSemantics(
+                control_mode="eef_abs_pose", rotation_repr="none", gripper="continuous", frame="base",
+                dim_labels=("x", "y", "z", "rx", "ry", "rz", "grip"),
+                max_step=(step_m, step_m, step_m, step_rad, step_rad, step_rad, 1.0)))
+            state = StateSpec((StateField("eef_state", (7,), "m+rotvec+normalized"),
+                               StateField("joint_pos", (7,), "rad"),
+                               StateField("gripper_width", (1,), "m"),
+                               StateField("f_ext", (3,), "N")))
+            docs = _EEF_DOCS
+        else:
+            low = np.concatenate([_Q_MIN, [0.0]])
+            high = np.concatenate([_Q_MAX, [1.0]])
+            space = Box(shape=(8,), low=low, high=high, semantics=ActionSemantics(
+                control_mode="joint_pos", gripper="continuous", frame="base",
+                dim_labels=("j1", "j2", "j3", "j4", "j5", "j6", "j7", "grip"),
+                max_step=(joint_step_rad,) * 7 + (1.0,)))
+            state = StateSpec((StateField("joint_pos", (8,), "rad+normalized"),
+                               StateField("eef_pos", (3,), "m"),
+                               StateField("eef_quat", (4,), "unit_quat"),
+                               StateField("gripper_width", (1,), "m"),
+                               StateField("f_ext", (3,), "N")))
+            docs = _JOINT_DOCS
+        caps = {SELF_PACED, RESETTABLE}
+        if sim:
+            caps |= {SEEDABLE, PRIVILEGED_SUCCESS}
+        self.info = EmbodimentInfo(
+            name=f"franka_{mode}_{backend}", action_space=space,
+            observation_space=ObservationSpace(cameras=cameras, state=state),
+            control_hz=self.hz, is_simulated=sim, capabilities=frozenset(caps),
+            supported_target_kinds=frozenset({"cube_on_target"}) if sim else frozenset(),
+            docs=docs, environment_id=f"nt-box/{backend}", morphology=MORPHOLOGY)
+
+    # ----- optional framework hooks -------------------------------------------------------
+    def connect_operator_session(self, session) -> None:
+        self._session = session
+
+    def _say(self, text: str) -> None:
+        if self._session is not None:
+            self._session.write_line(text)
+        else:
+            print(text, file=sys.stderr, flush=True)
+
+    def _gate(self, prompt: str) -> None:
+        """Block on the operator (real backend, attended) before anything moves or a trial starts."""
+        if self.backend != "real" or not self.attended:
+            return
+        if self._session is not None:
+            self._session.gate(prompt, hint="hand on the E-stop")
+            return
+        if sys.stdin is not None and sys.stdin.isatty():
+            input(f"{prompt}  [Enter] ")
+
+    def health(self) -> HealthReport:
+        try:
+            info = self._link.call("info")
+            st = self._link.call("state")
+        except RobotLinkError as exc:
+            return HealthReport((HealthCheck("robot_server", False, str(exc)),))
+        checks = [HealthCheck("robot_server", True, f"{info['backend']} backend at {info['hz']:g} Hz")]
+        if bool(info.get("sim")) != (self.backend != "real"):
+            checks.append(HealthCheck("backend", False,
+                                      f"plugin backend {self.backend!r} but the server runs {info['backend']!r}"))
+        if abs(float(info["hz"]) - self.hz) > 1e-6:
+            checks.append(HealthCheck("control_hz", False, f"server hz {info['hz']} != declared {self.hz}"))
+        if st.get("has_errors"):
+            checks.append(HealthCheck("robot_errors", False, st.get("errors") or "robot reports errors"))
+        missing = [c for c in ("shoulder", "wrist") if c not in info.get("cameras", [])]
+        if missing:
+            checks.append(HealthCheck("cameras", False, f"server has no camera(s) {missing}"))
+        return HealthReport(tuple(checks))
+
+    def prepare_trial(self, scene: Scene) -> Readiness:
+        self._gate(f"Trial {scene.id!r}: the arm will HOME next. Stand clear of the arm.")
+        return Readiness(True)
+
+    def home(self) -> None:
+        self._link.call("home")
+
+    def park(self) -> None:
+        """Hold where the trial ended; the next trial's home() moves the arm, after the operator's gate."""
+        return None
+
+    # ----- the policy interface -----------------------------------------------------------
+    def reset(self, scene: Scene, *, seed: Optional[int] = None) -> Observation:
+        self._scene = scene
+        self._link.call("home")
+        if self.backend != "real":
+            layout = dict(scene.metadata.get("layout", {}))
+            jitter = float(scene.metadata.get("jitter_m", 0.0) or 0.0)
+            rng = np.random.default_rng(seed if seed is not None else 0)
+            for name, pos in layout.items():
+                p = np.asarray(pos, dtype=float).copy()
+                if jitter > 0:
+                    p[:2] += rng.uniform(-jitter, jitter, size=2)
+                self._link.call("place", name=name, pos=p.tolist())
+            if layout:
+                self._link.call("settle", seconds=0.5)
+        else:
+            self._gate(f"Trial {scene.id!r}: place the objects for this scene ({scene.instruction}).")
+        st = self._link.call("state")
+        self._R0 = quat_to_matrix(st["ee_quat"])
+        self._grip_sent = None
+        self._steps = 0
+        self._last_images, self._last_image_times = {}, {}
+        return self._observe(st, scene.instruction, force_images=True)
+
+    def step(self, action: Action) -> StepResult:
+        a = np.asarray(action.data, dtype=float).reshape(-1)
+        space = self.info.action_space
+        if a.shape != space.shape:
+            raise ValueError(f"action has shape {a.shape}, expected {space.shape}")
+        a = np.clip(a, space.low, space.high)
+        if self.mode == "eef":
+            R = rotvec_to_matrix(a[3:6]) @ self._R0
+            self._link.call("servo_pose", pos=a[:3].tolist(), quat_xyzw=matrix_to_quat(R).tolist())
+            grip = float(a[6])
+        else:
+            self._link.call("servo_joints", q=a[:7].tolist())
+            grip = float(a[7])
+        if self._grip_sent is None or abs(grip - self._grip_sent) >= _GRIP_DEADBAND:
+            self._link.call("gripper", width=grip * GRIPPER_MAX_WIDTH)
+            self._grip_sent = grip
+        self._steps += 1
+        st = self._link.call("state")
+        obs = self._observe(st, None)
+        info: Dict[str, Any] = {"clamp_count": st.get("clamp_count", 0)}
+        terminated, reason = False, None
+        if self.backend != "real" and self._scene is not None and self._scene.target is not None:
+            ok, detail = self._privileged_success(self._scene.target, st)
+            info.update(detail)
+            if ok:
+                terminated, reason = True, "success"
+        if st.get("has_errors"):
+            terminated, reason = True, "fault"
+            info["errors"] = st.get("errors")
+        return StepResult(observation=obs, terminated=terminated, termination_reason=reason, info=info)
+
+    def close(self) -> None:
+        self._link.close()
+
+    # ----- helpers ------------------------------------------------------------------------
+    def _observe(self, st: Mapping[str, Any], instruction: Optional[str], force_images: bool = False) -> Observation:
+        q = np.asarray(st["q"], dtype=float)
+        pos = np.asarray(st["ee_pos"], dtype=float)
+        R = quat_to_matrix(st["ee_quat"])
+        width = float(st["gripper_width"])
+        grip = min(max(width / GRIPPER_MAX_WIDTH, 0.0), 1.0)
+        f = st.get("f_ext")
+        f_ext = np.zeros(3) if f is None else np.asarray(f, dtype=float)
+        if self.mode == "eef":
+            rv = matrix_to_rotvec(R @ self._R0.T)
+            state = {"eef_state": np.concatenate([pos, rv, [grip]]), "joint_pos": q,
+                     "gripper_width": np.array([width]), "f_ext": f_ext}
+        else:
+            state = {"joint_pos": np.concatenate([q, [grip]]), "eef_pos": pos,
+                     "eef_quat": np.asarray(st["ee_quat"], dtype=float), "gripper_width": np.array([width]),
+                     "f_ext": f_ext}
+        if force_images or self._steps % self.images_every == 0 or not self._last_images:
+            frames = self._link.frames(("shoulder", "wrist"), *self.image_size)
+            self._last_images = {k: v[0] for k, v in frames.items()}
+            self._last_image_times = {k: v[1] for k, v in frames.items()}
+        return Observation(images=dict(self._last_images), state=state, instruction=instruction,
+                           image_times=dict(self._last_image_times), state_time=float(st.get("time", time.time())))
+
+    def _privileged_success(self, target, st: Mapping[str, Any]) -> tuple[bool, Dict[str, Any]]:
+        if target.kind != "cube_on_target":
+            return False, {}
+        spec = dict(target.spec)
+        cube = spec.get("cube", "red_cube/red_cube")
+        marker = spec.get("target", "target_marker/target")
+        try:
+            b = self._link.call("bodies", names=[cube, marker])
+        except RobotLinkError:
+            return False, {}
+        c, t = np.asarray(b[cube]), np.asarray(b[marker])
+        dxy = float(np.linalg.norm(c[:2] - t[:2]))
+        dz = float(c[2] - t[2])
+        released = float(st["gripper_width"]) >= float(spec.get("release_width", 0.05))
+        ok = dxy <= float(spec.get("xy_tol", 0.03)) and -0.005 <= dz <= float(spec.get("z_tol", 0.02)) and released
+        return ok, {"cube_xy_error": dxy, "cube_dz": dz, "released": released, "success": ok}
+
+
+def franka_eef(**kwargs: Any) -> FrankaEmbodiment:
+    """Registry factory: the Cartesian (agent) interface. ``-E backend=sim|real`` and the box/step kwargs."""
+    kwargs.pop("mode", None)
+    return FrankaEmbodiment(mode="eef", **kwargs)
+
+
+def franka_joint(**kwargs: Any) -> FrankaEmbodiment:
+    """Registry factory: the joint-position (VLA) interface."""
+    kwargs.pop("mode", None)
+    return FrankaEmbodiment(mode="joint", **kwargs)

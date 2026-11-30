@@ -433,6 +433,41 @@ What is and is not modelled:
   configured force and reports success with libfranka's epsilon rule.
 * The cup is 6 cm in diameter (the brief said 8 cm, but the Franka Hand only opens to 80 mm).
 
+## Benchmark harness (Inspect Robots, `bench/`)
+
+The pour-over baselines run under [Inspect Robots](https://github.com/robocurve/inspect-robots) (MIT), which
+needs Python 3.11-3.13, so it lives in a second venv, `.venv312` (uv-managed, gitignored), while the robot code
+stays in `.venv`. The two halves meet over localhost:
+
+* `scripts/robot_server.py` (robot venv) holds the arm or the simulator and is the **only** place the guards live:
+  Cartesian targets are clamped into a workspace box (`--x/y/z-*`, z floor = table top + 5 mm) and to 5 cm / 15 deg
+  per command from the last target; joint targets to the FR3 limits and 0.2 rad per command; the real arm is
+  driven through the impedance tracker (`FrankaArm.servo`) and paced to `--hz` (15). Backends: `sim` (MuJoCo,
+  `sim/scenes/table_bench.xml`, cube + target marker attached), `fake` (no physics, synthetic cameras), `real`
+  (needs `--robot-run`; the remote-session guard applies; `home` MOVES THE ARM).
+* `bench/franka_bench` (harness venv, `pip install -e bench`) registers two embodiments on one morphology and the
+  tasks: `franka_eef` (7-D absolute pose `x y z rx ry rz grip`, base frame, rotation vector relative to the
+  start orientation; the LLM agents' surface) and `franka_joint` (8-D DROID-style joint positions + gripper for
+  the VLAs), both 15 Hz, self-paced; `cube_pick` (one scene, `-T trials=N`, `-T scorer=operator|auto`, the
+  stage ladder in the rubric text).
+
+```bash
+# terminal 1 (robot venv): the simulator
+MUJOCO_GL=egl .venv/bin/python scripts/robot_server.py --backend sim
+# terminal 2 (harness venv): the Claude agent on the cube, privileged success, no operator prompt
+set -a; . ./.env; set +a
+.venv312/bin/inspect-robots run --task cube_pick -T scorer=auto -T trials=5 --policy agent \
+  --embodiment franka_eef -E backend=sim -E attended=false \
+  -P model=anthropic/claude-fable-5-2 -P images=on_demand -P effort=low --no-prompt --store-frames --log-dir logs/bench
+.venv312/bin/inspect-robots view logs/bench            # HTML viewer; --transcript on `inspect` shows the agent's conversation
+```
+
+Station (later items): `FRANKA_AT_STATION=1 .venv/bin/python scripts/robot_server.py --backend real --robot-run`
+in terminal 1, `-E backend=real -T scorer=operator` without `--no-prompt` in terminal 2; the embodiment gates
+on Enter before each homing and object placement, and the operator answers y / partial / n with the stage number.
+
+Tests: `tests/test_robot_server.py` (robot venv) and `bench/tests` (harness venv; starts the sim server itself).
+
 ## Practice loop (LLM writes the skill, sim scores it)
 
 `tasks/TASKS.md` is the task spec. `agent/loop.py` asks an LLM for a `skill.py` that uses only the

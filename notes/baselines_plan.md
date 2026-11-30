@@ -46,9 +46,9 @@ placed / released. First autonomous run on the arm in approval mode (Enter per m
 
 | # | Item | Mine | Station | Needs | Output |
 |---|------|------|---------|-------|--------|
-| 1 | `.venv312`, Inspect Robots + agent plugin, doctor passing | 0.5 d | - | - | env |
-| 2 | Embodiment plugin (FrankaArm server in the robot venv, plugin as client; joint + EEF modes; guards in `step`; SimRobot backend; conformance tests) | 2-3 d | - | 1 | plugin |
-| 3 | Cube task in sim with the Claude agent, bare | 2 d | - | 2 | first sim numbers |
+| 1 | `.venv312`, Inspect Robots + agent plugin, doctor passing | 0.5 d | - | - | env (DONE 2026-11-30) |
+| 2 | Embodiment plugin (FrankaArm server in the robot venv, plugin as client; joint + EEF modes; guards in `step`; SimRobot backend; conformance tests) | 2-3 d | - | 1 | plugin (DONE 2026-11-30: `scripts/robot_server.py`, `bench/`) |
+| 3 | Cube task in sim with the Claude agent, bare | 2 d | - | 2 | first sim numbers (task + CLI ready; BLOCKED on a valid Anthropic key, see progress below) |
 | 4 | Station session one: table measurements (gate item 5), camera placement, hand-eye calibration of ZED + D405 | 0.5 d follow-up | 0.5 d | - | fixes the 25 layout tests too |
 | 5 | Claude bare on the cube, 5 trials | 0.5 d | 40 min | 2, 3, measurements | **first real number** |
 | 6 | Pointing tool (`contribute_tools`), Claude + pointing on the cube | 2 d | 1 h | 4, 5 | |
@@ -75,3 +75,28 @@ and writeup. Operator time ~25 h total, GPU bill < $100.
   them; the model for our pointing tool.
 - Inspect Robots Franka plugin (github.com/robocurve/inspect-robots-franka): franky over FCI, 8-D absolute
   joint_pos at 15 Hz, hard clamp per step, V4L2 cameras, attended-mode prompts; we reuse its conventions in ours.
+
+## Progress log
+
+### 2026-11-30: items 1-3
+
+* Item 1 done: `.venv312` (uv, Python 3.12.16) with inspect-robots 1.0.0 and inspect-robots-agent 0.30.0.
+* Item 2 done. Design as decided: `scripts/robot_server.py` in the robot venv holds the robot (FrankaArm / SimRobot /
+  FakeRobot) behind a JSON-lines TCP API on 127.0.0.1:7447 and applies the guards itself (workspace box, z floor,
+  5 cm / 15 deg per command, joint limits, 0.2 rad per command, 15 Hz pacing on the arm, impedance tracker with the
+  teleop stiffness). `bench/franka_bench` is the Inspect Robots plugin: `franka_eef` (`eef_abs_pose`, rotation
+  repr `none` = rotation vector relative to the start orientation, which is what the agent's `move_to` tool needs)
+  and `franka_joint` (`joint_pos`, 8-D DROID layout). Both pass `inspect-robots doctor --embodiment`. The sim
+  backend reports privileged success for `cube_on_target` targets (cube within 3 cm of the marker in xy, within
+  2 cm in z, gripper open), so sim runs need no operator. A scripted oracle policy places the cube through the
+  full `eval()` stack with the default guards (`bench/tests/test_bench.py`): success_at_end = 1.0.
+* Provisional sim table: `sim/scenes/table_bench.xml` is 1.2 x 1.2 m (x -0.30..0.90, y -0.60..0.60) because the real
+  table was extended and not yet measured; the cube layout is 55 cm out, +10 cm y, marker at -10 cm y. Replace the
+  extents after station session one (item 4), together with the shoulder camera pose.
+* Item 3: `cube_pick` task registered (`-T trials`, `-T scorer=operator|auto`, `-T jitter_m`), the CLI run works up
+  to the model call. The run then fails with HTTP 401 "Invalid Anthropic API Key": the key in `.env` (file dated
+  2026-10-30) is rejected by a plain `curl https://api.anthropic.com/v1/models` too, so it is revoked or wrong, not a
+  plumbing problem. Needs a fresh key in `.env`; then the README command runs unchanged. The smoke-test log is
+  `logs/bench/cube-pick_284b334d.json` (errored trial, no model output).
+* Agent settings for the first sim numbers: `-P model=anthropic/claude-fable-5-2 -P images=on_demand -P effort=low`,
+  default `max_llm_calls=100`, `max_speed_frac=0.1`; task cap 300 s. Use `claude-sonnet-5-5` for plumbing checks.

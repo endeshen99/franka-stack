@@ -1,0 +1,140 @@
+"""franka_bench: declaration conformance (no hardware) and an end-to-end run against the sim robot server."""
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from inspect_robots.conformance import assert_embodiment_conformant, check_policy_interfaces
+from inspect_robots.eval import eval as ir_eval
+from inspect_robots.policy import PolicyConfig, PolicyInfo
+from inspect_robots.registry import registered
+from inspect_robots.types import Action, ActionChunk, Termination
+
+from franka_bench.embodiment import FrankaEmbodiment, franka_eef, franka_joint, matrix_to_rotvec, rotvec_to_matrix
+from franka_bench.link import RobotLink
+from franka_bench.tasks import cube_pick
+
+REPO = Path(__file__).resolve().parents[2]
+ROBOT_PY = REPO / ".venv" / "bin" / "python"
+
+
+def test_declarations_are_conformant_for_both_interfaces_and_backends():
+    for mode in ("eef", "joint"):
+        for backend in ("sim", "real"):
+            assert_embodiment_conformant(FrankaEmbodiment(mode=mode, backend=backend).info)
+    check_policy_interfaces([franka_eef(backend="sim").info, franka_joint(backend="sim").info])
+
+
+def test_registry_sees_the_plugins():
+    assert {"franka_eef", "franka_joint"} <= set(registered("embodiment"))
+    assert "cube_pick" in registered("task")
+    t = cube_pick(trials=2, seconds=10.0, scorer="auto")
+    assert t.epoch_spec.count == 2 and t.scenes[0].target.kind == "cube_on_target"
+    assert cube_pick(scorer="operator").task_rubrics[0].name == "placed"
+
+
+def test_rotation_helpers_round_trip():
+    rng = np.random.default_rng(0)
+    for _ in range(20):
+        rv = rng.normal(size=3)
+        rv *= rng.uniform(0.0, 3.0) / np.linalg.norm(rv)   # magnitudes below pi round-trip
+        assert np.allclose(matrix_to_rotvec(rotvec_to_matrix(rv)), rv, atol=1e-9)
+
+
+# ----- end to end against scripts/robot_server.py --backend sim ------------------------------------------------
+@pytest.fixture(scope="module")
+def sim_server():
+    if not ROBOT_PY.exists():
+        pytest.skip("robot venv not found")
+    env = dict(os.environ, MUJOCO_GL=os.environ.get("MUJOCO_GL", "egl"))
+    proc = subprocess.Popen([str(ROBOT_PY), str(REPO / "scripts" / "robot_server.py"), "--backend", "sim", "--port", "0"],
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env, cwd=str(REPO))
+    port = None
+    deadline = time.time() + 120
+    while time.time() < deadline:
+        line = proc.stdout.readline()
+        if not line:
+            break
+        m = re.search(r"ready on 127\.0\.0\.1:(\d+)", line)
+        if m:
+            port = int(m.group(1))
+            break
+    if port is None:
+        proc.kill()
+        pytest.skip("sim robot server did not start (mujoco/EGL missing?)")
+    yield port
+    try:
+        RobotLink(port=port).call("close")
+    except Exception:
+        pass
+    proc.wait(timeout=10) if proc.poll() is None else None
+    if proc.poll() is None:
+        proc.kill()
+
+
+class _Oracle:
+    """A scripted pick-and-place in the eef space using the sim's privileged body positions."""
+
+    def __init__(self, link: RobotLink, info):
+        self.link = link
+        self.info = PolicyInfo(name="oracle", action_space=info.action_space,
+                               observation_space=info.observation_space, control_hz=15.0,
+                               terminal_actions=frozenset({"done"}))
+        self.config = PolicyConfig(action_horizon=30)
+        self.phase = 0
+        self.rv = np.zeros(3)
+
+    def reset(self, scene):
+        self.phase = 0
+
+    def _chunk(self, target_xyz, grip, steps=30):
+        return ActionChunk(actions=[Action(data=np.array([*target_xyz, *self.rv, grip])) for _ in range(steps)],
+                           control_hz=15.0)
+
+    def act(self, observation):
+        b = self.link.call("bodies", names=["red_cube/red_cube", "target_marker/target"])
+        cube, tgt = np.array(b["red_cube/red_cube"]), np.array(b["target_marker/target"])
+        plan = [(cube + [0, 0, 0.12], 1.0), (cube + [0, 0, 0.012], 1.0), (cube + [0, 0, 0.012], 0.0),
+                (cube + [0, 0, 0.15], 0.0), (tgt + [0, 0, 0.15], 0.0), (tgt + [0, 0, 0.02], 0.0),
+                (tgt + [0, 0, 0.02], 1.0), (tgt + [0, 0, 0.15], 1.0)]
+        if self.phase >= len(plan):
+            return ActionChunk(actions=[], terminal=Termination("done", "placed"))
+        xyz, grip = plan[self.phase]
+        self.phase += 1
+        return self._chunk(xyz, grip, steps=45 if self.phase in (3, 7) else 30)
+
+
+def test_oracle_places_the_cube_through_the_full_stack(sim_server, tmp_path):
+    emb = franka_eef(backend="sim", port=sim_server, attended=False)
+    link = RobotLink(port=sim_server)
+    policy = _Oracle(link, emb.info)
+    task = cube_pick(trials=1, seconds=40.0, scorer="auto")
+    logs = ir_eval(task, policy, emb, log_dir=str(tmp_path), guard=["clamp", "delta-limit"], grader=None)
+    emb.close(); link.close()
+    assert len(logs) == 1
+    log = logs[0]
+    assert log.status == "success", log.error
+    # the embodiment terminated the trial with privileged success and the scorer saw it
+    assert log.results.metrics["success_at_end"] == 1.0, log.results
+    assert log.results.errored_trials == 0
+
+
+def test_guard_clamps_and_images_arrive(sim_server):
+    emb = franka_eef(backend="sim", port=sim_server, attended=False)
+    obs = emb.reset(cube_pick(scorer="auto").scenes[0], seed=1)
+    assert set(obs.images) == {"shoulder", "wrist"} and obs.images["wrist"].shape == (480, 640, 3)
+    s0 = obs.state["eef_state"].copy()
+    assert np.allclose(s0[3:6], 0.0, atol=1e-6) and s0[6] > 0.9
+    far = s0.copy(); far[0] = 2.0; far[2] = -1.0           # outside the box: the plugin clips, the server clamps
+    res = emb.step(Action(data=far))
+    s1 = res.observation.state["eef_state"]
+    assert 0.2 <= s1[0] <= 0.75 and s1[2] >= 0.0 and not res.terminated
+    assert res.info["clamp_count"] >= 1
+    emb.close()

@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "franka-bench"
+version = "0.1.0"
+description = "Inspect Robots plugin for the New Theory Franka FR3 cell: embodiments backed by scripts/robot_server.py, and the pour-over benchmark tasks"
+requires-python = ">=3.11,<3.14"
+dependencies = ["inspect-robots>=1.0.0", "numpy", "pillow"]
+
+[project.optional-dependencies]
+agent = ["inspect-robots-agent"]
+test = ["pytest"]
+
+[project.entry-points."inspect_robots.embodiments"]
+franka_eef = "franka_bench.embodiment:franka_eef"
+franka_joint = "franka_bench.embodiment:franka_joint"
+
+[project.entry-points."inspect_robots.tasks"]
+cube_pick = "franka_bench.tasks:cube_pick"
+
+[tool.setuptools.packages.find]
+include = ["franka_bench*"]

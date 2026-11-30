@@ -13,3 +13,4 @@ real2sim/scans/
 
 # compiled wheels (e.g. the pyzed wheel the ZED SDK generates with get_python_api.py)
 *.whl
+*.egg-info/

@@ -1,0 +1,482 @@
+#!/usr/bin/env python3
+"""Robot server: our FrankaArm / SimRobot / FakeRobot behind a guarded JSON-lines TCP API (benchmark harness).
+
+Why a server: the Inspect Robots harness runs in a Python 3.12 environment (``.venv312``) while franky and the
+robot code live in the 3.14 venv; and one process holding the robot, with our guards in it, is the station rule.
+The harness's embodiment plugin (``bench/franka_bench``) is a thin client of this process. The same server
+drives the MuJoCo simulator (``--backend sim``) for development, so the plugin is identical for both.
+
+Guards (authoritative, applied to every command whatever the client asked for):
+  * Cartesian targets are clamped into a workspace box (x/y/z bounds, z floor = table height + margin) and to
+    at most --max-step-m / --max-step-deg from the last commanded pose per call;
+  * joint targets are clamped to the FR3 limits (margin) and to --max-joint-step-rad per call per joint;
+  * the real arm is driven through FrankaArm.servo() (the impedance tracker with its error clips: the spring
+    force is bounded, the arm stays compliant) or move_joints() preemption for joint streaming;
+  * commands are paced to --hz on the real arm (the simulator advances 1/hz of sim time per command).
+
+MOVES THE ARM with --backend real --robot-run: hand on the E-stop. Refuses without --robot-run; the remote-session
+guard in FrankaArm.connect() applies. One process per robot: check `pgrep -af 'arc run|franka|zed'` first.
+
+Protocol: one JSON object per line, ``{"id": n, "op": NAME, ...args}`` -> ``{"id": n, "ok": true, "result": ...}``
+or ``{"id": n, "ok": false, "error": "..."}``. Images travel as base64 JPEG. Ops: info, state, frames, servo_pose,
+servo_joints, gripper, home, stop, place, bodies, settle, close.
+
+Usage:
+  .venv/bin/python scripts/robot_server.py --backend sim                      # MuJoCo, bench scene, cube + marker
+  .venv/bin/python scripts/robot_server.py --backend fake                     # no physics, synthetic cameras
+  FRANKA_AT_STATION=1 .venv/bin/python scripts/robot_server.py --backend real --robot-run   # the arm (station)
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import json
+import math
+import os
+import socket
+import socketserver
+import sys
+import threading
+import time
+from typing import Any, Dict, List, Optional, Sequence
+
+import numpy as np
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, REPO)
+
+from robot import (DEFAULT_COLLISION_FORCE_N, DEFAULT_COLLISION_TORQUE_NM, FR3_Q_MAX, FR3_Q_MIN,  # noqa: E402
+                   HOME_Q, ROBOT_IP, FakeRobot, FrankaArm, matrix_to_quat, pos_quat_to_pose, quat_to_matrix,
+                   rotvec_to_matrix)
+
+BENCH_SCENE = os.path.join(REPO, "sim", "scenes", "table_bench.xml")
+BENCH_ASSETS = [os.path.join(REPO, "sim", "assets", "red_cube", "red_cube.xml"),
+                os.path.join(REPO, "sim", "assets", "target_marker", "target_marker.xml")]
+GRIPPER_MAX_WIDTH = 0.08
+JOINT_MARGIN_RAD = 0.05            # kept away from the FR3 position limits (same as inspect-robots-franka)
+DEFAULT_PORT = 7447
+# proven teleop impedance settings (README "Running on the arm")
+SERVO_PARAMS = dict(translational_stiffness=600.0, rotational_stiffness=30.0, translational_error_clip=0.03,
+                    rotational_error_clip=math.radians(10.0), posture_stiffness=2.0, tau_frac=1.5)
+
+
+def _rot_error(R_target: np.ndarray, R: np.ndarray) -> np.ndarray:
+    """Rotation vector that takes R to R_target (base frame), via the log map."""
+    dR = R_target @ R.T
+    cos = max(-1.0, min(1.0, (np.trace(dR) - 1.0) / 2.0))
+    ang = math.acos(cos)
+    if ang < 1e-9:
+        return np.zeros(3)
+    ax = np.array([dR[2, 1] - dR[1, 2], dR[0, 2] - dR[2, 0], dR[1, 0] - dR[0, 1]])
+    n = np.linalg.norm(ax)
+    if n < 1e-12:                       # 180 deg: take the axis from the symmetric part
+        w, v = np.linalg.eigh(dR)
+        return v[:, int(np.argmin(np.abs(w - 1.0)))] * ang
+    return ax / n * ang
+
+
+def _jpeg_b64(rgb: np.ndarray, quality: int = 85) -> str:
+    import cv2
+    ok, buf = cv2.imencode(".jpg", cv2.cvtColor(np.ascontiguousarray(rgb, dtype=np.uint8), cv2.COLOR_RGB2BGR),
+                           [int(cv2.IMWRITE_JPEG_QUALITY), int(quality)])
+    if not ok:
+        raise RuntimeError("JPEG encode failed")
+    return base64.b64encode(buf.tobytes()).decode("ascii")
+
+
+def _resize(rgb: np.ndarray, width: int, height: int) -> np.ndarray:
+    if rgb.shape[1] == width and rgb.shape[0] == height:
+        return rgb
+    import cv2
+    return cv2.resize(rgb, (int(width), int(height)), interpolation=cv2.INTER_AREA)
+
+
+class Box:
+    """Axis-aligned workspace box in the base frame [m]."""
+
+    def __init__(self, x: Sequence[float], y: Sequence[float], z: Sequence[float]) -> None:
+        self.lo = np.array([x[0], y[0], z[0]], dtype=float)
+        self.hi = np.array([x[1], y[1], z[1]], dtype=float)
+        if np.any(self.lo >= self.hi):
+            raise ValueError(f"workspace box must have lo < hi, got {self.lo} .. {self.hi}")
+
+    def clamp(self, p: np.ndarray) -> np.ndarray:
+        return np.minimum(np.maximum(np.asarray(p, dtype=float), self.lo), self.hi)
+
+    def as_dict(self) -> Dict[str, List[float]]:
+        return {"lo": self.lo.tolist(), "hi": self.hi.tolist()}
+
+
+class GuardedRobot:
+    """The guarded command surface over a robot backend; transport-agnostic (tests call it directly)."""
+
+    def __init__(self, robot, backend: str, cameras=None, hz: float = 15.0, box: Optional[Box] = None,
+                 max_step_m: float = 0.05, max_step_rad: float = math.radians(15.0),
+                 max_joint_step_rad: float = 0.2, home_dyn: float = 2.0, image_size=(640, 480),
+                 sim_camera_names=("shoulder", "wrist"), real_camera_map=None, gripper_speed: float = 0.1,
+                 gripper_force: float = 20.0) -> None:
+        self.robot, self.backend = robot, backend
+        self.sim = backend == "sim"
+        self.cameras = cameras
+        self.hz = float(hz)
+        self.box = box or Box((0.20, 0.75), (-0.45, 0.45), (0.005, 0.70))
+        self.max_step_m, self.max_step_rad, self.max_joint_step_rad = float(max_step_m), float(max_step_rad), float(max_joint_step_rad)
+        self.home_dyn = float(home_dyn)
+        self.image_size = (int(image_size[0]), int(image_size[1]))
+        self.sim_camera_names = tuple(sim_camera_names)
+        self.real_camera_map = dict(real_camera_map or {"shoulder": "zed_left", "wrist": "realsense"})
+        self.gripper_speed, self.gripper_force = float(gripper_speed), float(gripper_force)
+        self.q_min = FR3_Q_MIN + JOINT_MARGIN_RAD
+        self.q_max = FR3_Q_MAX - JOINT_MARGIN_RAD
+        self._lock = threading.RLock()
+        self._cmd_pose: Optional[np.ndarray] = None       # last commanded Cartesian target (4x4)
+        self._cmd_q: Optional[np.ndarray] = None          # last commanded joint target
+        self._last_cmd_t = 0.0
+        self._grip_cmd: Optional[float] = None
+        self.clamp_count = 0
+
+    # ----- helpers --------------------------------------------------------------------
+    def _pace(self) -> None:
+        """Real arm: never send faster than hz. Sim (non-realtime): the backend advances 1/hz per command."""
+        if self.sim:
+            return
+        now = time.perf_counter()
+        wait = self._last_cmd_t + 1.0 / self.hz - now
+        if wait > 0:
+            time.sleep(wait)
+        self._last_cmd_t = time.perf_counter()
+
+    def _state_raw(self) -> Dict[str, Any]:
+        return self.robot.get_state()
+
+    def _measured_pose(self) -> np.ndarray:
+        return np.asarray(self._state_raw()["ee_pose"], dtype=float)
+
+    # ----- ops -------------------------------------------------------------------------
+    def info(self) -> Dict[str, Any]:
+        return {"backend": self.backend, "sim": self.sim, "hz": self.hz, "box": self.box.as_dict(),
+                "q_min": self.q_min.tolist(), "q_max": self.q_max.tolist(), "gripper_max_width": GRIPPER_MAX_WIDTH,
+                "max_step_m": self.max_step_m, "max_step_rad": self.max_step_rad,
+                "max_joint_step_rad": self.max_joint_step_rad, "cameras": list(self.camera_names()),
+                "image_size": list(self.image_size), "home_q": HOME_Q.tolist()}
+
+    def camera_names(self) -> Sequence[str]:
+        if self.sim:
+            return self.sim_camera_names
+        if self.cameras is None:
+            return ()
+        have = set(self.cameras.names)
+        return tuple(k for k, v in self.real_camera_map.items() if v in have)
+
+    def state(self) -> Dict[str, Any]:
+        with self._lock:
+            s = self._state_raw()
+            T = np.asarray(s["ee_pose"], dtype=float)
+            f = s.get("f_ext")
+            cmd = self._cmd_pose
+            return {"q": np.asarray(s["q"], dtype=float).tolist(), "dq": np.asarray(s["dq"], dtype=float).tolist(),
+                    "ee_pos": T[:3, 3].tolist(), "ee_quat": matrix_to_quat(T[:3, :3]).tolist(),
+                    "gripper_width": float(s["gripper_width"]),
+                    "f_ext": None if f is None else np.asarray(f, dtype=float).tolist(),
+                    "has_errors": bool(s.get("has_errors", False)), "errors": str(s.get("errors", "")),
+                    "moving": bool(self.robot.is_moving()) if hasattr(self.robot, "is_moving") else False,
+                    "cmd_pos": None if cmd is None else cmd[:3, 3].tolist(),
+                    "cmd_quat": None if cmd is None else matrix_to_quat(cmd[:3, :3]).tolist(),
+                    "grip_cmd": self._grip_cmd, "time": float(s.get("robot_time", time.time())),
+                    "clamp_count": self.clamp_count}
+
+    def frames(self, cameras: Optional[Sequence[str]] = None, width: Optional[int] = None,
+               height: Optional[int] = None, quality: int = 85) -> Dict[str, Any]:
+        w = int(width or self.image_size[0]); h = int(height or self.image_size[1])
+        names = list(cameras) if cameras else list(self.camera_names())
+        out: Dict[str, Any] = {}
+        with self._lock:
+            if self.sim:
+                for name in names:
+                    if name not in self.sim_camera_names:
+                        raise ValueError(f"unknown camera {name!r}; have {self.sim_camera_names}")
+                    rgb = self.robot.render(name, width=w, height=h)
+                    out[name] = {"jpeg": _jpeg_b64(rgb, quality), "ts": time.time(), "width": w, "height": h}
+            elif self.cameras is not None:
+                raw = self.cameras.get_frames()
+                for name in names:
+                    src = self.real_camera_map.get(name)
+                    if src is None or src not in raw:
+                        continue
+                    rgb = _resize(np.asarray(raw[src]["rgb"]), w, h)
+                    out[name] = {"jpeg": _jpeg_b64(rgb, quality), "ts": float(raw[src]["timestamp"]), "width": w, "height": h}
+        return out
+
+    def servo_pose(self, pos: Sequence[float], quat_xyzw: Sequence[float]) -> Dict[str, Any]:
+        """Clamp the Cartesian target (box, per-call step from the last command) and stream it."""
+        p = np.asarray(pos, dtype=float).reshape(3)
+        R = quat_to_matrix(np.asarray(quat_xyzw, dtype=float).reshape(4))
+        with self._lock:
+            ref = self._cmd_pose if self._cmd_pose is not None else self._measured_pose()
+            clamped = False
+            p_box = self.box.clamp(p)
+            if np.any(np.abs(p_box - p) > 1e-9):
+                clamped, p = True, p_box
+            dp = p - ref[:3, 3]
+            n = float(np.linalg.norm(dp))
+            if n > self.max_step_m:
+                p = ref[:3, 3] + dp / n * self.max_step_m
+                clamped = True
+            rv = _rot_error(R, ref[:3, :3])
+            a = float(np.linalg.norm(rv))
+            if a > self.max_step_rad:
+                R = rotvec_to_matrix(rv / a * self.max_step_rad) @ ref[:3, :3]
+                clamped = True
+            T = np.eye(4); T[:3, :3] = R; T[:3, 3] = p
+            self._pace()
+            self.robot.servo(T)
+            self._cmd_pose = T
+            self._cmd_q = None
+            if clamped:
+                self.clamp_count += 1
+            return {"clamped": clamped, "cmd_pos": p.tolist(), "cmd_quat": matrix_to_quat(R).tolist()}
+
+    def servo_joints(self, q: Sequence[float]) -> Dict[str, Any]:
+        """Clamp a joint target (limits, per-call step) and stream it (JointMotion preemption / sim replanning)."""
+        q = np.asarray(q, dtype=float).reshape(7)
+        with self._lock:
+            ref = self._cmd_q if self._cmd_q is not None else np.asarray(self._state_raw()["q"], dtype=float)
+            q_lim = np.clip(q, self.q_min, self.q_max)
+            q_step = np.clip(q_lim, ref - self.max_joint_step_rad, ref + self.max_joint_step_rad)
+            clamped = bool(np.any(np.abs(q_step - q) > 1e-9))
+            self._pace()
+            self.robot.move_joints(q_step, blocking=False, dynamics=1.0)
+            if self.sim:
+                self.robot.step(1.0 / self.hz)
+            self._cmd_q = q_step
+            self._cmd_pose = None
+            if clamped:
+                self.clamp_count += 1
+            return {"clamped": clamped, "cmd_q": q_step.tolist()}
+
+    def gripper(self, width: float, grasp: Optional[bool] = None) -> Dict[str, Any]:
+        """Non-blocking finger command: closing uses grasp() (holds with force), opening uses move()."""
+        w = float(min(max(width, 0.0), GRIPPER_MAX_WIDTH))
+        with self._lock:
+            cur = float(self._state_raw()["gripper_width"])
+            if grasp is None:
+                grasp = w < cur - 0.002
+            if grasp:
+                self.robot.gripper_grasp(w, force=self.gripper_force, speed=self.gripper_speed)
+            else:
+                self.robot.gripper_move(w, speed=self.gripper_speed)
+            self._grip_cmd = w
+            return {"width": w, "grasp": bool(grasp)}
+
+    def home(self) -> Dict[str, Any]:
+        """Stop streaming, slow blocking JointMotion to HOME_Q, open the fingers. MOVES THE ARM."""
+        with self._lock:
+            self.robot.stop()
+            self.robot.home(blocking=True, dynamics=self.home_dyn)
+            fut = self.robot.gripper_open(speed=self.gripper_speed)
+            if self.sim:
+                self.robot.step(1.5)
+            elif hasattr(fut, "wait"):
+                fut.wait(3.0)
+            self._cmd_pose = None
+            self._cmd_q = None
+            self._grip_cmd = GRIPPER_MAX_WIDTH
+            return self.state()
+
+    def stop(self) -> Dict[str, Any]:
+        with self._lock:
+            self.robot.stop()
+            self._cmd_pose = None
+            self._cmd_q = None
+            return {"stopped": True}
+
+    def place(self, name: str, pos: Sequence[float], quat_wxyz: Sequence[float] = (1, 0, 0, 0)) -> Dict[str, Any]:
+        """Sim only: put an attached asset (free joint) or a fixed body at ``pos``."""
+        if not self.sim:
+            raise RuntimeError("place() is simulation-only; on the real robot the operator places the objects")
+        import mujoco
+        with self._lock:
+            m = self.robot.model
+            joint = f"{name}/{name}_free"
+            try:
+                m.joint(joint)
+                self.robot.place_asset(name, pos, quat_wxyz)
+            except KeyError:
+                body = None
+                for cand in (f"{name}/{name}", f"{name}/target", name):
+                    try:
+                        body = m.body(cand).id
+                        break
+                    except KeyError:
+                        continue
+                if body is None:
+                    raise KeyError(f"no asset or body named {name!r} in the scene")
+                m.body_pos[body] = np.asarray(pos, dtype=float).reshape(3)
+                mujoco.mj_forward(m, self.robot.data)
+            return {"placed": name, "pos": list(map(float, pos))}
+
+    def bodies(self, names: Sequence[str]) -> Dict[str, List[float]]:
+        """Sim only: world positions of named bodies (privileged, used by sim success checks and tests)."""
+        if not self.sim:
+            raise RuntimeError("bodies() is simulation-only")
+        with self._lock:
+            return {n: np.asarray(self.robot.body_pos(n), dtype=float).tolist() for n in names}
+
+    def settle(self, seconds: float) -> Dict[str, Any]:
+        """Sim only: advance physics without a new command (objects settle after placement)."""
+        if not self.sim:
+            raise RuntimeError("settle() is simulation-only")
+        with self._lock:
+            self.robot.step(float(seconds))
+            return {"time": float(self.robot.sim_time)}
+
+    def close(self) -> Dict[str, Any]:
+        with self._lock:
+            try:
+                self.robot.stop()
+            finally:
+                if self.cameras is not None:
+                    self.cameras.close()
+                self.robot.close()
+            return {"closed": True}
+
+    def dispatch(self, op: str, args: Dict[str, Any]) -> Any:
+        fn = {"info": self.info, "state": self.state, "frames": self.frames, "servo_pose": self.servo_pose,
+              "servo_joints": self.servo_joints, "gripper": self.gripper, "home": self.home, "stop": self.stop,
+              "place": self.place, "bodies": self.bodies, "settle": self.settle, "close": self.close}.get(op)
+        if fn is None:
+            raise ValueError(f"unknown op {op!r}")
+        return fn(**args)
+
+
+# --------------------------------------------------------------------------------------
+# backends
+# --------------------------------------------------------------------------------------
+def make_backend(args) -> GuardedRobot:
+    box = Box((args.x_min, args.x_max), (args.y_min, args.y_max), (args.z_floor, args.z_max))
+    common = dict(hz=args.hz, box=box, max_step_m=args.max_step_m, max_step_rad=math.radians(args.max_step_deg),
+                  max_joint_step_rad=args.max_joint_step_rad, home_dyn=args.home_dyn,
+                  image_size=(args.image_width, args.image_height))
+    if args.backend == "sim":
+        os.environ.setdefault("MUJOCO_GL", "egl")
+        from sim.sim_robot import SimRobot
+        robot = SimRobot(scene_path=args.scene, verbose=False, servo_dt=1.0 / args.hz,
+                         extra_assets=list(args.asset or BENCH_ASSETS)).connect(relative_dynamics_factor=1.0)
+        robot.configure_servo("impedance", **SERVO_PARAMS)
+        return GuardedRobot(robot, "sim", **common)
+    if args.backend == "fake":
+        from cameras import Cameras
+        robot = FakeRobot(verbose=False).connect(ROBOT_IP, relative_dynamics_factor=args.dyn)
+        return GuardedRobot(robot, "fake", cameras=Cameras(dry_run=True), **common)
+    if args.backend == "real":
+        if not args.robot_run:
+            raise SystemExit("--backend real needs --robot-run (connects to the arm and MOVES it on home). "
+                             "Run only at the station with the E-stop in hand.")
+        print(f"*** REAL ROBOT at {args.ip}: brakes released, FCI active, hand on the E-stop. ***")
+        from cameras import Cameras
+        robot = FrankaArm()
+        robot.connect(args.ip, relative_dynamics_factor=args.dyn, collision_torque_nm=args.collision_nm,
+                      collision_force_n=args.collision_n)
+        robot.configure_servo("impedance", **SERVO_PARAMS)
+        cams = None if args.no_cameras else Cameras()
+        return GuardedRobot(robot, "real", cameras=cams, **common)
+    raise SystemExit(f"unknown backend {args.backend!r}")
+
+
+# --------------------------------------------------------------------------------------
+# transport
+# --------------------------------------------------------------------------------------
+class _Handler(socketserver.StreamRequestHandler):
+    def handle(self) -> None:
+        guarded: GuardedRobot = self.server.guarded   # type: ignore[attr-defined]
+        for raw in self.rfile:
+            raw = raw.strip()
+            if not raw:
+                continue
+            try:
+                req = json.loads(raw.decode("utf-8"))
+                rid = req.get("id")
+                op = req["op"]
+                args = {k: v for k, v in req.items() if k not in ("id", "op")}
+                result = guarded.dispatch(op, args)
+                reply = {"id": rid, "ok": True, "result": result}
+            except Exception as exc:  # noqa: BLE001  (every error goes back to the client as text)
+                reply = {"id": req.get("id") if isinstance(req, dict) else None, "ok": False,
+                         "error": f"{type(exc).__name__}: {exc}"}
+                if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+                    raise
+            self.wfile.write((json.dumps(reply) + "\n").encode("utf-8"))
+            self.wfile.flush()
+            if isinstance(req, dict) and req.get("op") == "close":
+                self.server.shutdown_requested = True   # type: ignore[attr-defined]
+                return
+
+
+class RobotServer(socketserver.ThreadingTCPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+    def __init__(self, addr, guarded: GuardedRobot) -> None:
+        super().__init__(addr, _Handler)
+        self.guarded = guarded
+        self.shutdown_requested = False
+
+
+def serve(guarded: GuardedRobot, host: str, port: int) -> None:
+    srv = RobotServer((host, port), guarded)
+    actual = srv.server_address[1]
+    print(f"[robot_server] {guarded.backend} backend ready on {host}:{actual} "
+          f"(hz {guarded.hz:g}, box {guarded.box.lo.tolist()} .. {guarded.box.hi.tolist()}, cameras {list(guarded.camera_names())})",
+          flush=True)
+    t = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.2}, daemon=True)
+    t.start()
+    try:
+        while t.is_alive() and not srv.shutdown_requested:
+            time.sleep(0.2)
+    except KeyboardInterrupt:
+        print("\n[robot_server] Ctrl-C: stopping the robot")
+    finally:
+        srv.shutdown()
+        try:
+            guarded.robot.stop()
+        except Exception as exc:  # noqa: BLE001
+            print(f"[robot_server] stop() at exit failed: {exc}")
+        print("[robot_server] closed")
+
+
+def build_parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--backend", choices=["sim", "fake", "real"], default="sim")
+    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--port", type=int, default=DEFAULT_PORT, help="0 = pick a free port (printed on the ready line)")
+    ap.add_argument("--hz", type=float, default=15.0, help="command rate (paced on the real arm; sim time per command)")
+    ap.add_argument("--scene", default=BENCH_SCENE, help="--backend sim: scene XML")
+    ap.add_argument("--asset", action="append", default=None, help="--backend sim: MJCF asset to attach (repeatable; "
+                    "default: the red cube and the target marker)")
+    ap.add_argument("--ip", default=ROBOT_IP)
+    ap.add_argument("--robot-run", action="store_true", help="--backend real: REQUIRED to connect to the arm")
+    ap.add_argument("--dyn", type=float, default=0.1, help="global relative dynamics factor (real/fake)")
+    ap.add_argument("--home-dyn", type=float, default=2.0, help="per-motion factor of the homing move (x --dyn)")
+    ap.add_argument("--collision-nm", type=float, default=DEFAULT_COLLISION_TORQUE_NM)
+    ap.add_argument("--collision-n", type=float, default=DEFAULT_COLLISION_FORCE_N)
+    ap.add_argument("--no-cameras", action="store_true", help="--backend real: do not open the cameras")
+    ap.add_argument("--x-min", type=float, default=0.20); ap.add_argument("--x-max", type=float, default=0.75)
+    ap.add_argument("--y-min", type=float, default=-0.45); ap.add_argument("--y-max", type=float, default=0.45)
+    ap.add_argument("--z-floor", type=float, default=0.005, help="lowest commandable EE z [m] (table top + margin)")
+    ap.add_argument("--z-max", type=float, default=0.70)
+    ap.add_argument("--max-step-m", type=float, default=0.05, help="per-command Cartesian step cap")
+    ap.add_argument("--max-step-deg", type=float, default=15.0)
+    ap.add_argument("--max-joint-step-rad", type=float, default=0.2)
+    ap.add_argument("--image-width", type=int, default=640); ap.add_argument("--image-height", type=int, default=480)
+    return ap
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    args = build_parser().parse_args(argv)
+    guarded = make_backend(args)
+    serve(guarded, args.host, args.port)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
