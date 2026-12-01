@@ -516,6 +516,13 @@ class GuardedRobot:
                 if recovered and self._at_home():
                     print(f"[robot_server] home: the homing move ended in a reflex ({str(exc)[:120]}); "
                           f"recovered, arm is at HOME_Q: continuing")
+                elif recovered:
+                    # 2026-12-01 evening: "Motion finished commanded, but the robot is still moving!" with the arm
+                    # 0.05 rad from HOME_Q after a compliant (torque-tracker) trial; a second slow move from rest
+                    # finishes it
+                    print(f"[robot_server] home: the homing move ended in a reflex ({str(exc)[:120]}); recovered, "
+                          f"arm is not at HOME_Q yet: one more homing move")
+                    self.robot.home(blocking=True, dynamics=self.home_dyn)
                 else:
                     raise
             fut = self.robot.gripper_open(speed=self.gripper_speed)

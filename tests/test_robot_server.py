@@ -479,3 +479,30 @@ def test_zed_device_selection_by_model_and_wrist_camera_choice():
                      image_sizes={"shoulder": (640, 360), "wrist": (640, 360)})
     fr = g.frames(["shoulder", "wrist"])
     assert set(fr) == {"shoulder", "wrist"} and (fr["wrist"]["width"], fr["wrist"]["height"]) == (640, 360)
+
+
+def test_home_moves_again_when_an_end_of_move_reflex_leaves_the_arm_short_of_home(monkeypatch):
+    """2026-12-01 evening: after a torque-tracker trial the homing move ended with 'Motion finished commanded, but
+    the robot is still moving!' and the arm 0.05 rad from HOME_Q (outside HOME_TOL_RAD); home() recovers and
+    issues the move once more instead of raising."""
+    from robot import HOME_Q
+    g = _fake()
+    calls = {"home": 0, "recover": 0}
+    real_home = g.robot.home
+
+    def short_then_ok(blocking=True, dynamics=1.0):
+        calls["home"] += 1
+        if calls["home"] == 1:
+            g.robot._q = HOME_Q + 0.05                      # ended short of home ...
+            raise RuntimeError("ControlException: Motion finished commanded, but the robot is still moving! "
+                               "[\"joint_motion_generator_acceleration_discontinuity\"]")
+        real_home(blocking=blocking, dynamics=dynamics)   # ... the second move arrives
+
+    def recover():
+        calls["recover"] += 1
+        return True
+
+    monkeypatch.setattr(g.robot, "home", short_then_ok)
+    monkeypatch.setattr(g.robot, "recover", recover)
+    st = g.home()
+    assert calls == {"home": 2, "recover": 1} and np.allclose(st["q"], HOME_Q, atol=1e-6)
