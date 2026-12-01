@@ -52,7 +52,7 @@ placed / released. First autonomous run on the arm in approval mode (Enter per m
 | 4 | Station session one: table measurements (gate item 5), camera placement, hand-eye calibration of ZED + D405 | 0.5 d follow-up | 0.5 d | - | DONE 2026-11-30/12-01 (plane, calibrations, sim aligned); the 26 legacy layout tests stay deferred |
 | 5 | Claude bare on the cube, 5 trials | 0.5 d | 40 min | 2, 3, measurements | **first real number**: 1/1 on 2026-12-01 (run stopped for cost; 4 trials to go) |
 | 6 | Pointing tool (`contribute_tools`), Claude + pointing on the cube | 2 d | 1 h | 4, 5 | sim DONE 2026-12-01 (1/1, 18 calls, 75 s); station check E DONE 2026-12-01 (both cameras within 1 cm after the ZED SDK fix); real trials pending |
-| 7 | Astra + Gemini adapters (OpenAI-compatible path), cube bare + pointing | 1 d | 2 h | 6 | adapters DONE 2026-12-01; sim cube: Astra 1/2, Gemini 0/2; arm: Astra 0/2 bare (one partial), **1/1 with pointing** (23 calls, 1.9 min) |
+| 7 | Astra + Gemini adapters (OpenAI-compatible path), cube bare + pointing | 1 d | 2 h | 6 | adapters DONE 2026-12-01; sim cube: Astra 1/2, Gemini 0/2; arm: Astra 0/2 bare (one partial), **1/1 with pointing** (23 calls, 1.9 min); Gemini 0/1 bare (called done with an empty hand) |
 | 8 | Lambda A100, openpi `pi05_droid` server + tunnel, OpenPI adapter vs our plugin; then GR00T, MolmoAct2 | 2 d | 3 h | 5 | nt-box side ready 2026-12-01 (robocurve's openpi adapter + `-E camera_names=exterior_cam,wrist_cam` pass the compat check); waiting on the Lambda server and the openpi-client install |
 | 9 | Six pour-over task definitions (scene, ladder, cap, visual criterion) | 2 d | 1 h (ladders) | 3 | |
 | 10 | Campaign: teleop reference + every policy on six subtasks | between sessions | ~15 h | 7, 8, 9 | all cells |
@@ -338,3 +338,14 @@ underestimated the cube top), moves end 1-2 cm short, gripper commands take abou
 Bare vs pointing, same model, same arm, same morning: 0/2 (one partial, 72 calls, 8.5 min) vs 1/1 (23 calls,
 1.9 min). The tool removes the two things bare Astra could not infer, the wrist camera's offset from the
 fingertips and the object height; it still had to manage the tracker's 1-2 cm settling lag itself and did.
+
+### 2026-12-01: item 7 on the arm, Gemini Robotics-ER 2 bare, 1 trial
+
+**Fail, verdict n.** 43 calls, 2.6 min, 286 env steps; it called `done` claiming "grasped it and transferred it to
+the black tape mark" with the cube untouched on its start mark. `logs/bench/cube-pick_bc7221cf.json`. Two full
+pick-and-place cycles with an empty hand: closed at x 0.505 then 0.534 (cube at 0.472: the wrist-centre
+overreach, 3-6 cm), lifted within two seconds of closing, carried to the mark, released, and never once read the
+gripper width (0.2 mm = shut on nothing) that Claude and Astra checked right after every close. It noticed the
+cube still at its start from the shoulder view once, re-tried the identical sequence, and declared success. About
+3 s per call. Hindsight it wrote: the wrist image axes (+x down, +y right at rz 0) — true, and the one thing it
+did learn. Pointing run next: the tool gives it the cube position; the grasp check stays its own problem.
