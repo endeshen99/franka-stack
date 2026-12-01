@@ -52,7 +52,7 @@ placed / released. First autonomous run on the arm in approval mode (Enter per m
 | 4 | Station session one: table measurements (gate item 5), camera placement, hand-eye calibration of ZED + D405 | 0.5 d follow-up | 0.5 d | - | DONE 2026-11-30/12-01 (plane, calibrations, sim aligned); the 26 legacy layout tests stay deferred |
 | 5 | Claude bare on the cube, 5 trials | 0.5 d | 40 min | 2, 3, measurements | **first real number**: 1/1 on 2026-12-01 (run stopped for cost; 4 trials to go) |
 | 6 | Pointing tool (`contribute_tools`), Claude + pointing on the cube | 2 d | 1 h | 4, 5 | |
-| 7 | Astra + Gemini adapters (OpenAI-compatible path), cube bare + pointing | 1 d | 2 h | 6 | |
+| 7 | Astra + Gemini adapters (OpenAI-compatible path), cube bare + pointing | 1 d | 2 h | 6 | adapters DONE 2026-12-01 (sim smoke runs pass); cube trials pending |
 | 8 | Lambda A100, openpi `pi05_droid` server + tunnel, OpenPI adapter vs our plugin; then GR00T, MolmoAct2 | 2 d | 3 h | 5 | |
 | 9 | Six pour-over task definitions (scene, ladder, cap, visual criterion) | 2 d | 1 h (ladders) | 3 | |
 | 10 | Campaign: teleop reference + every policy on six subtasks | between sessions | ~15 h | 7, 8, 9 | all cells |
@@ -195,3 +195,18 @@ Lessons for the protocol:
   (the system prompt and tool list repeat every call); check whether the agent policy sends cache_control.
 * Timing: 30 calls in 9.3 min is inside the 10-minute cap with little margin; the cap stands, but a drop-and-retry
   would not fit. Keep the cap and report the time to `done` with each trial.
+
+### 2026-12-01: item 7 adapters, sim smoke runs (keys for OpenAI and Gemini added to `.env`)
+
+Both frontier competitors run through the same agent policy and tools as Claude, no adapter code of ours:
+* **GPT-6 Astra**: `-P model=openai/gpt-6-astra -P wire=responses`. On the default chat wire OpenAI rejects
+  function tools with `reasoning_effort` for this model (HTTP 400); the Responses wire is the fix the harness
+  itself suggests. 8-call smoke run: pictured, approached, descended, closed before the move converged, carried
+  nothing, gave up at the cap (`logs/bench/cube-pick_3de23113.json`). `gpt-6.2-astra` also exists on the account.
+* **Gemini Robotics-ER 2**: `-P model=google/gemini-robotics-er-2-preview` (chat wire through Google's
+  OpenAI-compatible endpoint). 8-call smoke run: pictured, then searched for the cube on the wrong side (+y) with
+  the cube at y = -0.084, gave up at the cap (`logs/bench/cube-pick_68b1e37e.json`). A left/right confusion in
+  the first frame; a full run will tell whether it recovers.
+* Smoke runs are plumbing checks only (8 calls, one trial, auto scorer); the comparable numbers come from the
+  item 7 cube trials in sim (5 each, default 100 calls) and on the arm. Claude's sim result stands at 1/1 (Fable
+  5.2, 31 turns).

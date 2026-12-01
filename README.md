@@ -460,6 +460,9 @@ set -a; . ./.env; set +a
   --embodiment franka_eef -E backend=sim -E attended=false \
   -P model=anthropic/claude-fable-5-2 -P images=on_demand -P effort=low --no-prompt --store-frames --log-dir logs/bench
 .venv312/bin/inspect-robots view logs/bench            # HTML viewer; --transcript on `inspect` shows the agent's conversation
+# the other frontier models, same command with (keys OPENAI_API_KEY / GEMINI_API_KEY in .env):
+#   -P model=openai/gpt-6-astra -P wire=responses
+#   -P model=google/gemini-robotics-er-2-preview
 ```
 
 Station: `FRANKA_AT_STATION=1 .venv/bin/python scripts/robot_server.py --backend real --robot-run` in terminal 1
