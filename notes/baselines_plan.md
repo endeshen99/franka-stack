@@ -365,3 +365,12 @@ next gate) rather than abort the run; today it cost the second Gemini trial.
 
 **Arm tally 2026-12-01:** Fable bare 1/1 (30 calls, 9.3 min). Astra bare 0/2 (one partial), pointing 1/1
 (23 calls, 1.9 min). Gemini bare 0/1 (done with an empty hand), pointing: errored (collision reflex).
+
+### 2026-12-01: policy list settled (Ende)
+
+Teleoperation; pi0.5 (`pi05_droid`) and GR00T N1.7 (`GR00T-N1.7-DROID`); Astra and Fable (Gemini stays at its
+cube numbers). MolmoAct2 is dropped. GPU: an A10 24 GB serves either VLA alone (openpi needs > 8 GB, GR00T 16 GB+),
+one at a time; both at once needs an A100 40 GB. GR00T's backbone (nvidia/Cosmos-Reason2-2B) is gated on
+Hugging Face: request access and `huggingface-cli login` on the GPU box before the GR00T session. GR00T-DROID's
+action tag is OXE_DROID_RELATIVE_EEF_RELATIVE_JOINT (relative targets): the adapter mapping onto our 8-D joint
+contract is to be checked (robocurve's gr00t policy ships in their yam / g1 plugins with 14/16-D contracts).
