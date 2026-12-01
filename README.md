@@ -637,6 +637,10 @@ Notes:
   grows with speed (clean at `--robot-dyn 0.05`, `cartesian_motion_generator_acceleration_discontinuity`
   at 0.15). The tracking motion is franky 2.0's documented API for online references and has no
   such check. `--robot-dyn` still governs `home()`/`wrist_wiggle` JointMotions.
+* Joint targets (VLA policies, `servo_joints`) run on franky's `JointImpedanceTrackingMotion` for the same reason
+  (2026-12-01: streamed JointMotions raised `joint_motion_generator_acceleration_discontinuity` at effective
+  dynamics 0.1 and 0.05); stiffness `JOINT_SERVO_STIFFNESS` x `--joint-servo-stiffness-scale`, references within
+  0.1 rad of the measured joints.
 * Gripper (2026-11-29): **tap A** grasps and holds (`--gripper-force`, 30 N; the Hand's range is 30-70 N and it
   applies 30 N even when asked for less; a full kettle wants 40-60), **tap B** releases to `--open-width` (0.08 m,
   the full stroke). That is the way to use it. **Hold A** (longer than `--gripper-tap-s` 0.15) and the fingers

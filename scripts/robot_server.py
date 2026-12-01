@@ -658,8 +658,6 @@ def make_backend(args) -> GuardedRobot:
     if args.backend == "fake":
         from cameras import Cameras
         robot = FakeRobot(verbose=False).connect(ROBOT_IP, relative_dynamics_factor=args.dyn)
-        if args.joint_servo_dyn is not None:
-            robot.joint_servo_dyn = float(args.joint_servo_dyn)
         return GuardedRobot(robot, "fake", cameras=Cameras(dry_run=True), **common)
     if args.backend == "real":
         if not args.robot_run:
@@ -671,8 +669,7 @@ def make_backend(args) -> GuardedRobot:
         robot.connect(args.ip, relative_dynamics_factor=args.dyn, collision_torque_nm=args.collision_nm,
                       collision_force_n=args.collision_n)
         robot.configure_servo("impedance", **SERVO_PARAMS)
-        if args.joint_servo_dyn is not None:
-            robot.joint_servo_dyn = float(args.joint_servo_dyn)
+        robot.joint_servo_stiffness = robot.joint_servo_stiffness * float(args.joint_servo_stiffness_scale)
         cams = None if args.no_cameras else Cameras(zed_uvc=args.zed_uvc)
         return GuardedRobot(robot, "real", cameras=cams, **common)
     raise SystemExit(f"unknown backend {args.backend!r}")
@@ -778,9 +775,9 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--max-step-m", type=float, default=0.05, help="per-command Cartesian step cap")
     ap.add_argument("--max-step-deg", type=float, default=15.0)
     ap.add_argument("--max-joint-step-rad", type=float, default=0.2)
-    ap.add_argument("--joint-servo-dyn", type=float, default=None,
-                    help="real/fake: effective dynamics factor of streamed joint targets (default robot.py "
-                         "JOINT_SERVO_MAX_EFFECTIVE_DYN = 0.05; discontinuity reflexes grow with speed)")
+    ap.add_argument("--joint-servo-stiffness-scale", type=float, default=1.0,
+                    help="real: multiplies robot.py JOINT_SERVO_STIFFNESS for the joint impedance tracker that "
+                         "follows streamed (VLA) joint targets")
     ap.add_argument("--shoulder-size", default="640x360", help="WxH served for the shoulder camera (ZED left eye, 16:9)")
     ap.add_argument("--wrist-size", default="640x480", help="WxH served for the wrist camera (D405 colour, 4:3)")
     return ap

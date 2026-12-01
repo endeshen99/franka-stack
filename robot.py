@@ -180,10 +180,13 @@ FR3_ROTATION_JERK = 8500.0       # rad/s^3
 # alone; empirically a global factor of 0.05 is clean and 0.15 trips the check, so pose-mode servo
 # streaming is capped at this effective factor.
 POSE_SERVO_MAX_EFFECTIVE_DYN = 0.05
-# Joint-space servo (VLA joint targets at 15 Hz): the same preemption mechanism as pose mode, so the same
-# effective-dynamics cap (2026-12-01: pi05 on the arm tripped joint_motion_generator_acceleration_discontinuity
-# after 50 steps at 0.1), and a continuity clamp toward the MEASURED joints so targets cannot run ahead.
-JOINT_SERVO_MAX_EFFECTIVE_DYN = 0.05
+# Joint-space servo (VLA joint targets at 15 Hz) runs on franky's JointImpedanceTrackingMotion: torque control with
+# online references, like the Cartesian tracker the LLM policies use. Streaming JointMotions (one preempting the
+# previous per tick) raised joint_motion_generator_acceleration_discontinuity on 2026-12-01 at effective dynamics
+# 0.1 (pi05, step 51) and 0.05 (GR00T, step 96); torque control has no motion-generator continuity checks.
+# Targets are pulled to within JOINT_SERVO_MAX_STEP_RAD of the MEASURED joints, which also bounds the spring torque
+# (stiffness x 0.1 rad: 15 Nm on the big joints, 2.5-6 Nm on the wrist; FR3 ratings 87 / 12 Nm).
+JOINT_SERVO_STIFFNESS = np.array([150.0, 150.0, 150.0, 150.0, 60.0, 40.0, 25.0])   # Nm/rad
 JOINT_SERVO_MAX_STEP_RAD = 0.10
 POSE_SERVO_MAX_STEP_M = 0.02      # pose mode: target may not be further than this from the MEASURED pose
 POSE_SERVO_MAX_STEP_RAD = math.radians(5.0)
@@ -514,9 +517,8 @@ class FrankaArm:
         self.tau_peak = np.zeros(7)      # filled by the tau_monitor callback: max |tau_J| per joint [Nm]
         self.tau_over_budget_cycles = 0  # tau_monitor: control cycles where any |tau_J| exceeded tau_frac * FR3_TAU_MAX
         self._pose_dyn_warned = False
-        self.joint_servo_dyn = JOINT_SERVO_MAX_EFFECTIVE_DYN   # effective factor of servo_joints() (x full dynamics)
-        self._joint_servo_warned = False
-        self._joint_stream_live = False                        # a servo_joints() keep-alive motion is running
+        self._joint_tracking = None       # the live JointImpedanceTrackingMotion of servo_joints(), if any
+        self.joint_servo_stiffness = JOINT_SERVO_STIFFNESS.copy()
 
     # ----- lifecycle ------------------------------------------------------------------
     def connect(
@@ -793,7 +795,7 @@ class FrankaArm:
         fk = self._franky
         q = np.asarray(q, dtype=float).reshape(7)
         self._end_tracking()  # control-signal type (torque -> joint position) must not change mid-motion
-        self._settle_joint_stream()
+        self._end_joint_tracking()
         motion = fk.JointMotion(q, fk.ReferenceType.Absolute, relative_dynamics_factor=self._motion_dynamics(dynamics))
         try:
             self._require().move(motion, asynchronous=not blocking)
@@ -802,55 +804,59 @@ class FrankaArm:
                 self._restore_dynamics()
 
     def servo_joints(self, q: Sequence[float], dynamics: Optional[float] = None) -> np.ndarray:
-        """Stream a joint target (one call per control tick): a JointMotion that preempts the previous one.
+        """Stream a joint target (one call per control tick) to a joint impedance tracking controller.
 
-        Preempting a JointMotion every tick restarts Ruckig from franky's estimated state, and libfranka tolerates
-        only a jerk x dt acceleration jump per 1 ms sample (see the pose-mode servo), so the effective dynamics
-        factor is ``joint_servo_dyn`` (default JOINT_SERVO_MAX_EFFECTIVE_DYN; above it a warning is printed once)
-        and the target is pulled to within JOINT_SERVO_MAX_STEP_RAD of the *measured* joints. ``return_when_finished``
-        is False so the control loop keeps running between targets. Returns the commanded joints."""
+        The first call starts a ``JointImpedanceTrackingMotion`` (torque control, stiffness
+        ``joint_servo_stiffness``, franky's soft joint-limit repulsion at the FR3 limits) seeded with the measured
+        joints; every call then sets its reference. No JointMotion is preempted, so libfranka's motion-generator
+        discontinuity checks do not apply. The target is pulled to within JOINT_SERVO_MAX_STEP_RAD of the *measured*
+        joints (bounds the spring torque). A Cartesian tracker, if running, is ended first. Returns the reference.
+        ``dynamics`` is accepted for signature compatibility and ignored."""
         fk, robot = self._franky, self._require()
         q = np.asarray(q, dtype=float).reshape(7)
-        self._end_tracking()  # torque -> joint-position control-signal switch must not happen mid-motion
+        if self._tracking is not None:
+            self._end_tracking()
+        if self._joint_tracking is not None and not robot.is_in_control:
+            # the controller died (reflex, error): surface the stored exception, forget the motion
+            self._joint_tracking = None
+            robot.join_motion()  # raises the ControlException stored by the control thread
+            raise RuntimeError("joint impedance tracking controller stopped (robot not in control)")
         measured = np.asarray(robot.state.q, dtype=float).reshape(7)
         q = measured + np.clip(q - measured, -JOINT_SERVO_MAX_STEP_RAD, JOINT_SERVO_MAX_STEP_RAD)
-        eff = float(self.joint_servo_dyn if dynamics is None else dynamics)
-        if eff > JOINT_SERVO_MAX_EFFECTIVE_DYN and not self._joint_servo_warned:
-            self._joint_servo_warned = True
-            print(f"[FrankaArm] joint servo at effective dynamics {eff:g} > {JOINT_SERVO_MAX_EFFECTIVE_DYN}: "
-                  f"preemption discontinuity reflexes grow with speed (clean at 0.05, reflex at 0.1-0.15)")
-        per_motion = min(eff / max(self._robot_dynamics, 1e-6), 1.0)
-        motion = fk.JointMotion(q, fk.ReferenceType.Absolute, relative_dynamics_factor=per_motion,
-                                return_when_finished=False)
-        robot.move(motion, asynchronous=True)
-        self._joint_stream_live = True
+        if self._joint_tracking is None:
+            motion = fk.JointImpedanceTrackingMotion(stiffness=np.asarray(self.joint_servo_stiffness, dtype=float),
+                                                     lower_joint_limits=FR3_Q_MIN, upper_joint_limits=FR3_Q_MAX)
+            motion.set_reference(fk.JointReference(q=measured))   # zero spring force at start
+            robot.move(motion, asynchronous=True)
+            self._joint_tracking = motion
+        self._joint_tracking.set_reference(fk.JointReference(q=q))
         return q
 
-    def _settle_joint_stream(self) -> None:
-        """End a servo_joints() stream the way a finished motion ends: a blocking JointMotion to the measured joints
-        (return_when_finished=True). 2026-12-01: after Robot.stop() of the keep-alive motion, the next JointMotion
-        (homing) started with an acceleration discontinuity reflex and control_command_success_rate 0.6; motions
-        that finished on their own never did that."""
-        if not self._joint_stream_live:
+    def _end_joint_tracking(self) -> None:
+        """Ramp a running joint impedance controller down with TorqueStopMotion (as :meth:`_end_tracking`)."""
+        if self._joint_tracking is None:
             return
-        self._joint_stream_live = False
         fk, robot = self._franky, self._require()
+        self._joint_tracking = None
         try:
-            q = np.asarray(robot.state.q, dtype=float).reshape(7)
-            per_motion = min(JOINT_SERVO_MAX_EFFECTIVE_DYN / max(self._robot_dynamics, 1e-6), 1.0)
-            robot.move(fk.JointMotion(q, fk.ReferenceType.Absolute, relative_dynamics_factor=per_motion,
-                                      return_when_finished=True), asynchronous=False)
-        except Exception as exc:  # noqa: BLE001
+            if robot.is_in_control:
+                robot.move(fk.TorqueStopMotion(), asynchronous=True)
+            robot.join_motion()
+        except Exception as exc:
             msg = str(exc).lower()
-            if not any(w in msg for w in ("preempted", "stopped", "reflex", "aborted")):
-                raise
-            print(f"[FrankaArm] settling the joint stream ended with: {exc}")
+            if "preempted" in msg:
+                return
+            if "reflex" in msg or "aborted" in msg:
+                print(f"[FrankaArm] joint tracking controller had already ended: {exc}")
+                return
+            raise
 
     def move_ee(self, pose: PoseLike, blocking: bool = True, dynamics: float = 1.0) -> None:
         """Absolute Cartesian move (base frame) via CartesianMotion."""
         fk = self._franky
         T = as_pose_matrix(pose)
         self._end_tracking()
+        self._end_joint_tracking()
         motion = fk.CartesianMotion(fk.Affine(T), fk.ReferenceType.Absolute, relative_dynamics_factor=self._motion_dynamics(dynamics))
         try:
             self._require().move(motion, asynchronous=not blocking)
@@ -930,6 +936,7 @@ class FrankaArm:
                 robot.join_motion()  # raises the ControlException stored by the control thread
                 raise RuntimeError("impedance tracking controller stopped (robot not in control)")
             if self._tracking is None:
+                self._end_joint_tracking()
                 self._start_tracking()
             self._tracking.set_reference(fk.CartesianReference(target=fk.Affine(T)))
             return
@@ -1136,9 +1143,8 @@ class FrankaArm:
         try:
             if self._tracking is not None:
                 self._end_tracking()
-            elif self._joint_stream_live:
-                self._settle_joint_stream()      # finishes the stream as a completed motion (no stop() needed)
-                self._restore_dynamics()
+            elif self._joint_tracking is not None:
+                self._end_joint_tracking()
             else:
                 robot.stop()
                 self._restore_dynamics()
@@ -1163,6 +1169,7 @@ class FrankaArm:
         libfranka reports the errors cleared (the caller should re-check ``get_state()['has_errors']``).
         """
         self._tracking = None
+        self._joint_tracking = None
         return bool(self._require().recover_from_errors())
 
     def close(self) -> None:
@@ -1172,6 +1179,7 @@ class FrankaArm:
         except Exception:
             pass
         self._tracking = None
+        self._joint_tracking = None
         self._robot = None
         self._stop_gripper_thread()
         self._gripper = None

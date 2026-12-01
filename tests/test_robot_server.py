@@ -353,38 +353,6 @@ def test_recover_op_and_home_tolerates_a_reflex_at_the_end_of_the_move(monkeypat
         g.home()
 
 
-def test_joint_servo_streams_continuity_clamped_targets_at_the_capped_dynamics():
-    """2026-12-01: pi05's joint targets on the arm (0.05 rad/step at 15 Hz, JointMotion preempted every tick at
-    effective dynamics 0.1) tripped joint_motion_generator_acceleration_discontinuity after 50 steps. The joint
-    servo now clamps toward the measured joints and runs at the pose-mode cap with return_when_finished=False."""
-    import types
-    from robot import FrankaArm, JOINT_SERVO_MAX_EFFECTIVE_DYN, JOINT_SERVO_MAX_STEP_RAD, HOME_Q
-    sent = []
-
-    class _Motion:
-        def __init__(self, target, ref, relative_dynamics_factor, return_when_finished=True):
-            self.target, self.dyn, self.rwf = np.asarray(target, float), relative_dynamics_factor, return_when_finished
-
-    fk = types.SimpleNamespace(JointMotion=_Motion, ReferenceType=types.SimpleNamespace(Absolute="abs"))
-    robot = types.SimpleNamespace(state=types.SimpleNamespace(q=HOME_Q.copy()), is_in_control=True,
-                                  move=lambda m, asynchronous=False: sent.append((m, asynchronous)))
-    arm = FrankaArm.__new__(FrankaArm)
-    arm._franky, arm._robot, arm._tracking, arm._robot_dynamics = fk, robot, None, 0.1
-    arm.joint_servo_dyn, arm._joint_servo_warned = JOINT_SERVO_MAX_EFFECTIVE_DYN, False
-    far = HOME_Q + np.array([0.5, -0.4, 0.0, 0.3, 0.0, 0.0, -0.05])
-    q_cmd = arm.servo_joints(far)
-    m, asynchronous = sent[-1]
-    assert asynchronous and m.rwf is False
-    assert abs(m.dyn - 0.5) < 1e-9                       # 0.05 effective / 0.1 global
-    assert np.allclose(np.abs(q_cmd - HOME_Q), np.minimum(np.abs(far - HOME_Q), JOINT_SERVO_MAX_STEP_RAD))
-    assert np.allclose(m.target, q_cmd)
-    # the guarded server uses that path for real/fake robots (per-call step cap first, then the continuity clamp)
-    g = _fake()
-    q0 = np.asarray(g.state()["q"], float)
-    out = g.servo_joints((q0 + np.array([0.3, 0, 0, 0, 0, 0, 0])).tolist())
-    assert out["clamped"] and abs(out["cmd_q"][0] - q0[0] - min(g.max_joint_step_rad, JOINT_SERVO_MAX_STEP_RAD)) < 1e-9
-
-
 def test_home_retries_once_when_a_stopped_streamed_motion_reports_preempted(monkeypatch):
     """2026-12-01: after a VLA trial (streamed JointMotions with return_when_finished=False), the next run's homing
     move raised 'libfranka: Move command preempted!' (franky rethrows the stopped motion's exception on the next
@@ -409,7 +377,7 @@ def test_home_retries_once_when_a_stopped_streamed_motion_reports_preempted(monk
     joined = []
     robot = types.SimpleNamespace(stop=lambda: None, join_motion=lambda: (joined.append(1), (_ for _ in ()).throw(RuntimeError("Move command preempted!")))[1])
     arm = FrankaArm.__new__(FrankaArm)
-    arm._robot, arm._tracking, arm._gripper, arm._dyn_restore, arm._joint_stream_live = robot, None, None, None, False
+    arm._robot, arm._tracking, arm._joint_tracking, arm._gripper, arm._dyn_restore = robot, None, None, None, None
     arm.stop()
     assert joined == [1]
     robot.join_motion = lambda: (_ for _ in ()).throw(RuntimeError("Motion aborted by reflex!"))
@@ -417,30 +385,74 @@ def test_home_retries_once_when_a_stopped_streamed_motion_reports_preempted(monk
         arm.stop()
 
 
-def test_a_joint_stream_is_settled_as_a_finished_motion_before_stop_or_home():
-    """After servo_joints() streaming, stop()/move_joints()/home() first run a blocking JointMotion to the measured
-    joints (return_when_finished=True) instead of Robot.stop(): the next motion then starts from a finished motion,
-    which never produced the start-of-motion discontinuity reflex that stop() did on 2026-12-01."""
+
+
+def _stub_arm():
+    """FrankaArm over a stub franky: records moves and references, no robot."""
     import types
     from robot import FrankaArm, HOME_Q
-    sent = []
+    log = []
+
+    class _Tracker:
+        def __init__(self, **kw):
+            self.kw, self.refs = kw, []
+        def set_reference(self, ref):
+            self.refs.append(np.asarray(ref.q, float))
+
+    class _Ref:
+        def __init__(self, q=None, dq=None, tau_ff=None):
+            self.q = q
 
     class _Motion:
         def __init__(self, target, ref, relative_dynamics_factor, return_when_finished=True):
-            self.target, self.dyn, self.rwf = np.asarray(target, float), relative_dynamics_factor, return_when_finished
+            self.target = np.asarray(target, float)
 
-    fk = types.SimpleNamespace(JointMotion=_Motion, ReferenceType=types.SimpleNamespace(Absolute="abs"))
-    q_now = HOME_Q + 0.2
-    robot = types.SimpleNamespace(state=types.SimpleNamespace(q=q_now.copy()), is_in_control=True, stop=lambda: sent.append("STOP"),
-                                  join_motion=lambda: None, move=lambda m, asynchronous=False: sent.append((m, asynchronous)))
+    fk = types.SimpleNamespace(JointImpedanceTrackingMotion=_Tracker, JointReference=_Ref, JointMotion=_Motion,
+                               TorqueStopMotion=lambda: "TORQUE_STOP", ReferenceType=types.SimpleNamespace(Absolute="abs"))
+    robot = types.SimpleNamespace(state=types.SimpleNamespace(q=HOME_Q.copy()), is_in_control=True,
+                                  stop=lambda: log.append("STOP"), join_motion=lambda: log.append("JOIN"),
+                                  move=lambda m, asynchronous=False: log.append((m, asynchronous)))
     arm = FrankaArm.__new__(FrankaArm)
-    arm._franky, arm._robot, arm._tracking, arm._robot_dynamics, arm._gripper, arm._dyn_restore = fk, robot, None, 0.1, None, None
-    arm.joint_servo_dyn, arm._joint_servo_warned, arm._joint_stream_live = 0.05, False, False
-    arm.servo_joints(HOME_Q)
-    assert arm._joint_stream_live and sent[-1][0].rwf is False
+    arm._franky, arm._robot, arm._tracking, arm._joint_tracking, arm._robot_dynamics = fk, robot, None, None, 0.1
+    arm._gripper, arm._dyn_restore = None, None
+    from robot import JOINT_SERVO_STIFFNESS
+    arm.joint_servo_stiffness = JOINT_SERVO_STIFFNESS.copy()
+    return arm, robot, log
+
+
+def test_joint_servo_runs_a_joint_impedance_tracker_with_continuity_clamped_references():
+    """2026-12-01: streamed JointMotions tripped joint_motion_generator_acceleration_discontinuity on the arm at
+    effective dynamics 0.1 (pi05, step 51) and 0.05 (GR00T, step 96). servo_joints() now drives franky's
+    JointImpedanceTrackingMotion (torque control, no motion-generator checks): one motion started on the first
+    call, seeded at the measured joints, then set_reference per call, targets within 0.1 rad of the measured joints."""
+    from robot import JOINT_SERVO_MAX_STEP_RAD, JOINT_SERVO_STIFFNESS, HOME_Q
+    arm, robot, log = _stub_arm()
+    far = HOME_Q + np.array([0.5, -0.4, 0.0, 0.3, 0.0, 0.0, -0.05])
+    q1 = arm.servo_joints(far)
+    moves = [e for e in log if isinstance(e, tuple)]
+    assert len(moves) == 1 and moves[0][1] is True                      # one asynchronous move: the tracker
+    tracker = moves[0][0]
+    assert np.allclose(tracker.kw["stiffness"], JOINT_SERVO_STIFFNESS) and "lower_joint_limits" in tracker.kw
+    assert np.allclose(tracker.refs[0], HOME_Q)                          # seeded at the measured joints
+    assert np.allclose(np.abs(q1 - HOME_Q), np.minimum(np.abs(far - HOME_Q), JOINT_SERVO_MAX_STEP_RAD))
+    assert np.allclose(tracker.refs[1], q1)
+    arm.servo_joints(far)                                                # second call: reference only, no new motion
+    assert len([e for e in log if isinstance(e, tuple)]) == 1 and len(tracker.refs) == 3
+    # stop()/move_joints() ramp the tracker down with TorqueStopMotion + join, never Robot.stop()
     arm.stop()
-    m, asynchronous = sent[-1]
-    assert "STOP" not in sent and m.rwf is True and asynchronous is False and np.allclose(m.target, q_now)
-    assert not arm._joint_stream_live
-    arm.stop()                                   # no stream any more: plain Robot.stop()
-    assert sent[-1] == "STOP"
+    assert arm._joint_tracking is None and ("TORQUE_STOP", True) in log and log[-1] == "JOIN" and "STOP" not in log
+    arm.servo_joints(far); log.clear()
+    arm.move_joints(HOME_Q, blocking=False)
+    kinds = [e[0] if isinstance(e, tuple) else e for e in log]
+    assert kinds[0] == "TORQUE_STOP" and kinds[1] == "JOIN" and hasattr(kinds[2], "target")
+    # a dead controller (reflex) surfaces the stored exception on the next call and is forgotten
+    arm.servo_joints(far); robot.is_in_control = False
+    robot.join_motion = lambda: (_ for _ in ()).throw(RuntimeError("Motion aborted by reflex!"))
+    with pytest.raises(RuntimeError):
+        arm.servo_joints(far)
+    assert arm._joint_tracking is None
+    # the guarded server uses that path for real/fake robots
+    g = _fake()
+    q0 = np.asarray(g.state()["q"], float)
+    out = g.servo_joints((q0 + np.array([0.3, 0, 0, 0, 0, 0, 0])).tolist())
+    assert out["clamped"] and abs(out["cmd_q"][0] - q0[0] - min(g.max_joint_step_rad, JOINT_SERVO_MAX_STEP_RAD)) < 1e-9
