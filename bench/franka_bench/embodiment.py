@@ -318,7 +318,16 @@ class FrankaEmbodiment(EmbodimentBase):
         if abs(float(info["hz"]) - self.hz) > 1e-6:
             checks.append(HealthCheck("control_hz", False, f"server hz {info['hz']} != declared {self.hz}"))
         if st.get("has_errors"):
-            checks.append(HealthCheck("robot_errors", False, st.get("errors") or "robot reports errors"))
+            # a reflex (collision threshold, motion discontinuity) left over from the previous trial: libfranka's
+            # automatic recovery clears it without moving the arm; only an error that survives that fails the check
+            try:
+                r = self._link.call("recover")
+                st = self._link.call("state")
+                self._say(f"robot reported {r.get('errors') or 'errors'}; recovered -> has_errors={st.get('has_errors')}")
+            except RobotLinkError as exc:
+                self._say(f"robot reports errors and recover failed: {exc}")
+            if st.get("has_errors"):
+                checks.append(HealthCheck("robot_errors", False, st.get("errors") or "robot reports errors"))
         missing = [c for c in ("shoulder", "wrist") if c not in info.get("cameras", [])]
         if missing:
             checks.append(HealthCheck("cameras", False, f"server has no camera(s) {missing}"))
