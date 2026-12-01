@@ -52,7 +52,7 @@ placed / released. First autonomous run on the arm in approval mode (Enter per m
 | 4 | Station session one: table measurements (gate item 5), camera placement, hand-eye calibration of ZED + D405 | 0.5 d follow-up | 0.5 d | - | DONE 2026-11-30/12-01 (plane, calibrations, sim aligned); the 26 legacy layout tests stay deferred |
 | 5 | Claude bare on the cube, 5 trials | 0.5 d | 40 min | 2, 3, measurements | **first real number**: 1/1 on 2026-12-01 (run stopped for cost; 4 trials to go) |
 | 6 | Pointing tool (`contribute_tools`), Claude + pointing on the cube | 2 d | 1 h | 4, 5 | sim DONE 2026-12-01 (1/1, 18 calls, 75 s); station check E DONE 2026-12-01 (both cameras within 1 cm after the ZED SDK fix); real trials pending |
-| 7 | Astra + Gemini adapters (OpenAI-compatible path), cube bare + pointing | 1 d | 2 h | 6 | adapters DONE 2026-12-01; sim cube: Astra 1/2, Gemini 0/2 (cannot find the cube) |
+| 7 | Astra + Gemini adapters (OpenAI-compatible path), cube bare + pointing | 1 d | 2 h | 6 | adapters DONE 2026-12-01; sim cube: Astra 1/2, Gemini 0/2; arm: Astra 0/2 bare (one partial, cube set down ~1 cm off the mark then nudged off) |
 | 8 | Lambda A100, openpi `pi05_droid` server + tunnel, OpenPI adapter vs our plugin; then GR00T, MolmoAct2 | 2 d | 3 h | 5 | nt-box side ready 2026-12-01 (robocurve's openpi adapter + `-E camera_names=exterior_cam,wrist_cam` pass the compat check); waiting on the Lambda server and the openpi-client install |
 | 9 | Six pour-over task definitions (scene, ladder, cap, visual criterion) | 2 d | 1 h (ladders) | 3 | |
 | 10 | Campaign: teleop reference + every policy on six subtasks | between sessions | ~15 h | 7, 8, 9 | all cells |
@@ -298,3 +298,30 @@ the cube ~10 px); the pointing tool or a zoomed capture would be the first thing
   at 53 cm range (D405 beyond its best range at the home height), stable within 3 mm per frame; depth lookups are
   now a 5x5 median and the tool text tells the model to point from close by.
 * Item 6 is complete: the pointing variant can run on the arm (`-E pointing=true`).
+
+### 2026-12-01: item 7 on the arm, GPT-6 Astra bare, 2 trials (operator Ende, 10-minute cap)
+
+| Trial | Verdict | Calls | Wall | Cost | What happened |
+|---|---|---|---|---|---|
+| 1 | n, stage 1 | 21 | 1.9 min | $0.37 | first close on air (wrist-camera offset), then OUR BUG: the gripper width readout froze at 59.7 mm while the fingers were open, Astra concluded "the gripper is no longer responding" and gave up |
+| 2 | partial (stage 3 reached, then lost) | 72 | 8.5 min | $2.20 | 7 grasp attempts: centred the cube in the wrist image and closed 10 cm beyond it, read the shoulder view, corrected the wrong way (+14 cm), then back in steps; grasped on attempt 7 (held width 35.5 mm); carried it, set it down about 1 cm off the black mark, released; then regrasped to centre it, missed, and nudged it further off; gave up with the cube beside the mark |
+
+Logs `cube-pick_a109c381.json` (trial 1) and `cube-pick_d00501ce.json` (trial 2, operator note: the cube had been
+set down ~5 cm off its start mark for this trial; cube finally beside the tape). Astra's own hindsight matches
+Fable's on the arm: the wrist image centre is not the fingertip centre; short moves leave 1-3 cm of lag; the
+grasp that worked was commanded at z 0.028 with a readback of 0.044.
+
+Astra vs Fable on the arm so far: Fable 1/1 in 30 calls (9.3 min, ~$4.90); Astra 0/2 (one partial) in 21 + 72
+calls (~$2.60 total, cached input). Astra acts about three times faster per call, commits to a grasp before the
+arm has settled, and needed the failed closes to discover the camera offset that Fable inferred from one
+shoulder frame. Gemini on the arm is next.
+
+Three station bugs found and fixed between the two Astra trials (all pushed):
+* Gripper width readout frozen while a gripper command stays "in flight" (the driver does not poll during a
+  command; a command whose future never resolved froze it for good). Watchdog: after 2.5 s the command is
+  treated as finished and polling resumes. The server also hung on Ctrl-C for the same reason (`kill` needed).
+* Homing move ended in a `joint_motion_generator_acceleration_discontinuity` reflex with the arm at HOME_Q; the
+  run aborted and the robot stayed in error. `home()` now recovers a robot in error first, waits for standstill,
+  and accepts a reflex at the end of the move when the arm is at home; new `recover` op; the embodiment's health
+  check recovers a leftover reflex instead of refusing the run.
+* `agent_tail.py` did not read OpenAI's Responses wire.
