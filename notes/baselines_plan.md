@@ -107,6 +107,7 @@ and writeup. Operator time ~25 h total, GPU bill < $100.
 |---|---|---|---|---|---|---|
 | 1 | claude-sonnet-5-5 | stepped, 5 mm floor | 60 (cap) | ~1300 | ~10 min | no: grasped twice, dropped on lift, hit the 60-call cap while re-trying |
 | 2 | claude-sonnet-5-5 | real-time, 12 mm floor | 59 | 640 | 285 s | **yes by the rubric** (cube fully inside the square, 3.5 cm off-centre); the old 3 cm radial check scored it 0 |
+| 3 | claude-fable-5-2 | real-time, 12 mm floor | 31 | 297 | 472 s | **yes** (first attempt; cube 0.5 cm from the square's centre; waited for the gripper to settle before releasing) |
 
 What trial 1 taught, fixed in commits be2682d / 4c70f91:
 * The stepped sim only advanced while commands streamed, so the arm froze mid-motion while the model thought and
@@ -125,6 +126,8 @@ image axes with small test moves, grasped at z = 0.017 on the first try, placed,
 the cube further onto the square. Its estimate of the square's centre was 4.5 cm off (it placed the cube where it
 believed the centre was), so a pointing/depth tool (item 6) is the obvious next lever. Its own hindsight notes:
 wrist camera axes are rotated relative to the table, the gripper takes ~2 s to close, descents land ~1.5 cm high.
+
+Fable 5.2 at low effort solved it in one pass with half the turns, but each turn took ~15 s (472 s wall for 31 turns), so on the arm the five-minute wall-clock cap would have cut it off: either count the cap from the first motion, or accept ~8 min for the LLM policies on the cube and keep 5 min for the VLAs. Decide before item 5.
 
 Protocol notes: the framework's `max_seconds` becomes an env-step budget (300 s -> 4500 steps at 15 Hz), not a
 wall-clock cap; LLM latency dominates (trial 2: 640 steps in 285 s), so the five-minute wall-clock cap on the arm
