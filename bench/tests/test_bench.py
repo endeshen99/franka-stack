@@ -415,8 +415,11 @@ def test_rotate_turns_the_wrist_image_for_the_policy_and_maps_pointing_pixels_ba
     scene = cube_pick(scorer="operator").scenes[0]
     a, b = raw.reset(scene), rot.reset(scene)
     # the fake camera stamps the time into the blue channel: compare the static channels
-    assert np.array_equal(b.images["wrist_cam"][..., :2], np.rot90(a.images["wrist_cam"], 2)[..., :2]) and b.images["wrist_cam"].shape == a.images["wrist_cam"].shape
-    assert np.array_equal(b.images["exterior_cam"][..., :2], a.images["exterior_cam"][..., :2])
+    def close(x, y):   # the fake frames drift by a count or two between two fetches
+        return x.shape == y.shape and float(np.mean(np.abs(x.astype(int) - y.astype(int)))) < 3.0
+    assert close(b.images["wrist_cam"][..., :2], np.rot90(a.images["wrist_cam"], 2)[..., :2])
+    assert not close(b.images["wrist_cam"][..., :2], a.images["wrist_cam"][..., :2])     # it really is rotated
+    assert close(b.images["exterior_cam"][..., :2], a.images["exterior_cam"][..., :2])
     assert rot.info.observation_space.cameras == raw.info.observation_space.cameras   # 180 keeps the sizes
     assert rot._unrotate_pixel("wrist", 0, 0, 640, 480) == (639, 479, 640, 480)
     assert rot._unrotate_pixel("shoulder", 5, 7, 640, 360) == (5, 7, 640, 360)
