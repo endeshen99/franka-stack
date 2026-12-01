@@ -39,6 +39,32 @@ from robot import ROBOT_IP, FakeRobot, FrankaArm  # noqa: E402
 DEFAULT_POINTS = ["table", "table", "table", "edge_front", "edge_back", "edge_left", "edge_right",
                   "cube_mark", "target_mark"]
 OPTIONAL_POINTS = ["mug", "dripper_home", "kettle_switch", "scoop", "filter_stack", "tray"]
+WHAT = {
+    "table": "a spot on the bare table top; closed fingertips resting on the wood, no pressure. Three spots spread "
+             "across the work area (near the base, far, and off to one side) give the table height and its tilt",
+    "edge_front": "the FAR edge of the table (away from the base, along +x): fingertips on the top surface, as close "
+                  "to the edge as they can be while still on the wood",
+    "edge_back": "the NEAR edge (behind the base, -x) or, if the base plate sits at that edge, the closest point you "
+                 "can reach on it; skip with s if unreachable",
+    "edge_left": "the table edge to the arm's LEFT (+y, your left when you stand behind the base facing the work area)",
+    "edge_right": "the table edge to the arm's RIGHT (-y)",
+    "cube_mark": "the centre of the tape cross where the cube will be placed for every trial",
+    "target_mark": "the centre of the blue square (tape its outline so the centre is this point)",
+    "mug": "centre of the mug's base position", "dripper_home": "centre of where the dripper starts",
+    "kettle_switch": "the kettle's power switch (kettle on its base, fingertip on the switch)",
+    "scoop": "where the scoop handle rests", "filter_stack": "centre of the filter paper stack", "tray": "centre of the tray",
+}
+PREAMBLE = """
+How to measure
+  * Desk: brakes released, FCI active, nothing else connected. This script only READS the arm pose.
+  * Hand guiding: hold the pilot's guiding buttons (the grip on the end of the arm) and move the arm by hand;
+    release to hold. If the arm will not move, check Desk's guiding mode and that no program or controller runs.
+  * The point we record is the robot's end-effector frame: the point between the closed fingertips. Close the
+    fingers first (--close-fingers, or the Desk gripper widget) and touch with the tips, not the pads' side.
+    Every height we use later (grasp height, floor) is relative to the table reading taken this way.
+  * Put the fingertips on the point, let go of the guiding buttons, then press Enter. Repeat a point if the arm
+    moved while you pressed; the script keeps every touch and averages them.
+"""
 OUT_PATH = os.path.join(REPO, "real2sim", "station_points.json")
 
 
@@ -51,7 +77,8 @@ def record(robot, labels: List[str], ask: Optional[Callable[[str], str]] = None,
     while queue:
         label = queue.pop(0)
         i += 1
-        ans = ask(f"[{i}] fingertip on '{label}' then Enter  (s = skip, q = finish, or type another label): ").strip()
+        what = WHAT.get(label, "a point of your own")
+        ans = ask(f"\n[{i}] {label}: {what}.\n    Fingertips on it, then Enter  (s = skip, q = finish and write, or type another label): ").strip()
         if ans.lower() == "q":
             break
         if ans.lower() == "s":
@@ -93,11 +120,19 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--ip", default=ROBOT_IP)
     ap.add_argument("--points", default=",".join(DEFAULT_POINTS), help="comma-separated labels to prompt for")
     ap.add_argument("--out", default=OUT_PATH)
+    ap.add_argument("--close-fingers", action="store_true", help="close the gripper before measuring (fingers only; "
+                    "asks for Enter first)")
     args = ap.parse_args(argv)
     robot = FrankaArm() if args.robot_run else FakeRobot(verbose=False)
     robot.connect(args.ip)
+    print(PREAMBLE)
+    if args.close_fingers:
+        if input("Close the fingers now? Keep hands clear of the gripper. Enter = yes, anything else = skip: ").strip() == "":
+            robot.gripper_move(0.0)
+            robot.gripper_wait(5.0)
+            print(f"    fingers closed, width now {robot.gripper_width * 1000:.1f} mm")
     if args.robot_run:
-        print("Connected read-only. Put the arm in hand-guiding (pilot), move the fingertip centre to each point.")
+        print("Connected read-only; the arm is yours to guide.")
     try:
         pts = record(robot, [p for p in args.points.split(",") if p])
     finally:

@@ -12,21 +12,25 @@ export FRANKA_AT_STATION=1                                                      
 
 ## A. Measurements (30 min) -> `real2sim/station_points.json`
 
-Desk: brakes open, FCI active, no task running. Put the arm in hand guiding (pilot buttons) and run:
+Desk: brakes released, FCI active, nothing else running. Close the fingers (the script offers to), then put the
+arm in hand guiding (hold the pilot's guiding buttons, move the arm, release to hold) and run:
 ```bash
-.venv/bin/python scripts/touch_points.py --robot-run
+FRANKA_AT_STATION=1 .venv/bin/python scripts/touch_points.py --robot-run --close-fingers
 ```
-It prompts for each point; put the point between the fingertips on it and press Enter (`s` skips, `q` finishes):
-1. `table` x3: three spots on the table top spread across the work area (gives table z and its tilt).
-2. `edge_front`, `edge_back`, `edge_left`, `edge_right`: fingertip on the top surface right at each edge
-   (front = far from the base along +x; left = +y).
-3. `cube_mark`, `target_mark`: centres of the two tape marks for the cube task. Put the marks at about
-   x 0.55 m, y +0.10 (cube) and x 0.55, y -0.10 (square) if the table allows; anywhere 0.45-0.65 m out is fine.
-   Tape the 10 cm blue square so its centre is the mark.
+It prints how to measure, then asks for one point at a time with a description of each; put the closed fingertips
+on it, let go of the buttons, press Enter (`s` skips, `q` finishes and writes). The point recorded is the robot's
+end-effector frame between the fingertips, so every height used later is relative to these readings. Order:
+1. `table` x3: bare table top, three spots spread across the work area -> table z and tilt.
+2. `edge_front` (far edge, +x), `edge_back` (near edge or closest reachable), `edge_left` (+y, your left when
+   standing behind the base facing the work area), `edge_right` (-y): fingertips on the top surface at the edge.
+3. `cube_mark`, `target_mark`: centres of the tape marks for the cube task. Suggested: both ~0.55 m out, the cube
+   at y +0.10, the square at y -0.10; anywhere 0.45-0.65 m out and within +-0.3 m of the centre line is fine. Tape
+   the 10 cm blue square's outline so its centre is the mark.
 4. Optional now, otherwise next session: `mug`, `dripper_home`, `kettle_switch`, `scoop`, `filter_stack`, `tray`.
 
-Paste the printed JSON to me. I then set the table extents and `table_z` in `sim/scenes/table_bench.xml`,
-`robot.py` (`TABLE_X/Y/Z`) and the server's `--z-floor` (table z + 12 mm), which also fixes the 26 layout tests.
+Paste the printed JSON to me (also saved as `real2sim/station_points.json`, commit it). I then set the table
+extents and `table_z` in `sim/scenes/table_bench.xml`, `robot.py` (`TABLE_X/Y/Z`) and the server's `--z-floor`
+(table z + 12 mm), which also fixes the 26 layout tests.
 
 ## B. Camera placement (20 min)
 
