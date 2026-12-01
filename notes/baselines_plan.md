@@ -51,7 +51,7 @@ placed / released. First autonomous run on the arm in approval mode (Enter per m
 | 3 | Cube task in sim with the Claude agent, bare | 2 d | - | 2 | first sim numbers (task + CLI ready; BLOCKED on a valid Anthropic key, see progress below) |
 | 4 | Station session one: table measurements (gate item 5), camera placement, hand-eye calibration of ZED + D405 | 0.5 d follow-up | 0.5 d | - | DONE 2026-11-30/12-01 (plane, calibrations, sim aligned); the 26 legacy layout tests stay deferred |
 | 5 | Claude bare on the cube, 5 trials | 0.5 d | 40 min | 2, 3, measurements | **first real number**: 1/1 on 2026-12-01 (run stopped for cost; 4 trials to go) |
-| 6 | Pointing tool (`contribute_tools`), Claude + pointing on the cube | 2 d | 1 h | 4, 5 | sim DONE 2026-12-01 (1/1, 18 calls, 75 s); station check E pending, then the real trials |
+| 6 | Pointing tool (`contribute_tools`), Claude + pointing on the cube | 2 d | 1 h | 4, 5 | sim DONE 2026-12-01 (1/1, 18 calls, 75 s); station check E DONE 2026-12-01 (both cameras within 1 cm after the ZED SDK fix); real trials pending |
 | 7 | Astra + Gemini adapters (OpenAI-compatible path), cube bare + pointing | 1 d | 2 h | 6 | adapters DONE 2026-12-01; sim cube: Astra 1/2, Gemini 0/2 (cannot find the cube) |
 | 8 | Lambda A100, openpi `pi05_droid` server + tunnel, OpenPI adapter vs our plugin; then GR00T, MolmoAct2 | 2 d | 3 h | 5 | nt-box side ready 2026-12-01 (robocurve's openpi adapter + `-E camera_names=exterior_cam,wrist_cam` pass the compat check); waiting on the Lambda server and the openpi-client install |
 | 9 | Six pour-over task definitions (scene, ladder, cap, visual criterion) | 2 d | 1 h (ladders) | 3 | |
