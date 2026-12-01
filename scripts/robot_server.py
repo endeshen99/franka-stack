@@ -92,14 +92,15 @@ def _jpeg_b64(rgb: np.ndarray, quality: int = 85) -> str:
     return base64.b64encode(buf.tobytes()).decode("ascii")
 
 
-def _depth_at(depth: np.ndarray, u: int, v: int, invalid: float, radius: int = 2) -> Optional[float]:
-    """Depth at a pixel, or the median of the valid values in a (2r+1)^2 patch when the pixel itself is invalid."""
+def _depth_at(depth: np.ndarray, u: int, v: int, invalid: float, radius: int = 2, median: bool = False) -> Optional[float]:
+    """Depth at a pixel, or the median of the valid values in a (2r+1)^2 patch when the pixel itself is invalid
+    (``median=True``: always the patch median, for real sensors whose single pixels are noisy at object edges)."""
     h, w = depth.shape[:2]
     if not (0 <= u < w and 0 <= v < h):
         return None
     z = float(depth[v, u])
     ok = np.isfinite(z) and z > 0 and not (np.isnan(invalid) and np.isnan(z)) and z != invalid
-    if ok:
+    if ok and not median:
         return z
     patch = depth[max(0, v - radius):v + radius + 1, max(0, u - radius):u + radius + 1].astype(float)
     good = patch[np.isfinite(patch) & (patch > 0) & (patch != invalid)]
@@ -317,7 +318,8 @@ class GuardedRobot:
                     depth = getattr(cam, "last_depth", None)
                     self._frame_cache[name] = {"ts": ts, "ee_pose": ee_pose, "native": (full.shape[1], full.shape[0]),
                                                "depth": None if depth is None else np.array(depth, copy=True),
-                                               "intrinsics": getattr(cam, "intrinsics", None), "served": (w, h)}
+                                               "intrinsics": getattr(cam, "intrinsics", None),
+                                               "rectified": bool(getattr(cam, "rectified", True)), "served": (w, h)}
         return out
 
     def locate(self, camera: str, u: float, v: float, width: int, height: int) -> Dict[str, Any]:
@@ -325,8 +327,9 @@ class GuardedRobot:
 
         Sim: depth rendered from the physics snapshot taken with that frame (needs frames(with_depth=True)).
         Real wrist (D405): aligned depth at the pixel, camera pose = EE pose at capture @ T_ee_cam; falls back to
-        the table plane when depth is invalid. Real shoulder (ZED over UVC, no depth): the line of sight meets the
-        table plane. Fake: the plane for both, with the real calibration (exercises the real geometry)."""
+        the table plane when depth is invalid. Real shoulder (ZED through the SDK): SDK depth at the pixel in the
+        rectified image, same fallback; over UVC (raw image, no depth) the pixel is undistorted with the factory raw
+        model and the line of sight meets the table plane. Fake: the plane for both, with the real calibration."""
         entry = self._frame_cache.get(camera)
         if entry is None:
             raise ValueError(f"no frame from camera {camera!r} has been served yet; take a picture first")
@@ -351,9 +354,17 @@ class GuardedRobot:
                 p = ext.unproject(d["K"], d["T_cam_base"], un, vn, z)
                 cam_pos, method = d["T_cam_base"][:3, 3], "depth"
             else:
+                dist = None
                 if camera == "shoulder":
                     T_base_cam = self.calibration.get("T_base_cam")
-                    K = ext.shoulder_K((nw, nh))
+                    intr = entry.get("intrinsics")
+                    if intr and intr.get("width") == nw and intr.get("height") == nh:       # SDK: rectified image
+                        K = np.array([[intr["fx"], 0.0, intr["ppx"]], [0.0, intr["fy"], intr["ppy"]], [0.0, 0.0, 1.0]])
+                    elif not entry.get("rectified", True):                                   # UVC: raw image
+                        raw = ext.zed_raw_left_model(size=(nw, nh))
+                        K, dist = raw if raw is not None else (ext.shoulder_K((nw, nh)), None)
+                    else:
+                        K = ext.shoulder_K((nw, nh))
                 elif camera == "wrist":
                     T_ee_cam = self.calibration.get("T_ee_cam")
                     T_base_cam = None if T_ee_cam is None else np.asarray(entry["ee_pose"], dtype=float) @ T_ee_cam
@@ -369,15 +380,15 @@ class GuardedRobot:
                 cam_pos = T_base_cam[:3, 3]
                 depth = entry.get("depth")
                 if depth is not None and depth.shape[1] == nw and depth.shape[0] == nh:
-                    z = _depth_at(depth, ui, vi, invalid=0.0)
+                    z = _depth_at(depth, ui, vi, invalid=0.0, median=True)
                     if z is not None and z > 0.03:
                         p, method = ext.unproject(K, T_base_cam, un, vn, z), "depth"
                 if p is None:
                     if self.plane is None:
                         raise ValueError(f"no depth at pixel ({u}, {v}) and no table plane to fall back on")
-                    o, dvec = ext.pixel_ray(K, T_base_cam, un, vn)
+                    o, dvec = ext.pixel_ray(K, T_base_cam, un, vn, dist=dist)
                     p = ext.ray_plane_point(o, dvec, self.plane.c - PAD_BELOW_EE_M, self.plane.a, self.plane.b)
-                    method = "table_plane"
+                    method = "table_plane" + ("_raw" if dist is not None else "")
         p = np.asarray(p, dtype=float)
         above = None if self.plane is None else float(p[2] - self.plane.top_z(p[0], p[1]))
         return {"point": p.tolist(), "method": method, "above_table_m": above,
@@ -599,7 +610,7 @@ def make_backend(args) -> GuardedRobot:
         robot.connect(args.ip, relative_dynamics_factor=args.dyn, collision_torque_nm=args.collision_nm,
                       collision_force_n=args.collision_n)
         robot.configure_servo("impedance", **SERVO_PARAMS)
-        cams = None if args.no_cameras else Cameras()
+        cams = None if args.no_cameras else Cameras(zed_uvc=args.zed_uvc)
         return GuardedRobot(robot, "real", cameras=cams, **common)
     raise SystemExit(f"unknown backend {args.backend!r}")
 
@@ -689,6 +700,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--collision-nm", type=float, default=DEFAULT_COLLISION_TORQUE_NM)
     ap.add_argument("--collision-n", type=float, default=DEFAULT_COLLISION_FORCE_N)
     ap.add_argument("--no-cameras", action="store_true", help="--backend real: do not open the cameras")
+    ap.add_argument("--zed-uvc", action="store_true", help="--backend real: open the ZED over plain UVC (raw image, no depth) instead of the SDK")
     ap.add_argument("--x-min", type=float, default=0.20); ap.add_argument("--x-max", type=float, default=0.75)
     ap.add_argument("--y-min", type=float, default=-0.45); ap.add_argument("--y-max", type=float, default=0.45)
     ap.add_argument("--z-floor", type=float, default=Z_FLOOR_DEFAULT,

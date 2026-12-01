@@ -52,7 +52,7 @@ placed / released. First autonomous run on the arm in approval mode (Enter per m
 | 4 | Station session one: table measurements (gate item 5), camera placement, hand-eye calibration of ZED + D405 | 0.5 d follow-up | 0.5 d | - | DONE 2026-11-30/12-01 (plane, calibrations, sim aligned); the 26 legacy layout tests stay deferred |
 | 5 | Claude bare on the cube, 5 trials | 0.5 d | 40 min | 2, 3, measurements | **first real number**: 1/1 on 2026-12-01 (run stopped for cost; 4 trials to go) |
 | 6 | Pointing tool (`contribute_tools`), Claude + pointing on the cube | 2 d | 1 h | 4, 5 | sim DONE 2026-12-01 (1/1, 18 calls, 75 s); station check E pending, then the real trials |
-| 7 | Astra + Gemini adapters (OpenAI-compatible path), cube bare + pointing | 1 d | 2 h | 6 | adapters DONE 2026-12-01; sim cube: Astra 1/2, Gemini blocked on free-tier quota (enable billing) |
+| 7 | Astra + Gemini adapters (OpenAI-compatible path), cube bare + pointing | 1 d | 2 h | 6 | adapters DONE 2026-12-01; sim cube: Astra 1/2, Gemini 0/2 (cannot find the cube) |
 | 8 | Lambda A100, openpi `pi05_droid` server + tunnel, OpenPI adapter vs our plugin; then GR00T, MolmoAct2 | 2 d | 3 h | 5 | nt-box side ready 2026-12-01 (robocurve's openpi adapter + `-E camera_names=exterior_cam,wrist_cam` pass the compat check); waiting on the Lambda server and the openpi-client install |
 | 9 | Six pour-over task definitions (scene, ladder, cap, visual criterion) | 2 d | 1 h (ladders) | 3 | |
 | 10 | Campaign: teleop reference + every policy on six subtasks | between sessions | ~15 h | 7, 8, 9 | all cells |
@@ -274,3 +274,27 @@ the model actually saw (it remembers per camera the capture time, the EE pose an
 * Still needed: the GPU box
   (`uv run scripts/serve_policy.py --env=DROID` on Lambda, A10 suffices for pi05_droid), the SSH tunnel to
   127.0.0.1:8000. Then: a dry run against the fake backend, the sim cube, the arm (5-minute cap for VLAs).
+
+### 2026-12-01: item 7, Gemini Robotics-ER 2 on the sim cube with the billed key (2 trials)
+
+**0/2.** Trial 1 spent all 100 calls without a grasp; trial 2 gave up after 98: "I cannot locate the small orange
+cube because it is too small or occluded from the wrist and shoulder camera views." 1139 env steps, 11.5 min, ~2.3M
+input tokens per trial (mostly cache reads). `logs/bench/cube-pick_9dfc83fe.json`. Sim tally: Fable 1/1 bare and
+1/1 with pointing, Astra 1/2, Gemini 0/2. Gemini's failure mode is perception at this image size (640x360 shoulder,
+the cube ~10 px); the pointing tool or a zoomed capture would be the first thing to try for it, after the arm.
+
+### 2026-12-01: item 6 station check (checklist E) and the ZED SDK fix
+
+* First pass: wrist depth path within 7 / 1 / 4 mm of the cube top; shoulder 2.5 cm off the tape mark. Cause: the
+  server read the ZED over plain UVC (raw left image) while the calibration used the SDK's rectified image; the
+  factory file shows the principal points 7 x 12 px apart plus k1 = -0.073 barrel distortion, which at ~1.1 m and
+  42 deg down is the 2.5 cm.
+* Fix (commit below): `cameras.ZedSDK` opens the ZED through pyzed in a grab thread (rectified left HD720 + depth
+  NEURAL_LIGHT, SDK intrinsics), UVC stays as the fallback with the raw model (`extrinsics.zed_raw_left_model`,
+  pixel undistortion) and `--zed-uvc` to force it. The shoulder now has depth, so `locate` returns method
+  "depth" for both cameras.
+* After the fix: tape mark from the shoulder 3 mm x / ~10 mm y / 3 mm z (the y is my reading of the mark's
+  centre in the image); the cube's bottom edge within 2 mm. Wrist within 8 mm x/y; its z drifts ~1 cm over seconds
+  at 53 cm range (D405 beyond its best range at the home height), stable within 3 mm per frame; depth lookups are
+  now a 5x5 median and the tool text tells the model to point from close by.
+* Item 6 is complete: the pointing variant can run on the arm (`-E pointing=true`).

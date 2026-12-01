@@ -49,8 +49,95 @@ def find_device(name_substr: str) -> Optional[int]:
     return None
 
 
+class ZedSDK:
+    """ZED 2i through the ZED SDK (pyzed): the RECTIFIED left image and depth in metres, in a grab thread.
+
+    This is the image the hand-eye calibration was done on (calibrate.py uses the SDK), so pixels map to the
+    calibrated camera model directly; the raw UVC image (ZedUVC) differs from it by lens distortion and a shifted
+    principal point (about 7 x 12 px at HD720, 2-3 cm on the table from the shoulder's viewpoint, measured
+    2026-12-01). ``read()`` returns the latest (rgb, time); ``last_depth`` is HxW float32 metres (0 = invalid) on
+    the same pixel grid and ``intrinsics`` the SDK's left-camera fx, fy, ppx, ppy for this resolution."""
+
+    rectified = True
+    DEPTH_MODES = ("NEURAL_LIGHT", "NEURAL", "ULTRA", "PERFORMANCE")
+
+    def __init__(self, mode: str = "720p", depth_mode: Optional[str] = None, fps: Optional[int] = None) -> None:
+        import threading
+
+        import pyzed.sl as sl
+
+        res_name = {"720p": "HD720", "1080p": "HD1080", "2k": "HD2K", "vga": "VGA"}[mode]
+        self.sl = sl
+        self.cam = sl.Camera()
+        init = sl.InitParameters()
+        init.camera_resolution = getattr(sl.RESOLUTION, res_name)
+        init.camera_fps = int(fps or (15 if res_name == "HD2K" else 30))
+        for name in ((depth_mode,) if depth_mode else ()) + self.DEPTH_MODES:
+            if name and hasattr(sl.DEPTH_MODE, name):
+                init.depth_mode = getattr(sl.DEPTH_MODE, name)
+                self.depth_mode = name
+                break
+        init.coordinate_units = sl.UNIT.METER
+        err = self.cam.open(init)
+        if err != sl.ERROR_CODE.SUCCESS:
+            raise RuntimeError(f"ZED SDK open failed: {err} (another process holding it? pgrep -af 'zed|cam_stream')")
+        info = self.cam.get_camera_information()
+        res = info.camera_configuration.resolution
+        self.width, self.height = int(res.width), int(res.height)
+        self.serial = int(info.serial_number)
+        left = info.camera_configuration.calibration_parameters.left_cam
+        self.intrinsics = {"fx": float(left.fx), "fy": float(left.fy), "ppx": float(left.cx), "ppy": float(left.cy),
+                           "width": self.width, "height": self.height}
+        self.last_depth: Optional[np.ndarray] = None
+        self._latest: Optional[tuple[np.ndarray, np.ndarray, float]] = None
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._loop, name="zed-grab", daemon=True)
+        self._thread.start()
+        # wait for the first frame so callers see images right away
+        t0 = time.time()
+        while self._latest is None and time.time() - t0 < 5.0:
+            time.sleep(0.02)
+
+    def _loop(self) -> None:
+        sl = self.sl
+        left, depth = sl.Mat(), sl.Mat()
+        rt = sl.RuntimeParameters()
+        while not self._stop.is_set():
+            if self.cam.grab(rt) != sl.ERROR_CODE.SUCCESS:
+                time.sleep(0.005)
+                continue
+            ts = time.time()
+            self.cam.retrieve_image(left, sl.VIEW.LEFT)
+            self.cam.retrieve_measure(depth, sl.MEASURE.DEPTH)
+            bgra = left.get_data()
+            rgb = np.ascontiguousarray(bgra[:, :, 2::-1])            # BGRA -> RGB
+            d = np.array(depth.get_data(), dtype=np.float32, copy=True)
+            d[~np.isfinite(d) | (d <= 0)] = 0.0
+            with self._lock:
+                self._latest = (rgb, d, ts)
+
+    def read(self) -> Optional[tuple[np.ndarray, float]]:
+        with self._lock:
+            latest = self._latest
+        if latest is None:
+            return None
+        rgb, d, ts = latest
+        self.last_depth = d
+        return rgb, ts
+
+    def close(self) -> None:
+        self._stop.set()
+        self._thread.join(timeout=2.0)
+        self.cam.close()
+
+
 class ZedUVC:
-    """ZED 2i left image through OpenCV/V4L2."""
+    """ZED 2i left image through OpenCV/V4L2: the RAW left image (lens distortion, uncorrected principal point).
+    Fallback when the SDK cannot open the camera; the pointing tool then uses the raw camera model from the
+    ZED's factory calibration file (real2sim/extrinsics.py zed_raw_left_model)."""
+
+    rectified = False
 
     def __init__(self, index: Optional[int] = None, mode: str = "720p") -> None:
         import cv2  # local import so --list / --dry-run work without OpenCV loaded
@@ -179,7 +266,7 @@ class Cameras:
     """Open whatever is available and hand back RGB frames keyed by camera name."""
 
     def __init__(self, dry_run: bool = False, zed_index: Optional[int] = None, zed_mode: str = "720p",
-                 use_realsense: bool = True) -> None:
+                 use_realsense: bool = True, zed_uvc: bool = False) -> None:
         self.cams: Dict[str, object] = {}
         if dry_run:
             w, h, _ = ZED_MODES[zed_mode]
@@ -187,12 +274,22 @@ class Cameras:
             self.cams["realsense"] = FakeCamera(640, 480, "realsense")
             print("[Cameras] dry-run: synthetic zed_left and realsense")
             return
-        try:
-            self.cams["zed_left"] = ZedUVC(zed_index, zed_mode)
-            z = self.cams["zed_left"]
-            print(f"[Cameras] ZED on /dev/video{z.index}: {z.width}x{z.height} side-by-side, cropping left half")
-        except Exception as exc:
-            print(f"[Cameras] ZED not opened: {exc}")
+        if not zed_uvc:
+            try:
+                self.cams["zed_left"] = ZedSDK(zed_mode)
+                z = self.cams["zed_left"]
+                print(f"[Cameras] ZED S/N {z.serial} through the SDK: rectified left {z.width}x{z.height} + depth "
+                      f"({z.depth_mode}); fx {z.intrinsics['fx']:.1f} ppx {z.intrinsics['ppx']:.1f} ppy {z.intrinsics['ppy']:.1f}")
+            except Exception as exc:
+                print(f"[Cameras] ZED SDK not usable ({type(exc).__name__}: {str(exc)[:120]}); trying UVC")
+        if "zed_left" not in self.cams:
+            try:
+                self.cams["zed_left"] = ZedUVC(zed_index, zed_mode)
+                z = self.cams["zed_left"]
+                print(f"[Cameras] ZED on /dev/video{z.index}: {z.width}x{z.height} side-by-side, cropping left half "
+                      f"(RAW image, no depth; locate uses the factory raw model)")
+            except Exception as exc:
+                print(f"[Cameras] ZED not opened: {exc}")
         if use_realsense:
             try:
                 self.cams["realsense"] = RealSenseColor()

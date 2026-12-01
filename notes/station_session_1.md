@@ -95,9 +95,10 @@ ignored); paste the run summary and I pull the EvalLog from `logs/bench` for the
 The agent's `locate(camera, x, y)` tool (item 6) turns a pixel into a base-frame point. In sim it is exact to
 ~2 mm; on the station it rests on the calibrations, so check it once against a fingertip touch:
 1. Terminal 1 as in D (`--backend real --robot-run`); it must print `camera calibration from
-   real2sim/calibration.json: T_base_cam, T_ee_cam` and `RealSense colour stream started` (the depth stream is
-   now started alongside; if it prints "RealSense depth stream could not start", say so: the wrist then falls
-   back to the table plane).
+   real2sim/calibration.json: T_base_cam, T_ee_cam`, `ZED S/N 38898172 through the SDK: rectified left 1280x720 +
+   depth` and `RealSense colour stream started` (depth alongside). If the ZED line says "UVC" instead, the SDK
+   could not open it (another process holding it?): locate then uses the raw-image model, which is a 1-2 cm
+   worse answer; if it prints "RealSense depth stream could not start", say so.
 2. Cube on its mark. Terminal 2: `.venv312/bin/python scripts/locate_check.py` (prints both camera images with
    a cursor, you click or type the pixel of the cube's top centre in each; it prints the point each camera
    gives). Compare with the cube mark's touch (0.4717, -0.084, touch z 0.0204 -> top 0.012 + 0.038 = 0.050):
@@ -105,3 +106,10 @@ The agent's `locate(camera, x, y)` tool (item 6) turns a pixel into a base-frame
    point on the TABLE (point at the black tape mark instead: expect 0.4188, 0.1914, z about 0.013).
 3. If the wrist is off by more than 2 cm, the depth-to-colour alignment or `T_ee_cam` is wrong: tell me the
    numbers; nothing else needs redoing.
+
+DONE 2026-12-01 (arm at home, nothing moved). First pass with the ZED over UVC: wrist (depth) 7 / 1 / 4 mm off
+the cube top; shoulder (table plane) 2.5 cm off the tape mark, because the UVC image is the raw left image while
+the calibration used the SDK's rectified one (principal points 7 x 12 px apart). Fixed by opening the ZED through
+the SDK (rectified + depth): shoulder on the tape mark 3 mm x / ~10 mm y / 3 mm z with depth, the cube's bottom
+edge within 2 mm; wrist within 8 mm in x/y, z drifting ~1 cm over seconds because the D405 is 53 cm from the cube
+at home (beyond its best range); fine close up. Depth lookups now take the median of a 5x5 patch.

@@ -298,3 +298,25 @@ def test_extrinsics_round_trip_and_plane_intersection():
     with pytest.raises(ValueError):
         ext.ray_plane_point(o, -d, 0.02)
     assert np.allclose(ext.scale_K(K, (1280, 720), (640, 360))[0, 0], K[0, 0] / 2)
+
+
+def test_zed_raw_model_undistorts_pixels_consistently():
+    """The UVC fallback: the raw-left model from the ZED factory file (if present on this box) and the
+    undistortion round trip; a rectified-model ray and a raw-model ray agree near the image centre."""
+    import real2sim.extrinsics as ext
+    K = np.array([[533.59, 0.0, 629.53], [0.0, 533.735, 353.6185], [0.0, 0.0, 1.0]])
+    dist = np.array([-0.0732301, 0.0534948, 0.000496262, -0.000130644, -0.0214078])
+    for (x, y) in ((0.0, 0.0), (0.3, -0.2), (-0.55, 0.4)):
+        u, v = ext.distort_point(K, dist, x, y)
+        xx, yy = ext.undistort_pixel(K, dist, u, v)
+        assert abs(xx - x) < 1e-6 and abs(yy - y) < 1e-6
+    T = np.eye(4)
+    o1, d1 = ext.pixel_ray(K, T, K[0, 2], K[1, 2], dist=dist)       # the principal point is undistorted
+    assert np.allclose(d1, [0, 0, 1], atol=1e-9)
+    raw = ext.zed_raw_left_model()
+    if raw is None:
+        pytest.skip("no ZED factory calibration file on this machine")
+    Kr, dr = raw
+    assert abs(Kr[0, 0] - 533.59) < 5 and abs(Kr[0, 2] - 629.5) < 5 and dr[0] < 0     # barrel distortion
+    # the rectified model (SDK) and the raw model differ by the principal point: ~7 x 12 px at HD720
+    assert 3 < ext.ZED_HD720_K[0, 2] - Kr[0, 2] < 15 and 5 < ext.ZED_HD720_K[1, 2] - Kr[1, 2] < 20

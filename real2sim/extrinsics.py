@@ -3,9 +3,11 @@
 ``real2sim/calibration.json`` (written by ``calibrate.py``) holds, under ``matrices``, the ZED 2i left eye's
 ``T_base_cam`` (frame cam->base) and the D405's ``T_ee_cam`` (cam->gripper), both in the OpenCV camera convention
 (+z forward, +y down), plus the intrinsics each was calibrated with. This module loads them, scales intrinsics to
-the resolution a camera is actually served at, and intersects pixel rays with the table plane (the shoulder camera
-is opened over UVC without the ZED SDK, so it has no depth; the wrist falls back to the plane when the D405 depth
-at a pixel is invalid).
+the resolution a camera is actually served at, and intersects pixel rays with the table plane (fallback when a
+camera has no depth at a pixel). The shoulder camera is normally opened through the ZED SDK (rectified image, the
+calibration's frame, with depth); when it is opened over plain UVC the image is the RAW left image, and
+``zed_raw_left_model`` provides that model (intrinsics + distortion from the ZED factory file) so pixels are
+undistorted before the ray is cast.
 """
 from __future__ import annotations
 
@@ -67,10 +69,72 @@ def wrist_K(size, calib: Optional[Dict] = None) -> Optional[np.ndarray]:
     return scale_K(K, sz, size)
 
 
-def pixel_ray(K: np.ndarray, T_base_cam: np.ndarray, u: float, v: float):
-    """(origin, unit direction) in the base frame of the line of sight through pixel (u right, v down)."""
-    d_cam = np.array([(float(u) - K[0, 2]) / K[0, 0], (float(v) - K[1, 2]) / K[1, 1], 1.0])
-    d = T_base_cam[:3, :3] @ d_cam
+ZED_SETTINGS_DIRS = ("/usr/local/zed/settings", os.path.expanduser("~/zed/settings"))
+
+
+def zed_raw_left_model(serial: str = SHOULDER_SERIAL, mode: str = "HD", size=ZED_HD720_SIZE):
+    """(K, dist) of the ZED's RAW left image from its factory calibration file ``SN<serial>.conf``
+    (section ``[LEFT_CAM_<mode>]``: fx fy cx cy k1 k2 p1 p2 k3, Brown-Conrady), scaled to ``size``; None if the
+    file is not on this machine. HD = 1280x720."""
+    for d in ZED_SETTINGS_DIRS:
+        path = os.path.join(d, f"SN{serial}.conf")
+        if os.path.exists(path):
+            break
+    else:
+        return None
+    vals: Dict[str, float] = {}
+    section = None
+    with open(path) as f:
+        for line in f:
+            line = line.strip()
+            if line.startswith("["):
+                section = line.strip("[]")
+            elif "=" in line and section == f"LEFT_CAM_{mode}":
+                k, v = line.split("=", 1)
+                vals[k.strip()] = float(v)
+    if not {"fx", "fy", "cx", "cy"} <= set(vals):
+        return None
+    K = np.array([[vals["fx"], 0.0, vals["cx"]], [0.0, vals["fy"], vals["cy"]], [0.0, 0.0, 1.0]])
+    dist = np.array([vals.get(k, 0.0) for k in ("k1", "k2", "p1", "p2", "k3")])
+    native = {"HD": (1280, 720), "FHD": (1920, 1080), "2K": (2208, 1242), "VGA": (672, 376)}[mode]
+    return scale_K(K, native, size), dist
+
+
+def undistort_pixel(K: np.ndarray, dist, u: float, v: float, iters: int = 8):
+    """Normalised camera coordinates (x, y) of a pixel of a Brown-Conrady (k1 k2 p1 p2 k3) image: the inverse
+    of the distortion by fixed-point iteration (what cv2.undistortPoints does)."""
+    k1, k2, p1, p2, k3 = (list(dist) + [0.0] * 5)[:5]
+    xd = (float(u) - K[0, 2]) / K[0, 0]
+    yd = (float(v) - K[1, 2]) / K[1, 1]
+    x, y = xd, yd
+    for _ in range(iters):
+        r2 = x * x + y * y
+        radial = 1.0 + k1 * r2 + k2 * r2 * r2 + k3 * r2 ** 3
+        dx = 2 * p1 * x * y + p2 * (r2 + 2 * x * x)
+        dy = p1 * (r2 + 2 * y * y) + 2 * p2 * x * y
+        x = (xd - dx) / radial
+        y = (yd - dy) / radial
+    return x, y
+
+
+def distort_point(K: np.ndarray, dist, x: float, y: float):
+    """Pixel of a normalised point under the Brown-Conrady model (the forward map, for tests)."""
+    k1, k2, p1, p2, k3 = (list(dist) + [0.0] * 5)[:5]
+    r2 = x * x + y * y
+    radial = 1.0 + k1 * r2 + k2 * r2 * r2 + k3 * r2 ** 3
+    xd = x * radial + 2 * p1 * x * y + p2 * (r2 + 2 * x * x)
+    yd = y * radial + p1 * (r2 + 2 * y * y) + 2 * p2 * x * y
+    return K[0, 0] * xd + K[0, 2], K[1, 1] * yd + K[1, 2]
+
+
+def pixel_ray(K: np.ndarray, T_base_cam: np.ndarray, u: float, v: float, dist=None):
+    """(origin, unit direction) in the base frame of the line of sight through pixel (u right, v down);
+    ``dist`` (k1 k2 p1 p2 k3) undistorts the pixel first for a raw image."""
+    if dist is not None and np.any(np.asarray(dist) != 0):
+        x, y = undistort_pixel(K, dist, u, v)
+    else:
+        x, y = (float(u) - K[0, 2]) / K[0, 0], (float(v) - K[1, 2]) / K[1, 1]
+    d = T_base_cam[:3, :3] @ np.array([x, y, 1.0])
     return T_base_cam[:3, 3].copy(), d / np.linalg.norm(d)
 
 
