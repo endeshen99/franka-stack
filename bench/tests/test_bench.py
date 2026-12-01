@@ -130,6 +130,7 @@ def test_guard_clamps_and_images_arrive(sim_server):
     emb = franka_eef(backend="sim", port=sim_server, attended=False)
     obs = emb.reset(cube_pick(scorer="auto").scenes[0], seed=1)
     assert set(obs.images) == {"shoulder", "wrist"} and obs.images["wrist"].shape == (480, 640, 3)
+    assert obs.images["shoulder"].shape == (360, 640, 3)
     s0 = obs.state["eef_state"].copy()
     assert np.allclose(s0[3:6], 0.0, atol=1e-6) and s0[6] > 0.9
     far = s0.copy(); far[0] = 2.0; far[2] = -1.0           # outside the box: the plugin clips, the server clamps
@@ -167,3 +168,63 @@ def test_privileged_success_means_footprint_inside_the_square():
     emb._link = _L([0.587, -0.081, 0.001])       # 3.7 cm: the footprint crosses the edge
     assert not emb._privileged_success(target, st)[0]
     assert not emb._privileged_success(target, {"gripper_width": 0.028})[0]   # still held
+
+
+@pytest.fixture(scope="module")
+def fake_server():
+    if not ROBOT_PY.exists():
+        pytest.skip("robot venv not found")
+    proc = subprocess.Popen([str(ROBOT_PY), str(REPO / "scripts" / "robot_server.py"), "--backend", "fake", "--port", "0"],
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, cwd=str(REPO))
+    port = None
+    deadline = time.time() + 60
+    while time.time() < deadline:
+        line = proc.stdout.readline()
+        if not line:
+            break
+        m = re.search(r"ready on 127\.0\.0\.1:(\d+)", line)
+        if m:
+            port = int(m.group(1))
+            break
+    if port is None:
+        proc.kill()
+        pytest.skip("fake robot server did not start")
+    yield port
+    try:
+        RobotLink(port=port).call("close")
+    except Exception:
+        pass
+    if proc.poll() is None:
+        proc.wait(timeout=10)
+
+
+class _Nudge:
+    """The station rehearsal policy: one small move, then done (no privileged information)."""
+
+    def __init__(self, info):
+        self.info = PolicyInfo(name="nudge", action_space=info.action_space, observation_space=info.observation_space,
+                               control_hz=15.0, terminal_actions=frozenset({"done"}))
+        self.config = PolicyConfig(action_horizon=5)
+        self.n = 0
+
+    def reset(self, scene):
+        self.n = 0
+
+    def act(self, observation):
+        self.n += 1
+        if self.n > 2:
+            return ActionChunk(actions=[], terminal=Termination("done", "rehearsal"))
+        s = observation.state["eef_state"].copy(); s[2] -= 0.02
+        return ActionChunk(actions=[Action(data=s) for _ in range(5)], control_hz=15.0)
+
+
+def test_station_flow_rehearsal_on_the_fake_backend(fake_server, tmp_path):
+    """The real code path (operator-placed scene, no privileged success) end to end, unattended, with the
+    operator rubric: the trial runs, nothing errors, and the verdict is left to the (absent) operator."""
+    emb = franka_eef(backend="fake", port=fake_server, attended=False)
+    assert emb.health().ok, emb.health()
+    assert "cube_on_target" not in emb.info.supported_target_kinds
+    task = cube_pick(trials=1, seconds=20.0, scorer="operator")
+    logs = ir_eval(task, _Nudge(emb.info), emb, log_dir=str(tmp_path), grader=None)
+    emb.close()
+    assert logs[0].results.errored_trials == 0, logs[0]

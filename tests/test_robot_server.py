@@ -78,9 +78,10 @@ def test_frames_are_jpeg_and_sized_from_the_fake_cameras():
     assert set(fr) == {"shoulder", "wrist"}
     import base64
     import cv2
-    for v in fr.values():
-        img = cv2.imdecode(np.frombuffer(base64.b64decode(v["jpeg"]), np.uint8), cv2.IMREAD_COLOR)
-        assert img.shape == (480, 640, 3)
+    dec = {k: cv2.imdecode(np.frombuffer(base64.b64decode(v["jpeg"]), np.uint8), cv2.IMREAD_COLOR) for k, v in fr.items()}
+    assert dec["shoulder"].shape == (360, 640, 3) and dec["wrist"].shape == (480, 640, 3)   # 16:9 ZED kept, 4:3 D405
+    fr = g.frames(["wrist"], sizes={"wrist": [320, 240]})
+    assert cv2.imdecode(np.frombuffer(base64.b64decode(fr["wrist"]["jpeg"]), np.uint8), cv2.IMREAD_COLOR).shape == (240, 320, 3)
 
 
 def test_json_lines_transport_round_trip():

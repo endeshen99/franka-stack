@@ -11,11 +11,13 @@ Two policy interfaces on one arm (the framework requires distinct control modes 
 * ``franka_joint`` (control mode ``joint_pos``): 8 dims, the seven joints [rad] and the normalized gripper, the
   DROID convention that pi0.5 / GR00T / MolmoAct2 checkpoints emit.
 
-Both run at 15 Hz and declare ``self_paced``: the server paces the real arm; the simulator advances 1/15 s per
-command. Every command is clamped again by the server (workspace box, per-call step, joint limits), whatever
-this plugin or the framework's own guards let through. ``backend="sim"`` talks to the server's MuJoCo backend
-(the bench scene with the cube and the target marker) and reports privileged success for ``cube_on_target``
-targets; ``backend="real"`` is the arm.
+Both run at 15 Hz and declare ``self_paced``: the server paces every command to the control period. Every
+command is clamped again by the server (workspace box, per-call step, joint limits), whatever this plugin or the
+framework's own guards let through. ``backend="sim"`` talks to the server's MuJoCo backend (the bench scene with
+the cube and the target marker), places the scene's objects itself and reports privileged success for
+``cube_on_target`` targets; ``backend="real"`` is the arm, where the operator places the objects and judges;
+``backend="fake"`` is the real code path (operator gates, no placement) on the server's FakeRobot, for rehearsing
+the station flow without hardware.
 """
 from __future__ import annotations
 
@@ -122,8 +124,8 @@ class FrankaEmbodiment(EmbodimentBase):
     def __init__(self, *, mode: str = "eef", backend: str = "sim", host: str = "127.0.0.1", port: int = 7447,
                  hz: float = 15.0, x_min: float = 0.20, x_max: float = 0.75, y_min: float = -0.45, y_max: float = 0.45,
                  z_min: float = 0.012, z_max: float = 0.70, rot_max: float = 1.6, step_m: float = 0.01,
-                 step_rad: float = 0.05, joint_step_rad: float = 0.05, image_width: int = 640,
-                 image_height: int = 480, images_every: int = 1, attended: bool = True,
+                 step_rad: float = 0.05, joint_step_rad: float = 0.05, shoulder_size: str = "640x360",
+                 wrist_size: str = "640x480", images_every: int = 1, attended: bool = True,
                  link: Optional[RobotLink] = None) -> None:
         if mode not in ("eef", "joint"):
             raise ValueError(f"mode must be 'eef' or 'joint', got {mode!r}")
@@ -131,7 +133,8 @@ class FrankaEmbodiment(EmbodimentBase):
             raise ValueError(f"backend must be 'sim', 'real' or 'fake', got {backend!r}")
         self.mode, self.backend = mode, backend
         self.hz = float(hz)
-        self.image_size = (int(image_width), int(image_height))
+        self.sim_scene = backend == "sim"            # the server places objects and knows where they are
+        self.image_sizes = {"shoulder": _parse_wh(shoulder_size), "wrist": _parse_wh(wrist_size)}
         self.images_every = max(1, int(images_every))
         self.attended = bool(attended)
         self._link = link or RobotLink(host, int(port))
@@ -143,8 +146,7 @@ class FrankaEmbodiment(EmbodimentBase):
         self._last_images: Dict[str, np.ndarray] = {}
         self._last_image_times: Dict[str, float] = {}
         sim = backend != "real"
-        cameras = (CameraSpec("shoulder", self.image_size[1], self.image_size[0], 3),
-                   CameraSpec("wrist", self.image_size[1], self.image_size[0], 3))
+        cameras = tuple(CameraSpec(name, wh[1], wh[0], 3) for name, wh in self.image_sizes.items())
         if mode == "eef":
             low = np.array([x_min, y_min, z_min, -rot_max, -rot_max, -rot_max, 0.0])
             high = np.array([x_max, y_max, z_max, rot_max, rot_max, rot_max, 1.0])
@@ -171,13 +173,13 @@ class FrankaEmbodiment(EmbodimentBase):
                                StateField("f_ext", (3,), "N")))
             docs = _JOINT_DOCS
         caps = {SELF_PACED, RESETTABLE}
-        if sim:
+        if self.sim_scene:
             caps |= {SEEDABLE, PRIVILEGED_SUCCESS}
         self.info = EmbodimentInfo(
             name=f"franka_{mode}_{backend}", action_space=space,
             observation_space=ObservationSpace(cameras=cameras, state=state),
             control_hz=self.hz, is_simulated=sim, capabilities=frozenset(caps),
-            supported_target_kinds=frozenset({"cube_on_target"}) if sim else frozenset(),
+            supported_target_kinds=frozenset({"cube_on_target"}) if self.sim_scene else frozenset(),
             docs=docs, environment_id=f"nt-box/{backend}", morphology=MORPHOLOGY)
 
     # ----- optional framework hooks -------------------------------------------------------
@@ -192,7 +194,7 @@ class FrankaEmbodiment(EmbodimentBase):
 
     def _gate(self, prompt: str) -> None:
         """Block on the operator (real backend, attended) before anything moves or a trial starts."""
-        if self.backend != "real" or not self.attended:
+        if self.sim_scene or not self.attended:
             return
         if self._session is not None:
             self._session.gate(prompt, hint="hand on the E-stop")
@@ -207,7 +209,7 @@ class FrankaEmbodiment(EmbodimentBase):
         except RobotLinkError as exc:
             return HealthReport((HealthCheck("robot_server", False, str(exc)),))
         checks = [HealthCheck("robot_server", True, f"{info['backend']} backend at {info['hz']:g} Hz")]
-        if bool(info.get("sim")) != (self.backend != "real"):
+        if info.get("backend") != self.backend:
             checks.append(HealthCheck("backend", False,
                                       f"plugin backend {self.backend!r} but the server runs {info['backend']!r}"))
         if abs(float(info["hz"]) - self.hz) > 1e-6:
@@ -234,7 +236,7 @@ class FrankaEmbodiment(EmbodimentBase):
     def reset(self, scene: Scene, *, seed: Optional[int] = None) -> Observation:
         self._scene = scene
         self._link.call("home")
-        if self.backend != "real":
+        if self.sim_scene:
             layout = dict(scene.metadata.get("layout", {}))
             jitter = float(scene.metadata.get("jitter_m", 0.0) or 0.0)
             rng = np.random.default_rng(seed if seed is not None else 0)
@@ -275,7 +277,7 @@ class FrankaEmbodiment(EmbodimentBase):
         obs = self._observe(st, None)
         info: Dict[str, Any] = {"clamp_count": st.get("clamp_count", 0)}
         terminated, reason = False, None
-        if self.backend != "real" and self._scene is not None and self._scene.target is not None:
+        if self.sim_scene and self._scene is not None and self._scene.target is not None:
             ok, detail = self._privileged_success(self._scene.target, st)
             info.update(detail)
             if ok:
@@ -306,7 +308,7 @@ class FrankaEmbodiment(EmbodimentBase):
                      "eef_quat": np.asarray(st["ee_quat"], dtype=float), "gripper_width": np.array([width]),
                      "f_ext": f_ext}
         if force_images or self._steps % self.images_every == 0 or not self._last_images:
-            frames = self._link.frames(("shoulder", "wrist"), *self.image_size)
+            frames = self._link.frames(("shoulder", "wrist"), sizes=self.image_sizes)
             self._last_images = {k: v[0] for k, v in frames.items()}
             self._last_image_times = {k: v[1] for k, v in frames.items()}
         return Observation(images=dict(self._last_images), state=state, instruction=instruction,
@@ -331,6 +333,11 @@ class FrankaEmbodiment(EmbodimentBase):
         ok = bool(np.all(d <= half)) and -0.005 <= dz <= float(spec.get("z_tol", 0.02)) and released
         return ok, {"cube_dx": float(d[0]), "cube_dy": float(d[1]), "cube_dz": dz, "inside_tol": half,
                     "released": released, "success": ok}
+
+
+def _parse_wh(spec: str) -> tuple:
+    w, h = str(spec).lower().split("x")
+    return int(w), int(h)
 
 
 def franka_eef(**kwargs: Any) -> FrankaEmbodiment:

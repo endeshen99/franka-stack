@@ -69,16 +69,14 @@ class RobotLink:
             raise RobotLinkError(f"{op}: {reply.get('error', 'unknown error')}")
         return reply.get("result")
 
-    def frames(self, cameras: Optional[Sequence[str]] = None, width: Optional[int] = None,
-               height: Optional[int] = None) -> Dict[str, Tuple[np.ndarray, float]]:
-        """Decoded RGB frames keyed by camera name, with the capture time."""
+    def frames(self, cameras: Optional[Sequence[str]] = None,
+               sizes: Optional[Dict[str, Tuple[int, int]]] = None) -> Dict[str, Tuple[np.ndarray, float]]:
+        """Decoded RGB frames keyed by camera name, with the capture time; ``sizes[name]`` = (width, height)."""
         args: Dict[str, Any] = {}
         if cameras is not None:
             args["cameras"] = list(cameras)
-        if width is not None:
-            args["width"] = int(width)
-        if height is not None:
-            args["height"] = int(height)
+        if sizes:
+            args["sizes"] = {k: [int(v[0]), int(v[1])] for k, v in sizes.items()}
         raw = self.call("frames", **args)
         out: Dict[str, Tuple[np.ndarray, float]] = {}
         for name, entry in raw.items():

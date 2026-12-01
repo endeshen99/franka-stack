@@ -59,6 +59,7 @@ GRIPPER_MAX_WIDTH = 0.08
 #: lowest commandable EE z [m]: the EE point is between the fingertips and the finger pads reach ~8 mm below it
 #: (measured on the sim hand; the real pads are similar), so 12 mm keeps the pads off the table top at z = 0
 Z_FLOOR_DEFAULT = 0.012
+IMAGE_SIZES_DEFAULT = {"shoulder": (640, 360), "wrist": (640, 480)}
 JOINT_MARGIN_RAD = 0.05            # kept away from the FR3 position limits (same as inspect-robots-franka)
 DEFAULT_PORT = 7447
 # proven teleop impedance settings (README "Running on the arm")
@@ -118,7 +119,7 @@ class GuardedRobot:
 
     def __init__(self, robot, backend: str, cameras=None, hz: float = 15.0, box: Optional[Box] = None, realtime: bool = True,
                  max_step_m: float = 0.05, max_step_rad: float = math.radians(15.0),
-                 max_joint_step_rad: float = 0.2, home_dyn: float = 2.0, image_size=(640, 480),
+                 max_joint_step_rad: float = 0.2, home_dyn: float = 2.0, image_sizes=None,
                  sim_camera_names=("shoulder", "wrist"), real_camera_map=None, gripper_speed: float = 0.1,
                  gripper_force: float = 20.0) -> None:
         self.robot, self.backend = robot, backend
@@ -131,7 +132,8 @@ class GuardedRobot:
         self.box = box or Box((0.20, 0.75), (-0.45, 0.45), (Z_FLOOR_DEFAULT, 0.70))
         self.max_step_m, self.max_step_rad, self.max_joint_step_rad = float(max_step_m), float(max_step_rad), float(max_joint_step_rad)
         self.home_dyn = float(home_dyn)
-        self.image_size = (int(image_size[0]), int(image_size[1]))
+        # per-camera (width, height): the ZED left eye is 16:9 (1280x720 -> 640x360), the D405 colour 4:3 (640x480)
+        self.image_sizes = {k: (int(v[0]), int(v[1])) for k, v in (image_sizes or IMAGE_SIZES_DEFAULT).items()}
         self.sim_camera_names = tuple(sim_camera_names)
         self.real_camera_map = dict(real_camera_map or {"shoulder": "zed_left", "wrist": "realsense"})
         self.gripper_speed, self.gripper_force = float(gripper_speed), float(gripper_force)
@@ -174,7 +176,7 @@ class GuardedRobot:
                 "q_min": self.q_min.tolist(), "q_max": self.q_max.tolist(), "gripper_max_width": GRIPPER_MAX_WIDTH,
                 "max_step_m": self.max_step_m, "max_step_rad": self.max_step_rad,
                 "max_joint_step_rad": self.max_joint_step_rad, "cameras": list(self.camera_names()),
-                "image_size": list(self.image_size), "home_q": HOME_Q.tolist()}
+                "image_sizes": {k: list(v) for k, v in self.image_sizes.items()}, "home_q": HOME_Q.tolist()}
 
     def camera_names(self) -> Sequence[str]:
         if self.sim:
@@ -201,16 +203,22 @@ class GuardedRobot:
                     "grip_cmd": self._grip_cmd, "time": float(s.get("robot_time", time.time())),
                     "clamp_count": self.clamp_count, "rt_lag_s": self.rt_lag_s()}
 
-    def frames(self, cameras: Optional[Sequence[str]] = None, width: Optional[int] = None,
-               height: Optional[int] = None, quality: int = 85) -> Dict[str, Any]:
-        w = int(width or self.image_size[0]); h = int(height or self.image_size[1])
+    def frames(self, cameras: Optional[Sequence[str]] = None, sizes: Optional[Dict[str, Sequence[int]]] = None,
+               quality: int = 85) -> Dict[str, Any]:
+        """JPEG frames per camera at ``sizes[name]`` (width, height), else the server's per-camera default."""
         names = list(cameras) if cameras else list(self.camera_names())
         out: Dict[str, Any] = {}
+
+        def size_of(name: str) -> tuple:
+            wh = (sizes or {}).get(name) or self.image_sizes.get(name) or (640, 480)
+            return int(wh[0]), int(wh[1])
+
         with self._lock:
             if self.sim:
                 for name in names:
                     if name not in self.sim_camera_names:
                         raise ValueError(f"unknown camera {name!r}; have {self.sim_camera_names}")
+                    w, h = size_of(name)
                     rgb = self.robot.render(name, width=w, height=h)
                     out[name] = {"jpeg": _jpeg_b64(rgb, quality), "ts": time.time(), "width": w, "height": h}
             elif self.cameras is not None:
@@ -219,6 +227,7 @@ class GuardedRobot:
                     src = self.real_camera_map.get(name)
                     if src is None or src not in raw:
                         continue
+                    w, h = size_of(name)
                     rgb = _resize(np.asarray(raw[src]["rgb"]), w, h)
                     out[name] = {"jpeg": _jpeg_b64(rgb, quality), "ts": float(raw[src]["timestamp"]), "width": w, "height": h}
         return out
@@ -373,7 +382,7 @@ def make_backend(args) -> GuardedRobot:
     box = Box((args.x_min, args.x_max), (args.y_min, args.y_max), (args.z_floor, args.z_max))
     common = dict(hz=args.hz, box=box, max_step_m=args.max_step_m, max_step_rad=math.radians(args.max_step_deg),
                   max_joint_step_rad=args.max_joint_step_rad, home_dyn=args.home_dyn,
-                  image_size=(args.image_width, args.image_height))
+                  image_sizes={"shoulder": _parse_wh(args.shoulder_size), "wrist": _parse_wh(args.wrist_size)})
     if args.backend == "sim":
         os.environ.setdefault("MUJOCO_GL", "egl")
         from sim.sim_robot import SimRobot
@@ -462,6 +471,11 @@ def serve(guarded: GuardedRobot, host: str, port: int) -> None:
         print("[robot_server] closed")
 
 
+def _parse_wh(spec: str) -> tuple:
+    w, h = spec.lower().split("x")
+    return int(w), int(h)
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--backend", choices=["sim", "fake", "real"], default="sim")
@@ -489,7 +503,8 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--max-step-m", type=float, default=0.05, help="per-command Cartesian step cap")
     ap.add_argument("--max-step-deg", type=float, default=15.0)
     ap.add_argument("--max-joint-step-rad", type=float, default=0.2)
-    ap.add_argument("--image-width", type=int, default=640); ap.add_argument("--image-height", type=int, default=480)
+    ap.add_argument("--shoulder-size", default="640x360", help="WxH served for the shoulder camera (ZED left eye, 16:9)")
+    ap.add_argument("--wrist-size", default="640x480", help="WxH served for the wrist camera (D405 colour, 4:3)")
     return ap
 
 
