@@ -374,3 +374,37 @@ one at a time; both at once needs an A100 40 GB. GR00T's backbone (nvidia/Cosmos
 Hugging Face: request access and `huggingface-cli login` on the GPU box before the GR00T session. GR00T-DROID's
 action tag is OXE_DROID_RELATIVE_EEF_RELATIVE_JOINT (relative targets): the adapter mapping onto our 8-D joint
 contract is to be checked (robocurve's gr00t policy ships in their yam / g1 plugins with 14/16-D contracts).
+
+### 2026-12-01: item 8, both VLAs served from Lambda (A10, us-east-1), sim plumbing done
+
+GPU box: 1x A10 24 GB, Virginia (chosen for the region where the A10, A100 40 GB and A6000 overlap), persistent
+filesystem `franka-pour-over` holding the code checkouts and the model caches (`cache/openpi`: pi05_droid 11.6 GB,
+`cache/hf`: GR00T-N1.7-DROID + Cosmos-Reason2-2B). Lessons: a Python venv on the network filesystem is unusable
+(imports take minutes, `uv pip install -e .` crawled the tree for 10 min); venvs live on the instance disk under
+`~/venvs`, rebuilt by `serve_pi05.sh` / `serve_groot.sh` on the filesystem (README there). gsutil's first copy of
+the pi05 checkpoint left one file with a bad crc32c on NFS; `gsutil rsync` fixed it, checksum verified. GR00T's
+`uv sync` needs `git lfs pull` first (the repo stores an aarch64 wheel in LFS and uv reads it even on x86_64).
+With `XLA_PYTHON_CLIENT_MEM_FRACTION=0.40` both servers share the card: pi05 9.3 GB (port 8000), GR00T 6.3 GB
+(ZMQ port 5555); tunnel from nt-box `ssh -f -N -L 8000:127.0.0.1:8000 -L 5555:127.0.0.1:5555 ubuntu@<ip>`.
+Through the tunnel: pi05 0.5-0.8 s per 15-action chunk (first call 14 s, compile), GR00T 1.0 s per 40-action chunk.
+
+GR00T-N1.7-DROID's modality config (queried from the server): video T = 1, state eef_9d / gripper_position /
+joint_position, action 40 x (eef_9d, gripper_position, joint_position), language key
+`annotation.language.language_instruction`. Its `joint_position` actions are absolute targets (first row 0.08 rad
+from the current joints, as NVIDIA's own DROID client applies them); our plugin `gr00t_droid` executes 15 of 40.
+
+Sim plumbing (no hardware): pi05 `logs/bench/vla_sim/cube-pick_3f05f8af.json`, 1 trial to the 300 s cap, no
+faults/clamps, hovered and swept between cube and mark without a grasp. GR00T `cube-pick_73cc55f6.json`, 120 s cap,
+120 inferences, no guard events: went straight to the cube, hovered with it between the fingers (stage 1), opened
+and closed the gripper, never lifted. Neither is expected to work on rendered images; both plumbings hold.
+
+### 2026-12-01: item 8 on the arm, pi05 attempt 1 (fault) and the joint-servo fix
+
+First arm trial: 52 steps, 7 inferences (0.6-1.2 s), the arm swung up and forward at the harness cap (0.05
+rad/step) and libfranka raised `joint_motion_generator_acceleration_discontinuity`; the trial ended as a fault
+(`logs/bench/cube-pick_eaa2ea0e.json`, operator n) and the health check before trial 2 found the robot still in
+error (recovered through the server). Cause: the joint servo streamed a JointMotion per tick at effective dynamics
+0.1, the same preemption mechanism that gave the Cartesian reflexes in October (clean at 0.05). Fix 601920c:
+`FrankaArm.servo_joints()` at effective dynamics 0.05 (`--joint-servo-dyn` to raise at the station), targets
+pulled to within 0.1 rad of the measured joints, `return_when_finished=False`. Consequence to record with the VLA
+numbers: the arm follows the policies at ~0.13 rad/s on the big joints, slower than a DROID rig.
