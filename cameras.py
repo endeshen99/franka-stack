@@ -61,7 +61,8 @@ class ZedSDK:
     rectified = True
     DEPTH_MODES = ("NEURAL_LIGHT", "NEURAL", "ULTRA", "PERFORMANCE")
 
-    def __init__(self, mode: str = "720p", depth_mode: Optional[str] = None, fps: Optional[int] = None) -> None:
+    def __init__(self, mode: str = "720p", depth_mode: Optional[str] = None, fps: Optional[int] = None,
+                 serial: Optional[int] = None) -> None:
         import threading
 
         import pyzed.sl as sl
@@ -70,6 +71,8 @@ class ZedSDK:
         self.sl = sl
         self.cam = sl.Camera()
         init = sl.InitParameters()
+        if serial is not None:                      # two ZEDs on the box (2i exterior, Mini wrist): pick by serial
+            init.set_from_serial_number(int(serial))
         init.camera_resolution = getattr(sl.RESOLUTION, res_name)
         init.camera_fps = int(fps or (15 if res_name == "HD2K" else 30))
         for name in ((depth_mode,) if depth_mode else ()) + self.DEPTH_MODES:
@@ -85,6 +88,7 @@ class ZedSDK:
         res = info.camera_configuration.resolution
         self.width, self.height = int(res.width), int(res.height)
         self.serial = int(info.serial_number)
+        self.model = str(info.camera_model).split(".")[-1]        # "ZED2i", "ZED_M", ...
         left = info.camera_configuration.calibration_parameters.left_cam
         self.intrinsics = {"fx": float(left.fx), "fy": float(left.fy), "ppx": float(left.cx), "ppy": float(left.cy),
                            "width": self.width, "height": self.height}
@@ -262,26 +266,78 @@ class FakeCamera:
         pass
 
 
+def zed_devices() -> list:
+    """[(serial, model)] of the ZED cameras the SDK sees (model like "ZED2i", "ZED_M"); [] without the SDK."""
+    try:
+        import pyzed.sl as sl
+    except ImportError:
+        return []
+    out = []
+    for d in sl.Camera.get_device_list():
+        out.append((int(d.serial_number), str(d.camera_model).split(".")[-1]))
+    return out
+
+
+def pick_zed_serials(devices, exterior_serial: Optional[int] = None, wrist_serial: Optional[int] = None):
+    """Which ZED is the exterior (2i, or the first non-Mini) and which the wrist (Mini), by model unless given.
+
+    Returns (exterior_serial, wrist_serial), either possibly None."""
+    minis = [s for s, m in devices if "ZED_M" in m.upper() or m.upper() == "ZEDM"]
+    others = [s for s, m in devices if s not in minis]
+    ext = exterior_serial if exterior_serial is not None else (others[0] if others else None)
+    wrist = wrist_serial if wrist_serial is not None else (minis[0] if minis else None)
+    if ext is not None and wrist is not None and ext == wrist:
+        wrist = None
+    return ext, wrist
+
+
 class Cameras:
-    """Open whatever is available and hand back RGB frames keyed by camera name."""
+    """Open whatever is available and hand back RGB frames keyed by camera name.
+
+    Devices: ``zed_left`` (ZED 2i, exterior), ``realsense`` (D405, the LLM-era wrist camera) and, with
+    ``wrist="zedmini"``, ``zed_mini`` (ZED Mini through the SDK, the DROID wrist camera: rectified left + depth).
+    The two ZEDs are told apart by model through the SDK's device list (or ``zed_serial`` / ``wrist_serial``)."""
 
     def __init__(self, dry_run: bool = False, zed_index: Optional[int] = None, zed_mode: str = "720p",
-                 use_realsense: bool = True, zed_uvc: bool = False) -> None:
+                 use_realsense: bool = True, zed_uvc: bool = False, wrist: str = "realsense",
+                 zed_serial: Optional[int] = None, wrist_serial: Optional[int] = None,
+                 wrist_zed_mode: str = "720p") -> None:
         self.cams: Dict[str, object] = {}
+        if wrist not in ("realsense", "zedmini", "both"):
+            raise ValueError(f"wrist must be realsense, zedmini or both, got {wrist!r}")
         if dry_run:
             w, h, _ = ZED_MODES[zed_mode]
             self.cams["zed_left"] = FakeCamera(w // 2, h, "zed_left")
-            self.cams["realsense"] = FakeCamera(640, 480, "realsense")
-            print("[Cameras] dry-run: synthetic zed_left and realsense")
+            if wrist in ("realsense", "both"):
+                self.cams["realsense"] = FakeCamera(640, 480, "realsense")
+            if wrist in ("zedmini", "both"):
+                self.cams["zed_mini"] = FakeCamera(1280, 720, "zed_mini")
+            print(f"[Cameras] dry-run: synthetic {', '.join(self.cams)}")
             return
+        ext_serial, mini_serial = zed_serial, wrist_serial
         if not zed_uvc:
+            devs = zed_devices()
+            if devs:
+                print("[Cameras] ZED devices: " + ", ".join(f"{m} S/N {s}" for s, m in devs))
+            ext_serial, mini_serial = pick_zed_serials(devs, zed_serial, wrist_serial)
             try:
-                self.cams["zed_left"] = ZedSDK(zed_mode)
+                self.cams["zed_left"] = ZedSDK(zed_mode, serial=ext_serial)
                 z = self.cams["zed_left"]
-                print(f"[Cameras] ZED S/N {z.serial} through the SDK: rectified left {z.width}x{z.height} + depth "
+                print(f"[Cameras] {z.model} S/N {z.serial} through the SDK (exterior): rectified left {z.width}x{z.height} + depth "
                       f"({z.depth_mode}); fx {z.intrinsics['fx']:.1f} ppx {z.intrinsics['ppx']:.1f} ppy {z.intrinsics['ppy']:.1f}")
             except Exception as exc:
                 print(f"[Cameras] ZED SDK not usable ({type(exc).__name__}: {str(exc)[:120]}); trying UVC")
+        if wrist in ("zedmini", "both"):
+            try:
+                if mini_serial is None:
+                    raise RuntimeError("no ZED Mini in the SDK device list (unplugged, or held by another process)")
+                self.cams["zed_mini"] = ZedSDK(wrist_zed_mode, serial=mini_serial)
+                z = self.cams["zed_mini"]
+                print(f"[Cameras] {z.model} S/N {z.serial} through the SDK (wrist): rectified left {z.width}x{z.height} + depth "
+                      f"({z.depth_mode}); fx {z.intrinsics['fx']:.1f} ppx {z.intrinsics['ppx']:.1f} ppy {z.intrinsics['ppy']:.1f}")
+            except Exception as exc:
+                print(f"[Cameras] ZED Mini not opened: {type(exc).__name__}: {str(exc)[:160]}")
+        use_realsense = use_realsense and wrist in ("realsense", "both")
         if "zed_left" not in self.cams:
             try:
                 self.cams["zed_left"] = ZedUVC(zed_index, zed_mode)

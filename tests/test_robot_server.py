@@ -456,3 +456,26 @@ def test_joint_servo_runs_a_joint_impedance_tracker_with_continuity_clamped_refe
     q0 = np.asarray(g.state()["q"], float)
     out = g.servo_joints((q0 + np.array([0.3, 0, 0, 0, 0, 0, 0])).tolist())
     assert out["clamped"] and abs(out["cmd_q"][0] - q0[0] - min(g.max_joint_step_rad, JOINT_SERVO_MAX_STEP_RAD)) < 1e-9
+
+
+def test_zed_device_selection_by_model_and_wrist_camera_choice():
+    """The ZED 2i stays the exterior camera and a ZED Mini (DROID's wrist camera) becomes the wrist, picked by model
+    from the SDK's device list; serial overrides win; one camera is never both."""
+    from cameras import Cameras, pick_zed_serials
+    devs = [(38898172, "ZED2i"), (12345678, "ZED_M")]
+    assert pick_zed_serials(devs) == (38898172, 12345678)
+    assert pick_zed_serials(list(reversed(devs))) == (38898172, 12345678)
+    assert pick_zed_serials([(38898172, "ZED2i")]) == (38898172, None)
+    assert pick_zed_serials(devs, wrist_serial=38898172) == (38898172, None)
+    assert pick_zed_serials([], exterior_serial=1, wrist_serial=2) == (1, 2)
+    c = Cameras(dry_run=True, wrist="zedmini"); assert set(c.names) == {"zed_left", "zed_mini"}
+    c = Cameras(dry_run=True, wrist="both"); assert set(c.names) == {"zed_left", "zed_mini", "realsense"}
+    c = Cameras(dry_run=True); assert set(c.names) == {"zed_left", "realsense"}
+    with pytest.raises(ValueError):
+        Cameras(dry_run=True, wrist="webcam")
+    # the server maps 'wrist' onto zed_mini and serves it 16:9 when asked for the Mini
+    g = GuardedRobot(FakeRobot(verbose=False).connect(), "fake", cameras=Cameras(dry_run=True, wrist="zedmini"),
+                     real_camera_map={"shoulder": "zed_left", "wrist": "zed_mini"},
+                     image_sizes={"shoulder": (640, 360), "wrist": (640, 360)})
+    fr = g.frames(["shoulder", "wrist"])
+    assert set(fr) == {"shoulder", "wrist"} and (fr["wrist"]["width"], fr["wrist"]["height"]) == (640, 360)

@@ -670,7 +670,14 @@ def make_backend(args) -> GuardedRobot:
                       collision_force_n=args.collision_n)
         robot.configure_servo("impedance", **SERVO_PARAMS)
         robot.joint_servo_stiffness = robot.joint_servo_stiffness * float(args.joint_servo_stiffness_scale)
-        cams = None if args.no_cameras else Cameras(zed_uvc=args.zed_uvc)
+        cams = None if args.no_cameras else Cameras(zed_uvc=args.zed_uvc, wrist=args.wrist_camera,
+                                                     zed_serial=args.zed_serial, wrist_serial=args.wrist_serial)
+        if args.wrist_camera == "zedmini":
+            common["real_camera_map"] = {"shoulder": "zed_left", "wrist": "zed_mini"}
+            if args.wrist_size == "640x480":          # the Mini's left eye is 16:9 like the 2i's
+                common["image_sizes"]["wrist"] = (640, 360)
+            print("[robot_server] wrist camera: ZED Mini (served 16:9); the pointing tool's wrist extrinsics are the "
+                  "D405's until calibrate.py is rerun for the Mini")
         return GuardedRobot(robot, "real", cameras=cams, **common)
     raise SystemExit(f"unknown backend {args.backend!r}")
 
@@ -761,6 +768,12 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--collision-n", type=float, default=DEFAULT_COLLISION_FORCE_N)
     ap.add_argument("--no-cameras", action="store_true", help="--backend real: do not open the cameras")
     ap.add_argument("--zed-uvc", action="store_true", help="--backend real: open the ZED over plain UVC (raw image, no depth) instead of the SDK")
+    ap.add_argument("--wrist-camera", choices=("realsense", "zedmini"), default="realsense",
+                    help="--backend real: the wrist camera served as 'wrist': the D405 (LLM runs, calibrated for the "
+                         "pointing tool) or the ZED Mini through the SDK (DROID's wrist camera, for the VLA runs; the "
+                         "wrist extrinsics in the calibration file are the D405's until recalibrated)")
+    ap.add_argument("--zed-serial", type=int, default=None, help="serial of the exterior ZED (default: the non-Mini ZED the SDK lists)")
+    ap.add_argument("--wrist-serial", type=int, default=None, help="serial of the wrist ZED Mini (default: the ZED_M the SDK lists)")
     ap.add_argument("--x-min", type=float, default=0.20); ap.add_argument("--x-max", type=float, default=0.75)
     ap.add_argument("--y-min", type=float, default=-0.45); ap.add_argument("--y-max", type=float, default=0.45)
     ap.add_argument("--z-floor", type=float, default=Z_FLOOR_DEFAULT,

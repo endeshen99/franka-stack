@@ -469,6 +469,8 @@ set -a; . ./.env; set +a
 # VLA trials: add -E wall_seconds=120 (the harness budget counts control steps; a VLA on the arm makes ~5 steps/s)
 #   and -E rotate=wrist=180: our D405 is rolled 180 deg relative to DROID's wrist convention (reach direction goes
 #   DOWN in our raw image, UP in DROID's); the pointing tool maps pixels back to the raw frame
+# ZED Mini as the wrist camera (DROID's): server --wrist-camera zedmini (served 640x360; the two ZEDs are told apart
+#   by model), run with -E wrist_size=640x360; no rotate flag once the Mini is mounted upright in the DROID bracket
 # wiring checks without a GPU: scripts/mock_openpi_server.py and scripts/mock_gr00t_server.py
 # the other frontier models, same command with (keys OPENAI_API_KEY / GEMINI_API_KEY in .env):
 #   -P model=openai/gpt-6-astra -P wire=responses
