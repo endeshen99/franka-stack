@@ -265,6 +265,12 @@ the model actually saw (it remembers per camera the capture time, the EE pose an
   `replan_interval=8`, images padded to 224). It reads images named `exterior_cam` / `wrist_cam` and the 8-D
   `joint_pos` state, emits 8-D absolute `joint_pos` with gripper 1 = open: our `franka_joint` contract. New
   `-E camera_names=exterior_cam,wrist_cam` renames our shoulder/wrist for it (test: compat report has no errors).
-* Still needed: `openpi-client` from Physical Intelligence's git (pip from a git URL; Ende runs it), the GPU box
+* `openpi-client` installed (Ende, from Physical Intelligence's git; it pins numpy 1.26 in `.venv312`, the harness
+  tests still pass). Wiring proven without a GPU: `scripts/mock_openpi_server.py` speaks the openpi websocket
+  protocol and answers a constant velocity chunk; `--policy openpi --embodiment franka_joint -E backend=sim
+  -E camera_names=exterior_cam,wrist_cam` ran a 300-step trial against it: 38 inferences, DROID keys with 224x224
+  padded images and the prompt, j1 integrated from the velocities at our 0.05 rad/step guard up to the joint limit,
+  gripper polarity right (stayed open). `logs/bench/vla_dry/cube-pick_7d160b89.json`.
+* Still needed: the GPU box
   (`uv run scripts/serve_policy.py --env=DROID` on Lambda, A10 suffices for pi05_droid), the SSH tunnel to
   127.0.0.1:8000. Then: a dry run against the fake backend, the sim cube, the arm (5-minute cap for VLAs).
