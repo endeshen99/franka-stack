@@ -52,7 +52,7 @@ placed / released. First autonomous run on the arm in approval mode (Enter per m
 | 4 | Station session one: table measurements (gate item 5), camera placement, hand-eye calibration of ZED + D405 | 0.5 d follow-up | 0.5 d | - | DONE 2026-11-30/12-01 (plane, calibrations, sim aligned); the 26 legacy layout tests stay deferred |
 | 5 | Claude bare on the cube, 5 trials | 0.5 d | 40 min | 2, 3, measurements | **first real number**: 1/1 on 2026-12-01 (run stopped for cost; 4 trials to go) |
 | 6 | Pointing tool (`contribute_tools`), Claude + pointing on the cube | 2 d | 1 h | 4, 5 | sim DONE 2026-12-01 (1/1, 18 calls, 75 s); station check E DONE 2026-12-01 (both cameras within 1 cm after the ZED SDK fix); real trials pending |
-| 7 | Astra + Gemini adapters (OpenAI-compatible path), cube bare + pointing | 1 d | 2 h | 6 | adapters DONE 2026-12-01; sim cube: Astra 1/2, Gemini 0/2; arm: Astra 0/2 bare (one partial, cube set down ~1 cm off the mark then nudged off) |
+| 7 | Astra + Gemini adapters (OpenAI-compatible path), cube bare + pointing | 1 d | 2 h | 6 | adapters DONE 2026-12-01; sim cube: Astra 1/2, Gemini 0/2; arm: Astra 0/2 bare (one partial), **1/1 with pointing** (23 calls, 1.9 min) |
 | 8 | Lambda A100, openpi `pi05_droid` server + tunnel, OpenPI adapter vs our plugin; then GR00T, MolmoAct2 | 2 d | 3 h | 5 | nt-box side ready 2026-12-01 (robocurve's openpi adapter + `-E camera_names=exterior_cam,wrist_cam` pass the compat check); waiting on the Lambda server and the openpi-client install |
 | 9 | Six pour-over task definitions (scene, ladder, cap, visual criterion) | 2 d | 1 h (ladders) | 3 | |
 | 10 | Campaign: teleop reference + every policy on six subtasks | between sessions | ~15 h | 7, 8, 9 | all cells |
@@ -325,3 +325,16 @@ Three station bugs found and fixed between the two Astra trials (all pushed):
   and accepts a reflex at the end of the move when the arm is at home; new `recover` op; the embodiment's health
   check recovers a leftover reflex instead of refusing the run.
 * `agent_tail.py` did not read OpenAI's Responses wire.
+
+### 2026-12-01: item 7 on the arm, GPT-6 Astra WITH POINTING, 1 trial
+
+**Success, verdict y.** 23 calls, 1 min 51 s from the first call to `done`, 175 env steps, 4 `locate` calls,
+$0.38. `logs/bench/cube-pick_0f03d05f.json`. First `locate` from the shoulder, then from the wrist at close range
+(cube top at z 0.041); the fingertips went to x 0.473, y -0.080 (mark: 0.4717, -0.084) and the FIRST close held
+the cube at 33.5 mm; carried to the mark, `locate` on the tape from the wrist (0.417, 0.204; mark 0.4188,
+0.1914), set down, released, confirmed from the wrist. Hindsight: use close wrist depth (the high shot
+underestimated the cube top), moves end 1-2 cm short, gripper commands take about a second.
+
+Bare vs pointing, same model, same arm, same morning: 0/2 (one partial, 72 calls, 8.5 min) vs 1/1 (23 calls,
+1.9 min). The tool removes the two things bare Astra could not infer, the wrist camera's offset from the
+fingertips and the object height; it still had to manage the tracker's 1-2 cm settling lag itself and did.
