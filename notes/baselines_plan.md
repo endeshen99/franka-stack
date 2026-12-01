@@ -52,7 +52,7 @@ placed / released. First autonomous run on the arm in approval mode (Enter per m
 | 4 | Station session one: table measurements (gate item 5), camera placement, hand-eye calibration of ZED + D405 | 0.5 d follow-up | 0.5 d | - | DONE 2026-11-30/12-01 (plane, calibrations, sim aligned); the 26 legacy layout tests stay deferred |
 | 5 | Claude bare on the cube, 5 trials | 0.5 d | 40 min | 2, 3, measurements | **first real number**: 1/1 on 2026-12-01 (run stopped for cost; 4 trials to go) |
 | 6 | Pointing tool (`contribute_tools`), Claude + pointing on the cube | 2 d | 1 h | 4, 5 | sim DONE 2026-12-01 (1/1, 18 calls, 75 s); station check E DONE 2026-12-01 (both cameras within 1 cm after the ZED SDK fix); real trials pending |
-| 7 | Astra + Gemini adapters (OpenAI-compatible path), cube bare + pointing | 1 d | 2 h | 6 | adapters DONE 2026-12-01; sim cube: Astra 1/2, Gemini 0/2; arm: Astra 0/2 bare (one partial), **1/1 with pointing** (23 calls, 1.9 min); Gemini 0/1 bare (called done with an empty hand) |
+| 7 | Astra + Gemini adapters (OpenAI-compatible path), cube bare + pointing | 1 d | 2 h | 6 | adapters DONE 2026-12-01; sim cube: Astra 1/2, Gemini 0/2; arm: Astra 0/2 bare (one partial), **1/1 with pointing** (23 calls, 1.9 min); Gemini 0/1 bare (called done with an empty hand), pointing attempt ended by a collision reflex (finger onto the cube) |
 | 8 | Lambda A100, openpi `pi05_droid` server + tunnel, OpenPI adapter vs our plugin; then GR00T, MolmoAct2 | 2 d | 3 h | 5 | nt-box side ready 2026-12-01 (robocurve's openpi adapter + `-E camera_names=exterior_cam,wrist_cam` pass the compat check); waiting on the Lambda server and the openpi-client install |
 | 9 | Six pour-over task definitions (scene, ladder, cap, visual criterion) | 2 d | 1 h (ladders) | 3 | |
 | 10 | Campaign: teleop reference + every policy on six subtasks | between sessions | ~15 h | 7, 8, 9 | all cells |
@@ -349,3 +349,19 @@ gripper width (0.2 mm = shut on nothing) that Claude and Astra checked right aft
 cube still at its start from the shoulder view once, re-tried the identical sequence, and declared success. About
 3 s per call. Hindsight it wrote: the wrist image axes (+x down, +y right at rz 0) — true, and the one thing it
 did learn. Pointing run next: the tool gives it the cube position; the grasp check stays its own problem.
+
+### 2026-12-01: item 7 on the arm, Gemini Robotics-ER 2 WITH POINTING, 1 attempt (errored)
+
+Ended at call 21 (73 s, 96 steps) by libfranka's `cartesian_reflex`: descending to z 0.035 at x 0.503, y -0.036
+while opening the fingers (which open along x), one finger came down on the cube at (0.472, -0.084).
+`logs/bench/cube-pick_e43be562.json`, no verdict (the harness aborts the run on an EmbodimentFault).
+Tool use: 5 `locate` calls, four of them on the table next to the cube (pixel choices a few cm off; the tool
+answered "-0.2 cm above the table top" each time) and Gemini moved to those points regardless; it never used the
+reported height, which Astra read correctly the same hour. Two closes on air before the reflex, again without
+reading the gripper width. Pointing helps Gemini less than Astra because its pixels are off the object.
+
+To do before the next session: a reflex during a trial should end THAT trial (termination "collision", recover,
+next gate) rather than abort the run; today it cost the second Gemini trial.
+
+**Arm tally 2026-12-01:** Fable bare 1/1 (30 calls, 9.3 min). Astra bare 0/2 (one partial), pointing 1/1
+(23 calls, 1.9 min). Gemini bare 0/1 (done with an empty hand), pointing: errored (collision reflex).
