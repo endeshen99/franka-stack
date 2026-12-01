@@ -438,3 +438,31 @@ cube. Both policies drifted toward that clutter. Next experiment, one trial per 
 table facing the arm (a DROID-like view), same cube mark, prompt unchanged. Second-order: a plainer background
 (cube and mark moved forward onto bare wood), and the D405 wrist view, which looks ~6 cm behind the fingertips
 where DROID's ZED Mini looks at them.
+
+### 2026-12-01: item 8, evening: wrist roll finding, rotated-wrist trials, VLA motion statistics
+
+Preview (`scripts/cam_stream.py`) with the arm at home: the wrist image has the robot base at its top edge, no finger
+in frame, and a hand moving along +x goes DOWN in the image. DROID's wrist camera looks along the fingers with the
+reach direction UP and the fingers entering from the bottom: our D405 is on the right side of the hand (base-facing)
+but rolled 180 deg and tilted to look ~6 cm behind the fingertips. `-E rotate=wrist=180` (760edba) fixes the roll
+in software; the tilt needs a bracket (DROID's mount STLs saved under `real2sim/hardware/droid_hand_camera/`).
+
+Rotated-wrist trials (cube on its mark, 120 s wall cap, operator n both):
+* pi05 `cube-pick_c8efdcb4.json`: 463 steps, 58 inferences; "moved around pretty violently" (Ende). Its commanded
+  motion is the same as before the rotation: 59% of joint-steps at the 0.05 rad cap, a direction reversal every
+  5 steps, 1.4-2.4 rad of travel on every joint. The old streamed servo (effective dynamics 0.05) had been low-pass
+  filtering that into a slow hover; the joint tracker follows it.
+* GR00T `cube-pick_da4c83f2.json`: 826 steps, 56 inferences, 0.009 rad/step but a reversal on 46% of steps
+  (jitter), reached low and forward past the cube to the far side of the table (x ~0.7), wrist view on bare wood
+  and the mat edge, 12 gripper closes in the air. Same drift toward the mat as before the rotation.
+
+Adapter check: DROID's own controller applies a normalised joint velocity of 1 as 0.2 rad per 15 Hz step
+(`robot_ik_solver.max_joint_delta`), which is robocurve's `velocity_action_scale` exactly; our harness cap of
+0.05 rad/step is four times gentler than a DROID rig. pi05's flailing is the policy on our observations, not the
+conversion. `scripts/vla_trial_stats.py <log>` prints these statistics per trial.
+
+**VLA arm tally 2026-12-01 (final):** pi05 0/2 (hover; flail), GR00T 0/2 (drift to the mat, twice), one
+reflex-aborted attempt each before the torque tracker. Open hypotheses, in the order to test: (1) wrist tilt so the
+fingertips are in frame (bracket), (2) exterior camera moved ~40 cm forward along +x to a side-on DROID view,
+(3) background: mats and mugs out of the exterior frame or the cube forward on bare wood. Item 8 closes at these
+numbers unless one of these is tried; the gripper (DH AG-105-145-W-S as a 2F-85 stand-in) is a later question.
