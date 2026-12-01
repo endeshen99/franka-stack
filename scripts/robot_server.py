@@ -432,8 +432,12 @@ class GuardedRobot:
             ref = self._cmd_q if self._cmd_q is not None else np.asarray(self._state_raw()["q"], dtype=float)
             q_lim = np.clip(q, self.q_min, self.q_max)
             q_step = np.clip(q_lim, ref - self.max_joint_step_rad, ref + self.max_joint_step_rad)
+            servo = getattr(self.robot, "servo_joints", None)      # real/fake: preemption-safe streaming
+            if servo is not None:
+                q_step = np.asarray(servo(q_step), dtype=float)     # continuity-clamped toward the measured joints
+            else:                                                   # sim: replanning per command
+                self.robot.move_joints(q_step, blocking=False, dynamics=1.0)
             clamped = bool(np.any(np.abs(q_step - q) > 1e-9))
-            self.robot.move_joints(q_step, blocking=False, dynamics=1.0)
             self._cmd_q = q_step
             self._cmd_pose = None
             if clamped:
@@ -645,6 +649,8 @@ def make_backend(args) -> GuardedRobot:
     if args.backend == "fake":
         from cameras import Cameras
         robot = FakeRobot(verbose=False).connect(ROBOT_IP, relative_dynamics_factor=args.dyn)
+        if args.joint_servo_dyn is not None:
+            robot.joint_servo_dyn = float(args.joint_servo_dyn)
         return GuardedRobot(robot, "fake", cameras=Cameras(dry_run=True), **common)
     if args.backend == "real":
         if not args.robot_run:
@@ -656,6 +662,8 @@ def make_backend(args) -> GuardedRobot:
         robot.connect(args.ip, relative_dynamics_factor=args.dyn, collision_torque_nm=args.collision_nm,
                       collision_force_n=args.collision_n)
         robot.configure_servo("impedance", **SERVO_PARAMS)
+        if args.joint_servo_dyn is not None:
+            robot.joint_servo_dyn = float(args.joint_servo_dyn)
         cams = None if args.no_cameras else Cameras(zed_uvc=args.zed_uvc)
         return GuardedRobot(robot, "real", cameras=cams, **common)
     raise SystemExit(f"unknown backend {args.backend!r}")
@@ -761,6 +769,9 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--max-step-m", type=float, default=0.05, help="per-command Cartesian step cap")
     ap.add_argument("--max-step-deg", type=float, default=15.0)
     ap.add_argument("--max-joint-step-rad", type=float, default=0.2)
+    ap.add_argument("--joint-servo-dyn", type=float, default=None,
+                    help="real/fake: effective dynamics factor of streamed joint targets (default robot.py "
+                         "JOINT_SERVO_MAX_EFFECTIVE_DYN = 0.05; discontinuity reflexes grow with speed)")
     ap.add_argument("--shoulder-size", default="640x360", help="WxH served for the shoulder camera (ZED left eye, 16:9)")
     ap.add_argument("--wrist-size", default="640x480", help="WxH served for the wrist camera (D405 colour, 4:3)")
     return ap

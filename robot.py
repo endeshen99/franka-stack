@@ -180,6 +180,11 @@ FR3_ROTATION_JERK = 8500.0       # rad/s^3
 # alone; empirically a global factor of 0.05 is clean and 0.15 trips the check, so pose-mode servo
 # streaming is capped at this effective factor.
 POSE_SERVO_MAX_EFFECTIVE_DYN = 0.05
+# Joint-space servo (VLA joint targets at 15 Hz): the same preemption mechanism as pose mode, so the same
+# effective-dynamics cap (2026-12-01: pi05 on the arm tripped joint_motion_generator_acceleration_discontinuity
+# after 50 steps at 0.1), and a continuity clamp toward the MEASURED joints so targets cannot run ahead.
+JOINT_SERVO_MAX_EFFECTIVE_DYN = 0.05
+JOINT_SERVO_MAX_STEP_RAD = 0.10
 POSE_SERVO_MAX_STEP_M = 0.02      # pose mode: target may not be further than this from the MEASURED pose
 POSE_SERVO_MAX_STEP_RAD = math.radians(5.0)
 
@@ -509,6 +514,8 @@ class FrankaArm:
         self.tau_peak = np.zeros(7)      # filled by the tau_monitor callback: max |tau_J| per joint [Nm]
         self.tau_over_budget_cycles = 0  # tau_monitor: control cycles where any |tau_J| exceeded tau_frac * FR3_TAU_MAX
         self._pose_dyn_warned = False
+        self.joint_servo_dyn = JOINT_SERVO_MAX_EFFECTIVE_DYN   # effective factor of servo_joints() (x full dynamics)
+        self._joint_servo_warned = False
 
     # ----- lifecycle ------------------------------------------------------------------
     def connect(
@@ -791,6 +798,30 @@ class FrankaArm:
         finally:
             if blocking:
                 self._restore_dynamics()
+
+    def servo_joints(self, q: Sequence[float], dynamics: Optional[float] = None) -> np.ndarray:
+        """Stream a joint target (one call per control tick): a JointMotion that preempts the previous one.
+
+        Preempting a JointMotion every tick restarts Ruckig from franky's estimated state, and libfranka tolerates
+        only a jerk x dt acceleration jump per 1 ms sample (see the pose-mode servo), so the effective dynamics
+        factor is ``joint_servo_dyn`` (default JOINT_SERVO_MAX_EFFECTIVE_DYN; above it a warning is printed once)
+        and the target is pulled to within JOINT_SERVO_MAX_STEP_RAD of the *measured* joints. ``return_when_finished``
+        is False so the control loop keeps running between targets. Returns the commanded joints."""
+        fk, robot = self._franky, self._require()
+        q = np.asarray(q, dtype=float).reshape(7)
+        self._end_tracking()  # torque -> joint-position control-signal switch must not happen mid-motion
+        measured = np.asarray(robot.state.q, dtype=float).reshape(7)
+        q = measured + np.clip(q - measured, -JOINT_SERVO_MAX_STEP_RAD, JOINT_SERVO_MAX_STEP_RAD)
+        eff = float(self.joint_servo_dyn if dynamics is None else dynamics)
+        if eff > JOINT_SERVO_MAX_EFFECTIVE_DYN and not self._joint_servo_warned:
+            self._joint_servo_warned = True
+            print(f"[FrankaArm] joint servo at effective dynamics {eff:g} > {JOINT_SERVO_MAX_EFFECTIVE_DYN}: "
+                  f"preemption discontinuity reflexes grow with speed (clean at 0.05, reflex at 0.1-0.15)")
+        per_motion = min(eff / max(self._robot_dynamics, 1e-6), 1.0)
+        motion = fk.JointMotion(q, fk.ReferenceType.Absolute, relative_dynamics_factor=per_motion,
+                                return_when_finished=False)
+        robot.move(motion, asynchronous=True)
+        return q
 
     def move_ee(self, pose: PoseLike, blocking: bool = True, dynamics: float = 1.0) -> None:
         """Absolute Cartesian move (base frame) via CartesianMotion."""
@@ -1225,6 +1256,13 @@ class FakeRobot:
         self._q = q
         self._moving = not blocking
         self._motion_end = time.time() + self.FAKE_MOTION_S if not blocking else None
+
+    def servo_joints(self, q: Sequence[float], dynamics: Optional[float] = None) -> np.ndarray:
+        """FrankaArm.servo_joints stand-in: continuity clamp toward the current joints, then a non-blocking move."""
+        q = np.asarray(q, dtype=float).reshape(7)
+        q = self._q + np.clip(q - self._q, -JOINT_SERVO_MAX_STEP_RAD, JOINT_SERVO_MAX_STEP_RAD)
+        self.move_joints(q, blocking=False)
+        return q
 
     def move_ee(self, pose: PoseLike, blocking: bool = True, dynamics: float = 1.0) -> None:
         T = as_pose_matrix(pose)

@@ -47,8 +47,8 @@ def test_joint_target_is_clamped_to_limits_and_step():
     q0 = np.array(g.state()["q"])
     r = g.servo_joints(q0 + 0.1)
     assert not r["clamped"] and np.allclose(r["cmd_q"], q0 + 0.1)
-    r = g.servo_joints(q0 + 1.0)                            # 0.9 rad further: 0.2 per call
-    assert r["clamped"] and np.allclose(r["cmd_q"], q0 + 0.3)
+    r = g.servo_joints(q0 + 1.0)                            # 0.9 rad further: the 0.1 rad continuity clamp binds
+    assert r["clamped"] and np.allclose(r["cmd_q"], q0 + 0.2)
     r = g.servo_joints(np.full(7, 9.0))
     assert r["clamped"] and np.all(np.array(r["cmd_q"]) <= g.q_max + 1e-9)
 
@@ -351,3 +351,35 @@ def test_recover_op_and_home_tolerates_a_reflex_at_the_end_of_the_move(monkeypat
     monkeypatch.setattr(g, "_at_home", lambda: False)             # the arm did NOT arrive: the failure propagates
     with pytest.raises(RuntimeError):
         g.home()
+
+
+def test_joint_servo_streams_continuity_clamped_targets_at_the_capped_dynamics():
+    """2026-12-01: pi05's joint targets on the arm (0.05 rad/step at 15 Hz, JointMotion preempted every tick at
+    effective dynamics 0.1) tripped joint_motion_generator_acceleration_discontinuity after 50 steps. The joint
+    servo now clamps toward the measured joints and runs at the pose-mode cap with return_when_finished=False."""
+    import types
+    from robot import FrankaArm, JOINT_SERVO_MAX_EFFECTIVE_DYN, JOINT_SERVO_MAX_STEP_RAD, HOME_Q
+    sent = []
+
+    class _Motion:
+        def __init__(self, target, ref, relative_dynamics_factor, return_when_finished=True):
+            self.target, self.dyn, self.rwf = np.asarray(target, float), relative_dynamics_factor, return_when_finished
+
+    fk = types.SimpleNamespace(JointMotion=_Motion, ReferenceType=types.SimpleNamespace(Absolute="abs"))
+    robot = types.SimpleNamespace(state=types.SimpleNamespace(q=HOME_Q.copy()), is_in_control=True,
+                                  move=lambda m, asynchronous=False: sent.append((m, asynchronous)))
+    arm = FrankaArm.__new__(FrankaArm)
+    arm._franky, arm._robot, arm._tracking, arm._robot_dynamics = fk, robot, None, 0.1
+    arm.joint_servo_dyn, arm._joint_servo_warned = JOINT_SERVO_MAX_EFFECTIVE_DYN, False
+    far = HOME_Q + np.array([0.5, -0.4, 0.0, 0.3, 0.0, 0.0, -0.05])
+    q_cmd = arm.servo_joints(far)
+    m, asynchronous = sent[-1]
+    assert asynchronous and m.rwf is False
+    assert abs(m.dyn - 0.5) < 1e-9                       # 0.05 effective / 0.1 global
+    assert np.allclose(np.abs(q_cmd - HOME_Q), np.minimum(np.abs(far - HOME_Q), JOINT_SERVO_MAX_STEP_RAD))
+    assert np.allclose(m.target, q_cmd)
+    # the guarded server uses that path for real/fake robots (per-call step cap first, then the continuity clamp)
+    g = _fake()
+    q0 = np.asarray(g.state()["q"], float)
+    out = g.servo_joints((q0 + np.array([0.3, 0, 0, 0, 0, 0, 0])).tolist())
+    assert out["clamped"] and abs(out["cmd_q"][0] - q0[0] - min(g.max_joint_step_rad, JOINT_SERVO_MAX_STEP_RAD)) < 1e-9
