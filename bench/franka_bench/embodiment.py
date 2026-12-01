@@ -132,7 +132,7 @@ class FrankaEmbodiment(EmbodimentBase):
                  z_min: float = 0.012, z_max: float = 0.70, rot_max: float = 1.6, step_m: float = 0.01,
                  step_rad: float = 0.05, joint_step_rad: float = 0.05, shoulder_size: str = "640x360",
                  wrist_size: str = "640x480", images_every: int = 1, attended: bool = True,
-                 pointing: bool = False, camera_names: str = "shoulder,wrist",
+                 pointing: bool = False, camera_names: str = "shoulder,wrist", wall_seconds: float = 0.0,
                  link: Optional[RobotLink] = None) -> None:
         if mode not in ("eef", "joint"):
             raise ValueError(f"mode must be 'eef' or 'joint', got {mode!r}")
@@ -160,6 +160,10 @@ class FrankaEmbodiment(EmbodimentBase):
         self._steps = 0
         self._last_images: Dict[str, np.ndarray] = {}
         self._last_image_times: Dict[str, float] = {}
+        #: wall-clock budget per trial (s): the harness counts control steps (max_seconds x hz), and a VLA on the arm
+        #: manages ~5 steps/s of wall time while it waits for inference, so "300 s" ran 14 min. 0 = off.
+        self.wall_seconds = float(wall_seconds or 0.0)
+        self._trial_t0 = time.monotonic()
         sim = backend != "real"
         cameras = tuple(CameraSpec(self.alias[name], wh[1], wh[0], 3) for name, wh in self.image_sizes.items())
         if mode == "eef":
@@ -368,6 +372,7 @@ class FrankaEmbodiment(EmbodimentBase):
         self._R0 = quat_to_matrix(st["ee_quat"])
         self._grip_sent = None
         self._steps = 0
+        self._trial_t0 = time.monotonic()            # after the gates: the budget starts when the policy does
         self._last_images, self._last_image_times = {}, {}
         return self._observe(st, scene.instruction, force_images=True)
 
@@ -405,6 +410,12 @@ class FrankaEmbodiment(EmbodimentBase):
         if st.get("has_errors"):
             terminated, reason = True, "fault"
             info["errors"] = st.get("errors")
+        elapsed = time.monotonic() - self._trial_t0
+        info["wall_s"] = round(elapsed, 1)
+        if self.wall_seconds and not terminated and elapsed >= self.wall_seconds:
+            self._say(f"wall-clock budget of {self.wall_seconds:g} s reached after {self._steps} steps; ending the trial")
+            self._link.call("stop")
+            return StepResult(observation=obs, truncated=True, termination_reason="max_wall_seconds", info=info)
         return StepResult(observation=obs, terminated=terminated, termination_reason=reason, info=info)
 
     def _end_on_reflex(self, exc: Exception) -> StepResult:

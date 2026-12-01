@@ -391,3 +391,16 @@ def test_gr00t_droid_policy_builds_droid_observations_and_absolute_joint_chunks(
     log = log[0] if isinstance(log, list) else log
     assert log.samples and log.samples[0].termination_reasons and log.samples[0].error is None, log.samples[0].error
     pol.close()
+
+
+def test_wall_clock_budget_truncates_a_vla_trial(fake_server):
+    """The harness budget is control steps; a VLA on the arm makes ~5 steps/s of wall time, so -E wall_seconds caps
+    real minutes. The step after the budget truncates with reason max_wall_seconds (not an error, not a failure)."""
+    emb = franka_joint(backend="fake", port=fake_server, attended=False, wall_seconds=0.3)
+    scene = cube_pick(scorer="operator").scenes[0]
+    obs = emb.reset(scene)
+    q = np.asarray(obs.state["joint_pos"], float)
+    r = emb.step(Action(data=q)); assert not r.truncated and r.info["wall_s"] < 0.3
+    time.sleep(0.35)
+    r = emb.step(Action(data=q))
+    assert r.truncated and r.termination_reason == "max_wall_seconds" and not r.terminated
