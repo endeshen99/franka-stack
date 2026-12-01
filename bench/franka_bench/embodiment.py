@@ -32,6 +32,7 @@ from inspect_robots.embodiment import (PRIVILEGED_SUCCESS, RESETTABLE, SEEDABLE,
                                        EmbodimentInfo, HealthCheck, HealthReport, Readiness)
 from inspect_robots.scene import Scene
 from inspect_robots.spaces import (ActionSemantics, Box, CameraSpec, ObservationSpace, StateField, StateSpec)
+from inspect_robots.tools import Tool, ToolLibrary, ToolResult
 from inspect_robots.types import Action, Observation, StepResult
 
 from franka_bench.link import RobotLink, RobotLinkError
@@ -55,6 +56,10 @@ opening: 1 = fully open (80 mm), 0 = closed; closing clamps with force and holds
 0 while the object is between the fingers. The fingers open along the gripper's own y axis, which at the \
 start orientation runs along the table's x direction. A move is reached when the readback matches the setpoint \
 within about a centimetre; the controller is compliant, so a target below a surface is not reached."""
+
+_POINTING_DOCS = """ A pointing tool is available: locate(camera, x, y) turns a pixel of the last image you received \
+from that camera into a base-frame point (with its height above the table and the offset from the fingertip \
+point); use it to measure where objects and marks are instead of estimating from the image."""
 
 _JOINT_DOCS = """Franka FR3 arm with the Franka Hand: j1..j7 are the joint angles in radians (j1 the base yaw, j4 the \
 elbow, j7 the wrist roll; home is [0, -0.785, 0, -2.356, 0, 1.571, 0.785]), grip the normalized finger opening \
@@ -127,7 +132,7 @@ class FrankaEmbodiment(EmbodimentBase):
                  z_min: float = 0.012, z_max: float = 0.70, rot_max: float = 1.6, step_m: float = 0.01,
                  step_rad: float = 0.05, joint_step_rad: float = 0.05, shoulder_size: str = "640x360",
                  wrist_size: str = "640x480", images_every: int = 1, attended: bool = True,
-                 link: Optional[RobotLink] = None) -> None:
+                 pointing: bool = False, link: Optional[RobotLink] = None) -> None:
         if mode not in ("eef", "joint"):
             raise ValueError(f"mode must be 'eef' or 'joint', got {mode!r}")
         if backend not in ("sim", "real", "fake"):
@@ -138,6 +143,7 @@ class FrankaEmbodiment(EmbodimentBase):
         self.image_sizes = {"shoulder": _parse_wh(shoulder_size), "wrist": _parse_wh(wrist_size)}
         self.images_every = max(1, int(images_every))
         self.attended = bool(attended)
+        self.pointing = bool(pointing) if not isinstance(pointing, str) else pointing.lower() in ("1", "true", "yes", "on")
         self._link = link or RobotLink(host, int(port))
         self._session = None
         self._scene: Optional[Scene] = None
@@ -173,6 +179,8 @@ class FrankaEmbodiment(EmbodimentBase):
                                StateField("gripper_width", (1,), "m"),
                                StateField("f_ext", (3,), "N")))
             docs = _JOINT_DOCS
+        if self.pointing:
+            docs = docs + _POINTING_DOCS
         caps = {SELF_PACED, RESETTABLE}
         if self.sim_scene:
             caps |= {SEEDABLE, PRIVILEGED_SUCCESS}
@@ -186,6 +194,72 @@ class FrankaEmbodiment(EmbodimentBase):
     # ----- optional framework hooks -------------------------------------------------------
     def connect_operator_session(self, session) -> None:
         self._session = session
+
+    def contribute_tools(self, action_space) -> ToolLibrary:
+        """The pointing tool (``pointing=True``): pixel in the last image -> base-frame point, from the server."""
+        if not self.pointing:
+            return ToolLibrary()
+        cams = list(self.image_sizes)
+        sizes = ", ".join(f"{c} {w}x{h}" for c, (w, h) in self.image_sizes.items())
+        schema = {"type": "function", "function": {
+            "name": "locate",
+            "description": (
+                "Pointing: convert a pixel of the most recent image you received from a camera into a point in the "
+                f"robot base frame (metres). Pixels are integers with the origin at the top-left of the image exactly "
+                f"as you received it ({sizes}); the answer refers to that last frame, so take a picture first. "
+                "Point at the visible top centre of an object or at a mark on the table. The result gives the point, "
+                "its height above the table top, the distance from the camera, the method, and the offset from the "
+                "current fingertip point so you can move there. Method 'depth' measures the surface at that pixel "
+                "(sim and the wrist camera). Method 'table_plane' (the shoulder camera, or when depth is missing) "
+                "intersects the line of sight with the table top: exact for marks on the table, but for a pixel on an "
+                "object's top it lands on the table beyond the object, further from the camera by about the object's "
+                "height; prefer the wrist camera or a table mark in that case. To grasp a 3.8 cm cube, centre the "
+                "fingertip point on the cube's top-centre xy at about 2 cm above the table (table + 0.02), fingers "
+                "open along the cube's sides."),
+            "parameters": {"type": "object", "properties": {
+                "camera": {"type": "string", "enum": cams, "description": "which camera's last image the pixel is in"},
+                "x": {"type": "integer", "description": "pixel column, 0 at the left edge"},
+                "y": {"type": "integer", "description": "pixel row, 0 at the top edge"},
+                "note": {"type": "string", "description": "what you are pointing at and why (the user reads this)"}},
+                "required": ["camera", "x", "y", "note"]}}}
+        return ToolLibrary([Tool(name="locate", schema=schema, run=self._locate_tool, kind="control", order=50)])
+
+    def _locate_tool(self, arguments: Mapping[str, Any], observation: Observation) -> ToolResult:
+        note = arguments.get("note")
+        if not isinstance(note, str) or not note.strip():
+            return ToolResult(error="note is required: say what you are pointing at and why")
+        cam = arguments.get("camera")
+        if cam not in self.image_sizes:
+            return ToolResult(error=f"camera must be one of {list(self.image_sizes)}, got {cam!r}")
+        try:
+            x, y = int(arguments["x"]), int(arguments["y"])
+        except (KeyError, TypeError, ValueError):
+            return ToolResult(error="x and y must be integer pixel coordinates")
+        w, h = self.image_sizes[cam]
+        if not (0 <= x < w and 0 <= y < h):
+            return ToolResult(error=f"pixel ({x}, {y}) is outside the {w}x{h} {cam} image")
+        try:
+            r = self._link.call("locate", camera=cam, u=x, v=y, width=w, height=h)
+        except RobotLinkError as exc:
+            return ToolResult(error=f"locate failed: {exc}")
+        p = np.asarray(r["point"], dtype=float)
+        st = observation.state or {}
+        tip = st.get("eef_state", st.get("eef_pos"))
+        parts = [f"pixel ({x}, {y}) of the last {cam} image is the point x={p[0]:.3f}, y={p[1]:.3f}, z={p[2]:.3f} "
+                 f"(base frame, m), {r['camera_distance_m']:.2f} m from the camera, method {r['method']}"]
+        if r.get("above_table_m") is not None:
+            parts.append(f"{r['above_table_m'] * 100:+.1f} cm above the table top there")
+        if r["method"] == "table_plane":
+            parts.append("(table_plane: this is where the line of sight meets the table; if you pointed at the top "
+                         "of an object, the object itself is nearer the camera by about its height)")
+        if tip is not None:
+            t = np.asarray(tip, dtype=float)[:3]
+            d = p - t
+            parts.append(f"offset from the fingertip point ({t[0]:.3f}, {t[1]:.3f}, {t[2]:.3f}): "
+                         f"dx={d[0]:+.3f}, dy={d[1]:+.3f}, dz={d[2]:+.3f}")
+        if r.get("frame_age_s", 0) > 2.0:
+            parts.append(f"(that frame is {r['frame_age_s']:.0f} s old)")
+        return ToolResult(note="; ".join(parts) + ".")
 
     def _say(self, text: str) -> None:
         if self._session is not None:
@@ -329,7 +403,7 @@ class FrankaEmbodiment(EmbodimentBase):
                      "eef_quat": np.asarray(st["ee_quat"], dtype=float), "gripper_width": np.array([width]),
                      "f_ext": f_ext}
         if force_images or self._steps % self.images_every == 0 or not self._last_images:
-            frames = self._link.frames(("shoulder", "wrist"), sizes=self.image_sizes)
+            frames = self._link.frames(("shoulder", "wrist"), sizes=self.image_sizes, with_depth=self.pointing)
             self._last_images = {k: v[0] for k, v in frames.items()}
             self._last_image_times = {k: v[1] for k, v in frames.items()}
         return Observation(images=dict(self._last_images), state=state, instruction=instruction,

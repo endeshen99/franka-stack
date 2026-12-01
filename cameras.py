@@ -86,9 +86,14 @@ class ZedUVC:
 
 
 class RealSenseColor:
-    """RealSense colour stream via pyrealsense2 (returns None at construction if absent)."""
+    """RealSense colour stream via pyrealsense2 (returns None at construction if absent).
 
-    def __init__(self, width: int = 640, height: int = 480, fps: int = 30) -> None:
+    With ``depth=True`` (default) the depth stream runs at the same resolution, aligned to the colour image;
+    ``read()`` then also refreshes ``last_depth`` (HxW float32 metres, 0 = invalid, same pixel grid as the colour
+    frame) and ``intrinsics`` (fx, fy, ppx, ppy, width, height of the colour stream) for the pointing tool
+    (scripts/robot_server.py ``locate``). If depth cannot be enabled the camera falls back to colour only."""
+
+    def __init__(self, width: int = 640, height: int = 480, fps: int = 30, depth: bool = True) -> None:
         import pyrealsense2 as rs
 
         self.rs = rs
@@ -96,17 +101,51 @@ class RealSenseColor:
         if len(ctx.query_devices()) == 0:
             raise RuntimeError("no RealSense device found")
         self.pipeline = rs.pipeline(ctx)
+        self.last_depth: Optional[np.ndarray] = None
+        self.intrinsics: Optional[Dict[str, float]] = None
+        self.depth_scale: Optional[float] = None
+        self.align = None
+        self.has_depth = False
         cfg = rs.config()
         cfg.enable_stream(rs.stream.color, width, height, rs.format.rgb8, fps)
-        self.profile = self.pipeline.start(cfg)
+        if depth:
+            cfg.enable_stream(rs.stream.depth, width, height, rs.format.z16, fps)
+        try:
+            self.profile = self.pipeline.start(cfg)
+            self.has_depth = bool(depth)
+        except Exception:
+            if not depth:
+                raise
+            cfg = rs.config()
+            cfg.enable_stream(rs.stream.color, width, height, rs.format.rgb8, fps)
+            self.profile = self.pipeline.start(cfg)
+            print("[Cameras] RealSense depth stream could not start; colour only (no wrist depth for locate)")
+        if self.has_depth:
+            self.align = rs.align(rs.stream.color)
+            self.depth_scale = float(self.profile.get_device().first_depth_sensor().get_depth_scale())
+        try:
+            i = self.profile.get_stream(rs.stream.color).as_video_stream_profile().get_intrinsics()
+            self.intrinsics = {"fx": float(i.fx), "fy": float(i.fy), "ppx": float(i.ppx), "ppy": float(i.ppy),
+                               "width": int(i.width), "height": int(i.height)}
+        except Exception:
+            self.intrinsics = None
 
     def read(self) -> Optional[tuple[np.ndarray, float]]:
         frames = self.pipeline.poll_for_frames()
         if not frames:
             return None
+        if self.align is not None:
+            try:
+                frames = self.align.process(frames)
+            except Exception:
+                pass
         color = frames.get_color_frame()
         if not color:
             return None
+        if self.has_depth:
+            depth = frames.get_depth_frame()
+            if depth:
+                self.last_depth = np.asanyarray(depth.get_data()).astype(np.float32) * float(self.depth_scale)
         # RealSense gives ms since epoch (or device time, depending on global time setting)
         ts = color.get_timestamp() / 1000.0
         return np.asanyarray(color.get_data()), ts

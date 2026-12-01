@@ -218,6 +218,45 @@ class _Nudge:
         return ActionChunk(actions=[Action(data=s) for _ in range(5)], control_hz=15.0)
 
 
+def test_pointing_tool_is_offered_and_locates_the_cube(sim_server):
+    from inspect_robots.tools import ToolLibrary
+    emb = franka_eef(backend="sim", port=sim_server, attended=False, pointing=True)
+    assert_embodiment_conformant(emb.info)
+    assert "locate" in emb.info.docs
+    lib = emb.contribute_tools(emb.info.action_space)
+    assert isinstance(lib, ToolLibrary) and lib.names == ("locate",)
+    fn = lib.schemas()[0]["function"]
+    assert fn["name"] == "locate" and set(fn["parameters"]["required"]) == {"camera", "x", "y", "note"}
+    assert len(franka_eef(backend="sim", port=sim_server, pointing=False).contribute_tools(None)) == 0
+    task = cube_pick(trials=1, seconds=10.0, scorer="auto")
+    obs = emb.reset(task.scenes[0], seed=0)
+    cube = np.array(emb._link.call("bodies", names=["red_cube/red_cube"])["red_cube/red_cube"])
+    # find the cube's pixel in the wrist image the policy received by asking the sim to project it
+    import json
+    K = None
+    r = lib.execute("locate", json.dumps({"camera": "wrist", "x": 320, "y": 240, "note": "image centre"}), obs)
+    assert r.error is None and "method depth" in r.note and "offset from the fingertip point" in r.note
+    # scan a coarse grid of the shoulder image: every pixel that lands on the cube top (3.8 cm above the cube's
+    # origin) must report a point inside the cube's 3.8 cm footprint (the mm-level accuracy is tested server-side)
+    hits = []
+    for x in range(300, 460, 8):
+        for y in range(120, 240, 6):
+            rr = lib.execute("locate", json.dumps({"camera": "shoulder", "x": x, "y": y, "note": "scan"}), obs)
+            if rr.error:
+                continue
+            m = re.search(r"x=(-?\d+\.\d+), y=(-?\d+\.\d+), z=(-?\d+\.\d+)", rr.note)
+            p = np.array([float(v) for v in m.groups()])
+            if p[2] > cube[2] + 0.03:
+                hits.append(p)
+    assert hits, "no grid pixel landed on the cube top"
+    for p in hits:
+        assert np.all(np.abs(p[:2] - cube[:2]) < 0.021) and abs(p[2] - cube[2] - 0.038) < 0.006, (p, cube)
+    bad = lib.execute("locate", json.dumps({"camera": "wrist", "x": 5000, "y": 1, "note": "n"}), obs)
+    assert bad.error and "outside" in bad.error
+    assert lib.execute("locate", json.dumps({"camera": "wrist", "x": 1, "y": 1}), obs).error
+    emb.close()
+
+
 def test_q_at_the_homing_gate_ends_the_run_with_the_log_written(fake_server, tmp_path, monkeypatch):
     """Trial 1 on the arm (2026-12-01) was lost from the EvalLog by a Ctrl-C at the next gate; `q` there must
     instead stop the run through Readiness(False), keeping the finished trials."""

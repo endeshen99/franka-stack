@@ -22,7 +22,7 @@ guard in FrankaArm.connect() applies. One process per robot: check `pgrep -af 'a
 
 Protocol: one JSON object per line, ``{"id": n, "op": NAME, ...args}`` -> ``{"id": n, "ok": true, "result": ...}``
 or ``{"id": n, "ok": false, "error": "..."}``. Images travel as base64 JPEG. Ops: info, state, frames, servo_pose,
-servo_joints, gripper, home, stop, place, bodies, settle, close.
+servo_joints, gripper, home, stop, place, bodies, settle, locate, close.
 
 Usage:
   .venv/bin/python scripts/robot_server.py --backend sim                      # MuJoCo, bench scene, cube + marker
@@ -51,6 +51,7 @@ sys.path.insert(0, REPO)
 from robot import (DEFAULT_COLLISION_FORCE_N, DEFAULT_COLLISION_TORQUE_NM, FR3_Q_MAX, FR3_Q_MIN,  # noqa: E402
                    HOME_Q, ROBOT_IP, FakeRobot, FrankaArm, matrix_to_quat, pos_quat_to_pose, quat_to_matrix,
                    rotvec_to_matrix)
+from real2sim import extrinsics as ext  # noqa: E402
 
 BENCH_SCENE = os.path.join(REPO, "sim", "scenes", "table_bench.xml")
 BENCH_ASSETS = [os.path.join(REPO, "sim", "assets", "red_cube", "red_cube.xml"),
@@ -89,6 +90,20 @@ def _jpeg_b64(rgb: np.ndarray, quality: int = 85) -> str:
     if not ok:
         raise RuntimeError("JPEG encode failed")
     return base64.b64encode(buf.tobytes()).decode("ascii")
+
+
+def _depth_at(depth: np.ndarray, u: int, v: int, invalid: float, radius: int = 2) -> Optional[float]:
+    """Depth at a pixel, or the median of the valid values in a (2r+1)^2 patch when the pixel itself is invalid."""
+    h, w = depth.shape[:2]
+    if not (0 <= u < w and 0 <= v < h):
+        return None
+    z = float(depth[v, u])
+    ok = np.isfinite(z) and z > 0 and not (np.isnan(invalid) and np.isnan(z)) and z != invalid
+    if ok:
+        return z
+    patch = depth[max(0, v - radius):v + radius + 1, max(0, u - radius):u + radius + 1].astype(float)
+    good = patch[np.isfinite(patch) & (patch > 0) & (patch != invalid)]
+    return float(np.median(good)) if good.size else None
 
 
 def _resize(rgb: np.ndarray, width: int, height: int) -> np.ndarray:
@@ -173,8 +188,12 @@ class GuardedRobot:
                  max_step_m: float = 0.05, max_step_rad: float = math.radians(15.0),
                  max_joint_step_rad: float = 0.2, home_dyn: float = 2.0, image_sizes=None,
                  sim_camera_names=("shoulder", "wrist"), real_camera_map=None, gripper_speed: float = 0.1,
-                 gripper_force: float = 20.0) -> None:
+                 gripper_force: float = 20.0, calibration: Optional[Dict[str, Any]] = None) -> None:
         self.robot, self.backend = robot, backend
+        #: real/fake: {"T_base_cam": 4x4 (shoulder, cam->base), "T_ee_cam": 4x4 (wrist, cam->gripper)} from
+        #: real2sim/calibration.json; the pointing op ``locate`` needs it. Sim uses the simulator's own cameras.
+        self.calibration = calibration or {}
+        self._frame_cache: Dict[str, Dict[str, Any]] = {}  # per camera: what the last served frame showed
         self.sim = backend == "sim"
         # sim time advances on its own (physics thread) or only inside commands; real/fake are always "realtime"
         self.realtime = bool(realtime) or not self.sim
@@ -257,8 +276,12 @@ class GuardedRobot:
                     "clamp_count": self.clamp_count, "rt_lag_s": self.rt_lag_s()}
 
     def frames(self, cameras: Optional[Sequence[str]] = None, sizes: Optional[Dict[str, Sequence[int]]] = None,
-               quality: int = 85) -> Dict[str, Any]:
-        """JPEG frames per camera at ``sizes[name]`` (width, height), else the server's per-camera default."""
+               quality: int = 85, with_depth: bool = False) -> Dict[str, Any]:
+        """JPEG frames per camera at ``sizes[name]`` (width, height), else the server's per-camera default.
+
+        Every served frame is remembered per camera (capture time, EE pose then, native size; the depth image
+        on the real wrist camera; with ``with_depth`` in sim a physics snapshot to render depth from later) so
+        that ``locate`` can answer for the image the policy actually saw."""
         names = list(cameras) if cameras else list(self.camera_names())
         out: Dict[str, Any] = {}
 
@@ -267,13 +290,18 @@ class GuardedRobot:
             return int(wh[0]), int(wh[1])
 
         with self._lock:
+            ee_pose = self._measured_pose()
             if self.sim:
+                snap = self.robot.snapshot() if with_depth else None
                 for name in names:
                     if name not in self.sim_camera_names:
                         raise ValueError(f"unknown camera {name!r}; have {self.sim_camera_names}")
                     w, h = size_of(name)
                     rgb = self.robot.render(name, width=w, height=h)
-                    out[name] = {"jpeg": _jpeg_b64(rgb, quality), "ts": time.time(), "width": w, "height": h}
+                    ts = time.time()
+                    out[name] = {"jpeg": _jpeg_b64(rgb, quality), "ts": ts, "width": w, "height": h}
+                    self._frame_cache[name] = {"ts": ts, "ee_pose": ee_pose, "native": self.robot.camera_resolution(name),
+                                               "snap": snap, "served": (w, h)}
             elif self.cameras is not None:
                 raw = self.cameras.get_frames()
                 for name in names:
@@ -281,9 +309,81 @@ class GuardedRobot:
                     if src is None or src not in raw:
                         continue
                     w, h = size_of(name)
-                    rgb = _resize(np.asarray(raw[src]["rgb"]), w, h)
-                    out[name] = {"jpeg": _jpeg_b64(rgb, quality), "ts": float(raw[src]["timestamp"]), "width": w, "height": h}
+                    full = np.asarray(raw[src]["rgb"])
+                    rgb = _resize(full, w, h)
+                    ts = float(raw[src]["timestamp"])
+                    out[name] = {"jpeg": _jpeg_b64(rgb, quality), "ts": ts, "width": w, "height": h}
+                    cam = self.cameras.cams.get(src)
+                    depth = getattr(cam, "last_depth", None)
+                    self._frame_cache[name] = {"ts": ts, "ee_pose": ee_pose, "native": (full.shape[1], full.shape[0]),
+                                               "depth": None if depth is None else np.array(depth, copy=True),
+                                               "intrinsics": getattr(cam, "intrinsics", None), "served": (w, h)}
         return out
+
+    def locate(self, camera: str, u: float, v: float, width: int, height: int) -> Dict[str, Any]:
+        """Pointing: pixel (u, v) of the LAST frame served from ``camera`` at ``width`` x ``height`` -> base point.
+
+        Sim: depth rendered from the physics snapshot taken with that frame (needs frames(with_depth=True)).
+        Real wrist (D405): aligned depth at the pixel, camera pose = EE pose at capture @ T_ee_cam; falls back to
+        the table plane when depth is invalid. Real shoulder (ZED over UVC, no depth): the line of sight meets the
+        table plane. Fake: the plane for both, with the real calibration (exercises the real geometry)."""
+        entry = self._frame_cache.get(camera)
+        if entry is None:
+            raise ValueError(f"no frame from camera {camera!r} has been served yet; take a picture first")
+        width, height = int(width), int(height)
+        nw, nh = entry["native"]
+        if width <= 0 or height <= 0:
+            raise ValueError("width and height must be positive")
+        un = (float(u) + 0.5) * nw / width - 0.5
+        vn = (float(v) + 0.5) * nh / height - 0.5
+        if not (0 <= float(u) < width and 0 <= float(v) < height):
+            raise ValueError(f"pixel ({u}, {v}) is outside the {width}x{height} image of camera {camera!r}")
+        ui, vi = int(round(un)), int(round(vn))
+        method, p, cam_pos = None, None, None
+        with self._lock:
+            if self.sim:
+                if entry.get("snap") is None:
+                    raise ValueError("no depth was kept for that frame (frames(with_depth=True) is required)")
+                d = self.robot.get_rgbd(camera, data=entry["snap"])
+                z = _depth_at(d["depth"], ui, vi, invalid=np.nan)
+                if z is None:
+                    raise ValueError(f"no depth at pixel ({u}, {v}): nothing of the scene is there (background)")
+                p = ext.unproject(d["K"], d["T_cam_base"], un, vn, z)
+                cam_pos, method = d["T_cam_base"][:3, 3], "depth"
+            else:
+                if camera == "shoulder":
+                    T_base_cam = self.calibration.get("T_base_cam")
+                    K = ext.shoulder_K((nw, nh))
+                elif camera == "wrist":
+                    T_ee_cam = self.calibration.get("T_ee_cam")
+                    T_base_cam = None if T_ee_cam is None else np.asarray(entry["ee_pose"], dtype=float) @ T_ee_cam
+                    intr = entry.get("intrinsics")
+                    if intr and intr.get("width") == nw and intr.get("height") == nh:
+                        K = np.array([[intr["fx"], 0.0, intr["ppx"]], [0.0, intr["fy"], intr["ppy"]], [0.0, 0.0, 1.0]])
+                    else:
+                        K = ext.wrist_K((nw, nh), self.calibration.get("raw"))
+                else:
+                    raise ValueError(f"unknown camera {camera!r}")
+                if T_base_cam is None or K is None:
+                    raise ValueError(f"camera {camera!r} is not calibrated (real2sim/calibration.json)")
+                cam_pos = T_base_cam[:3, 3]
+                depth = entry.get("depth")
+                if depth is not None and depth.shape[1] == nw and depth.shape[0] == nh:
+                    z = _depth_at(depth, ui, vi, invalid=0.0)
+                    if z is not None and z > 0.03:
+                        p, method = ext.unproject(K, T_base_cam, un, vn, z), "depth"
+                if p is None:
+                    if self.plane is None:
+                        raise ValueError(f"no depth at pixel ({u}, {v}) and no table plane to fall back on")
+                    o, dvec = ext.pixel_ray(K, T_base_cam, un, vn)
+                    p = ext.ray_plane_point(o, dvec, self.plane.c - PAD_BELOW_EE_M, self.plane.a, self.plane.b)
+                    method = "table_plane"
+        p = np.asarray(p, dtype=float)
+        above = None if self.plane is None else float(p[2] - self.plane.top_z(p[0], p[1]))
+        return {"point": p.tolist(), "method": method, "above_table_m": above,
+                "camera_distance_m": float(np.linalg.norm(p - np.asarray(cam_pos, dtype=float))),
+                "pixel_native": [float(un), float(vn)], "frame_age_s": float(time.time() - entry["ts"]),
+                "camera": camera}
 
     def servo_pose(self, pos: Sequence[float], quat_xyzw: Sequence[float]) -> Dict[str, Any]:
         """Clamp the Cartesian target (box, per-call step from the last command) and stream it."""
@@ -430,7 +530,8 @@ class GuardedRobot:
     def dispatch(self, op: str, args: Dict[str, Any]) -> Any:
         fn = {"info": self.info, "state": self.state, "frames": self.frames, "servo_pose": self.servo_pose,
               "servo_joints": self.servo_joints, "gripper": self.gripper, "home": self.home, "stop": self.stop,
-              "place": self.place, "bodies": self.bodies, "settle": self.settle, "close": self.close}.get(op)
+              "place": self.place, "bodies": self.bodies, "settle": self.settle, "locate": self.locate,
+              "close": self.close}.get(op)
         if fn is None:
             raise ValueError(f"unknown op {op!r}")
         return fn(**args)
@@ -451,6 +552,19 @@ def load_plane(spec: Optional[str]) -> Optional[TablePlane]:
     return TablePlane.from_station_points(path)
 
 
+def load_calibration(path: Optional[str]) -> Dict[str, Any]:
+    """Camera extrinsics for ``locate`` on the real/fake backends; an empty dict (op refuses) when absent."""
+    path = path or ext.CALIBRATION_JSON
+    if not os.path.exists(path):
+        print(f"[robot_server] no camera calibration at {path}: the locate op is unavailable")
+        return {}
+    raw = ext.load_calibration(path)
+    out = {"raw": raw, "T_base_cam": ext.shoulder_T_base_cam(raw), "T_ee_cam": ext.wrist_T_ee_cam(raw)}
+    have = [k for k in ("T_base_cam", "T_ee_cam") if out[k] is not None]
+    print(f"[robot_server] camera calibration from {os.path.relpath(path, REPO)}: {', '.join(have) or 'nothing usable'}")
+    return out
+
+
 def make_backend(args) -> GuardedRobot:
     plane = load_plane(args.table_plane)
     box = Box((args.x_min, args.x_max), (args.y_min, args.y_max), (args.z_floor, args.z_max), plane=plane,
@@ -461,6 +575,8 @@ def make_backend(args) -> GuardedRobot:
     common = dict(hz=args.hz, box=box, max_step_m=args.max_step_m, max_step_rad=math.radians(args.max_step_deg),
                   max_joint_step_rad=args.max_joint_step_rad, home_dyn=args.home_dyn,
                   image_sizes={"shoulder": _parse_wh(args.shoulder_size), "wrist": _parse_wh(args.wrist_size)})
+    if args.backend in ("real", "fake"):
+        common["calibration"] = load_calibration(args.calibration)
     if args.backend == "sim":
         os.environ.setdefault("MUJOCO_GL", "egl")
         from sim.sim_robot import SimRobot
@@ -581,6 +697,8 @@ def build_parser() -> argparse.ArgumentParser:
                     help="floor height above the fingertip-touch reading of the table plane [m]")
     ap.add_argument("--table-plane", default=None, metavar="JSON",
                     help="table plane from scripts/touch_points.py output (default: real2sim/station_points.json if present; '' = flat)")
+    ap.add_argument("--calibration", default=None, metavar="JSON",
+                    help="camera extrinsics for the locate op on real/fake (default real2sim/calibration.json)")
     ap.add_argument("--z-max", type=float, default=0.70)
     ap.add_argument("--max-step-m", type=float, default=0.05, help="per-command Cartesian step cap")
     ap.add_argument("--max-step-deg", type=float, default=15.0)

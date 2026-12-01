@@ -219,3 +219,82 @@ def test_sim_place_on_the_table_uses_the_plane_and_the_floor_follows_it():
         assert r["clamped"] and abs(r["cmd_pos"][2] - g.box.floor(x, y)) < 1e-9
     finally:
         g.close()
+
+
+# --------------------------------------------------------------------------------------
+# pointing: locate(pixel of the last served frame) -> base-frame point
+# --------------------------------------------------------------------------------------
+def test_locate_in_sim_hits_the_cube_top_from_both_cameras():
+    pytest.importorskip("mujoco")
+    from real2sim import extrinsics as ext
+    from scripts.robot_server import build_parser, make_backend
+    g = make_backend(build_parser().parse_args(["--backend", "sim", "--port", "0", "--no-sim-realtime"]))
+    try:
+        x, y = 0.4717, -0.084
+        g.place("red_cube", [x, y, None]); g.place("target_marker", [0.4188, 0.1914, None]); g.settle(0.5)
+        sizes = {"shoulder": (640, 360), "wrist": (640, 480)}
+        with pytest.raises(ValueError, match="take a picture"):
+            g.locate("shoulder", 10, 10, 640, 360)
+        g.frames(list(sizes), sizes={k: list(v) for k, v in sizes.items()}, with_depth=True)
+        t0 = time.perf_counter()
+        g.frames(list(sizes), sizes={k: list(v) for k, v in sizes.items()}, with_depth=True)
+        assert time.perf_counter() - t0 < 0.5                      # the snapshot must not make frames slow
+        top = np.array(g.bodies(["red_cube/red_cube"])["red_cube/red_cube"]) + [0, 0, 0.038]
+        for cam, (w, h) in sizes.items():
+            d = g.robot.get_rgbd(cam, data=g._frame_cache[cam]["snap"])
+            uv = ext.project(d["K"], d["T_cam_base"], top)
+            nw, nh = g.robot.camera_resolution(cam)
+            u, v = (uv[0] + 0.5) * w / nw - 0.5, (uv[1] + 0.5) * h / nh - 0.5     # the pixel the policy would name
+            r = g.locate(cam, round(u), round(v), w, h)
+            assert r["method"] == "depth" and np.linalg.norm(np.array(r["point"]) - top) < 0.01, (cam, r, top)
+            assert abs(r["above_table_m"] - 0.038) < 0.006, (cam, r)
+        r = g.locate("shoulder", 200, 300, 640, 360)               # bare table
+        assert abs(r["above_table_m"]) < 0.003 and r["method"] == "depth"
+        with pytest.raises(ValueError, match="outside"):
+            g.locate("shoulder", 640, 10, 640, 360)
+        r = g.locate("shoulder", 320, 0, 640, 360)                  # top row: the room floor beyond the table
+        assert r["above_table_m"] < -0.3 and r["camera_distance_m"] > 1.5
+    finally:
+        g.close()
+
+
+def test_locate_on_the_fake_backend_uses_the_calibrated_cameras_and_the_table_plane():
+    from real2sim import extrinsics as ext
+    from scripts.robot_server import build_parser, make_backend
+    g = make_backend(build_parser().parse_args(["--backend", "fake", "--port", "0"]))
+    try:
+        assert g.calibration["T_base_cam"] is not None and g.calibration["T_ee_cam"] is not None
+        g.frames(["shoulder", "wrist"], sizes={"shoulder": [640, 360], "wrist": [640, 480]})
+        # shoulder: the ZED looks across the table from the left edge; the image centre meets the table top
+        r = g.locate("shoulder", 320, 180, 640, 360)
+        p = np.array(r["point"])
+        assert r["method"] == "table_plane" and abs(r["above_table_m"]) < 1e-6
+        assert 0.1 < p[0] < 0.9 and -0.62 < p[1] < 0.59, p
+        assert abs(p[2] - g.plane.top_z(p[0], p[1])) < 1e-6
+        # the same pixel projected back lands where it was asked
+        K = ext.shoulder_K((1280, 720))
+        uv = ext.project(K, g.calibration["T_base_cam"], p)
+        assert abs(uv[0] - (320.5 * 2 - 0.5)) < 1e-3 and abs(uv[1] - (180.5 * 2 - 0.5)) < 1e-3
+        # wrist: the fake arm's EE pose at home looks down; the point is on the plane under the hand
+        r = g.locate("wrist", 320, 240, 640, 480)
+        p = np.array(r["point"]); ee = g._measured_pose()[:3, 3]
+        assert r["method"] == "table_plane" and abs(r["above_table_m"]) < 1e-6
+        assert np.linalg.norm(p[:2] - ee[:2]) < 0.25, (p, ee)
+        assert r["camera_distance_m"] > 0.1
+    finally:
+        g.close()
+
+
+def test_extrinsics_round_trip_and_plane_intersection():
+    from real2sim import extrinsics as ext
+    T = np.eye(4); T[:3, 3] = [0.3, 0.6, 0.7]
+    T[:3, :3] = np.array([[1, 0, 0], [0, -1, 0], [0, 0, -1]], dtype=float)    # looking straight down
+    K = ext.shoulder_K((1280, 720))
+    p = np.array([0.45, 0.5, 0.02])
+    uv = ext.project(K, T, p)
+    o, d = ext.pixel_ray(K, T, *uv)
+    assert np.allclose(ext.ray_plane_point(o, d, 0.02), p, atol=1e-9)
+    assert np.allclose(ext.unproject(K, T, uv[0], uv[1], 0.68), p, atol=1e-9)
+    with pytest.raises(ValueError):
+        ext.ray_plane_point(o, -d, 0.02)
+    assert np.allclose(ext.scale_K(K, (1280, 720), (640, 360))[0, 0], K[0, 0] / 2)

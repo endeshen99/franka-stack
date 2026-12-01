@@ -826,13 +826,14 @@ class SimRobot:
         f = (h / 2.0) / math.tan(fovy / 2.0)
         return np.array([[f, 0.0, w / 2.0], [0.0, f, h / 2.0], [0.0, 0.0, 1.0]])
 
-    def camera_extrinsics(self, camera: str, nominal: bool = True) -> np.ndarray:
+    def camera_extrinsics(self, camera: str, nominal: bool = True, data: Optional["mujoco.MjData"] = None) -> np.ndarray:
         """4x4 T_cam_base (OpenCV convention: camera +z forward, +y down) mapping camera -> base frame.
 
         ``nominal=True`` (what get_rgbd reports) uses the camera's nominal pose relative to its parent body, as
-        a calibrated real system believes it; after set_camera_jitter() the true pose differs."""
+        a calibrated real system believes it; after set_camera_jitter() the true pose differs. ``data`` evaluates
+        the pose on a snapshot (``mj_copyData``) instead of the live state."""
         with self._lock:
-            m, d = self.model, self.data
+            m, d = self.model, (self.data if data is None else data)
             cid = m.camera(camera).id
             if nominal:
                 pos0, quat0 = self._cam_nominal[m.camera(cid).name]
@@ -877,20 +878,22 @@ class SimRobot:
         self.camera_jitter = out
         return out
 
-    def get_rgbd(self, camera: str = "shoulder", noise: bool = False) -> Dict[str, Any]:
+    def get_rgbd(self, camera: str = "shoulder", noise: bool = False, data: Optional["mujoco.MjData"] = None) -> Dict[str, Any]:
         """RGB-D frame: rgb HxWx3 uint8, depth HxW float32 metres (NaN = invalid), K 3x3, T_cam_base 4x4.
 
         Depth is the z-distance along the optical axis from the depth buffer.  With ``noise=True`` the
-        sensor model in sim/depth_noise.py is applied (seeded by ``self.noise_rng``).
+        sensor model in sim/depth_noise.py is applied (seeded by ``self.noise_rng``). ``data`` renders a
+        snapshot of the state (see ``snapshot()``) instead of the live one.
         """
         w, h = self.camera_resolution(camera)
         with self._lock:
+            d = self.data if data is None else data
             r = self._renderer(w, h)
             r.disable_depth_rendering()
-            r.update_scene(self.data, camera=camera)
+            r.update_scene(d, camera=camera)
             rgb = r.render().copy()
             r.enable_depth_rendering()
-            r.update_scene(self.data, camera=camera)
+            r.update_scene(d, camera=camera)
             depth = r.render().astype(np.float32).copy()
             r.disable_depth_rendering()
         zfar = float(self.model.vis.map.zfar * self.model.stat.extent)
@@ -902,7 +905,14 @@ class SimRobot:
                 self.noise_rng = rng = np.random.default_rng(0)
             depth = add_depth_noise(depth, camera, rng)
         return {"rgb": rgb, "depth": depth, "K": self.camera_intrinsics(camera),
-                "T_cam_base": self.camera_extrinsics(camera), "camera": camera}
+                "T_cam_base": self.camera_extrinsics(camera, data=data), "camera": camera}
+
+    def snapshot(self, into: Optional["mujoco.MjData"] = None) -> "mujoco.MjData":
+        """A copy of the current MjData (``mj_copyData``), for rendering the scene as it was at a frame time."""
+        with self._lock:
+            out = into if into is not None else mujoco.MjData(self.model)
+            mujoco.mj_copyData(out, self.model, self.data)
+            return out
 
 
 def unproject(K: np.ndarray, T_cam_base: np.ndarray, u: float, v: float, depth: float) -> np.ndarray:

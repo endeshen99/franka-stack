@@ -463,13 +463,16 @@ set -a; . ./.env; set +a
 # the other frontier models, same command with (keys OPENAI_API_KEY / GEMINI_API_KEY in .env):
 #   -P model=openai/gpt-6-astra -P wire=responses
 #   -P model=google/gemini-robotics-er-2-preview
+# with the pointing tool (item 6): add -E pointing=true; the agent gets locate(camera, x, y) -> base-frame point
+#   (sim: rendered depth; station: D405 aligned depth on the wrist, table-plane intersection on the ZED)
 ```
 
 Station: `FRANKA_AT_STATION=1 .venv/bin/python scripts/robot_server.py --backend real --robot-run` in terminal 1
 (the commandable floor is the measured table plane from `real2sim/station_points.json` + 12 mm; `--table-plane ''`
 for a flat `--z-floor`), `-E backend=real -T scorer=operator -T target="black tape mark"` without `--no-prompt` in
 terminal 2; the embodiment gates on Enter before each homing and object placement (`q` at the homing gate ends the run
-with the log written), and the operator answers y / partial / n with the stage number.
+with the log written), and the operator answers y / partial / n with the stage number. `-E pointing=true` adds
+the pointing tool on the arm too (the server loads `real2sim/calibration.json` for it).
 `.venv312/bin/python -u scripts/agent_tail.py` in a third terminal follows the agent's tool calls and notes live;
 `-P transcript_echo=true` prints the same into terminal 2. The task's default layout is the station's taped marks; in sim the objects
 are placed there on the (tilted) table, and the sim shoulder/wrist cameras sit at the 2026-11-30 calibrated poses.

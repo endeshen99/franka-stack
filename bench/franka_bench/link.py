@@ -70,11 +70,14 @@ class RobotLink:
         return reply.get("result")
 
     def frames(self, cameras: Optional[Sequence[str]] = None,
-               sizes: Optional[Dict[str, Tuple[int, int]]] = None) -> Dict[str, Tuple[np.ndarray, float]]:
-        """Decoded RGB frames keyed by camera name, with the capture time; ``sizes[name]`` = (width, height)."""
+               sizes: Optional[Dict[str, Tuple[int, int]]] = None, with_depth: bool = False) -> Dict[str, Tuple[np.ndarray, float]]:
+        """Decoded RGB frames keyed by camera name, with the capture time; ``sizes[name]`` = (width, height).
+        ``with_depth`` asks the server to keep what ``locate`` needs for these frames (the pointing tool)."""
         args: Dict[str, Any] = {}
         if cameras is not None:
             args["cameras"] = list(cameras)
+        if with_depth:
+            args["with_depth"] = True
         if sizes:
             args["sizes"] = {k: [int(v[0]), int(v[1])] for k, v in sizes.items()}
         raw = self.call("frames", **args)

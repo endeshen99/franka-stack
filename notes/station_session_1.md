@@ -89,3 +89,19 @@ command, and the impedance tracker is compliant (K 600 N/m, 3 cm error clip).
 
 Afterwards: `git add real2sim/station_points.json real2sim/calibration.json logs/bench` is NOT the plan (logs are
 ignored); paste the run summary and I pull the EvalLog from `logs/bench` for the writeup.
+
+## E. Pointing tool check (20 min, any time after A-C; before the item 6 trials)
+
+The agent's `locate(camera, x, y)` tool (item 6) turns a pixel into a base-frame point. In sim it is exact to
+~2 mm; on the station it rests on the calibrations, so check it once against a fingertip touch:
+1. Terminal 1 as in D (`--backend real --robot-run`); it must print `camera calibration from
+   real2sim/calibration.json: T_base_cam, T_ee_cam` and `RealSense colour stream started` (the depth stream is
+   now started alongside; if it prints "RealSense depth stream could not start", say so: the wrist then falls
+   back to the table plane).
+2. Cube on its mark. Terminal 2: `.venv312/bin/python scripts/locate_check.py` (prints both camera images with
+   a cursor, you click or type the pixel of the cube's top centre in each; it prints the point each camera
+   gives). Compare with the cube mark's touch (0.4717, -0.084, touch z 0.0204 -> top 0.012 + 0.038 = 0.050):
+   wrist (depth) should be within ~1 cm in x/y and ~5 mm in z; shoulder (table-plane) within ~1 cm in x/y for a
+   point on the TABLE (point at the black tape mark instead: expect 0.4188, 0.1914, z about 0.013).
+3. If the wrist is off by more than 2 cm, the depth-to-colour alignment or `T_ee_cam` is wrong: tell me the
+   numbers; nothing else needs redoing.
