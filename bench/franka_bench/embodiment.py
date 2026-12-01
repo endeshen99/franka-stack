@@ -44,7 +44,8 @@ _GRIP_DEADBAND = 0.1          # normalized; a smaller change in the commanded gr
 _EEF_DOCS = """Franka FR3 arm with the two-finger Franka Hand on a table. Coordinates are metres and radians in the \
 robot BASE frame: +x points forward, away from the base (the direction the arm reaches), +y to the arm's left, \
 +z up. The table top is at z = 0 and the reported z is the height of the point between the fingertips above \
-it, so a small object standing on the table is grasped at z of about 0.015-0.02. At the start of every trial \
+it; the finger pads reach about 8 mm below that point, so the lowest allowed z keeps them just above the table \
+and a small object standing on the table is grasped at z of about 0.015-0.02. At the start of every trial \
 the gripper points straight down and rx = ry = rz = 0 mean that start orientation; rz turns the fingers about \
 the vertical (positive = counter-clockwise seen from above), rx and ry tilt the gripper. grip is the finger \
 opening: 1 = fully open (80 mm), 0 = closed; closing clamps with force and holds, so grasp by setting grip to \
@@ -120,7 +121,7 @@ class FrankaEmbodiment(EmbodimentBase):
 
     def __init__(self, *, mode: str = "eef", backend: str = "sim", host: str = "127.0.0.1", port: int = 7447,
                  hz: float = 15.0, x_min: float = 0.20, x_max: float = 0.75, y_min: float = -0.45, y_max: float = 0.45,
-                 z_min: float = 0.005, z_max: float = 0.70, rot_max: float = 1.6, step_m: float = 0.01,
+                 z_min: float = 0.012, z_max: float = 0.70, rot_max: float = 1.6, step_m: float = 0.01,
                  step_rad: float = 0.05, joint_step_rad: float = 0.05, image_width: int = 640,
                  image_height: int = 480, images_every: int = 1, attended: bool = True,
                  link: Optional[RobotLink] = None) -> None:

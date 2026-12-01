@@ -12,7 +12,10 @@ Guards (authoritative, applied to every command whatever the client asked for):
   * joint targets are clamped to the FR3 limits (margin) and to --max-joint-step-rad per call per joint;
   * the real arm is driven through FrankaArm.servo() (the impedance tracker with its error clips: the spring
     force is bounded, the arm stays compliant) or move_joints() preemption for joint streaming;
-  * commands are paced to --hz on the real arm (the simulator advances 1/hz of sim time per command).
+  * commands are paced to --hz: a command is sent, the control period is waited out, then the call returns, so
+    the state read next reflects one period of motion (act, then observe). The simulator runs its physics in a
+    real-time thread by default (--no-sim-realtime: sim time advances only inside commands, for deterministic
+    tests), so, like the arm, it keeps converging on the reference while a policy thinks.
 
 MOVES THE ARM with --backend real --robot-run: hand on the E-stop. Refuses without --robot-run; the remote-session
 guard in FrankaArm.connect() applies. One process per robot: check `pgrep -af 'arc run|franka|zed'` first.
@@ -53,6 +56,9 @@ BENCH_SCENE = os.path.join(REPO, "sim", "scenes", "table_bench.xml")
 BENCH_ASSETS = [os.path.join(REPO, "sim", "assets", "red_cube", "red_cube.xml"),
                 os.path.join(REPO, "sim", "assets", "target_marker", "target_marker.xml")]
 GRIPPER_MAX_WIDTH = 0.08
+#: lowest commandable EE z [m]: the EE point is between the fingertips and the finger pads reach ~8 mm below it
+#: (measured on the sim hand; the real pads are similar), so 12 mm keeps the pads off the table top at z = 0
+Z_FLOOR_DEFAULT = 0.012
 JOINT_MARGIN_RAD = 0.05            # kept away from the FR3 position limits (same as inspect-robots-franka)
 DEFAULT_PORT = 7447
 # proven teleop impedance settings (README "Running on the arm")
@@ -110,16 +116,19 @@ class Box:
 class GuardedRobot:
     """The guarded command surface over a robot backend; transport-agnostic (tests call it directly)."""
 
-    def __init__(self, robot, backend: str, cameras=None, hz: float = 15.0, box: Optional[Box] = None,
+    def __init__(self, robot, backend: str, cameras=None, hz: float = 15.0, box: Optional[Box] = None, realtime: bool = True,
                  max_step_m: float = 0.05, max_step_rad: float = math.radians(15.0),
                  max_joint_step_rad: float = 0.2, home_dyn: float = 2.0, image_size=(640, 480),
                  sim_camera_names=("shoulder", "wrist"), real_camera_map=None, gripper_speed: float = 0.1,
                  gripper_force: float = 20.0) -> None:
         self.robot, self.backend = robot, backend
         self.sim = backend == "sim"
+        # sim time advances on its own (physics thread) or only inside commands; real/fake are always "realtime"
+        self.realtime = bool(realtime) or not self.sim
+        self._rt_wall0, self._rt_sim0 = time.perf_counter(), (float(robot.sim_time) if self.sim else 0.0)
         self.cameras = cameras
         self.hz = float(hz)
-        self.box = box or Box((0.20, 0.75), (-0.45, 0.45), (0.005, 0.70))
+        self.box = box or Box((0.20, 0.75), (-0.45, 0.45), (Z_FLOOR_DEFAULT, 0.70))
         self.max_step_m, self.max_step_rad, self.max_joint_step_rad = float(max_step_m), float(max_step_rad), float(max_joint_step_rad)
         self.home_dyn = float(home_dyn)
         self.image_size = (int(image_size[0]), int(image_size[1]))
@@ -136,15 +145,22 @@ class GuardedRobot:
         self.clamp_count = 0
 
     # ----- helpers --------------------------------------------------------------------
-    def _pace(self) -> None:
-        """Real arm: never send faster than hz. Sim (non-realtime): the backend advances 1/hz per command."""
-        if self.sim:
+    def _after_send(self) -> None:
+        """Act, then observe: wait out one control period after a command so the next state read reflects it.
+
+        Realtime (arm, fake, realtime sim): sleep until 1/hz after this command was sent, which also caps the
+        command rate at hz. Non-realtime sim: advance 1/hz of sim time instead."""
+        if not self.realtime:
+            self.robot.step(1.0 / self.hz)
             return
-        now = time.perf_counter()
-        wait = self._last_cmd_t + 1.0 / self.hz - now
-        if wait > 0:
-            time.sleep(wait)
         self._last_cmd_t = time.perf_counter()
+        time.sleep(1.0 / self.hz)
+
+    def rt_lag_s(self) -> Optional[float]:
+        """Realtime sim only: how far sim time trails wall-clock since the server started (CPU starvation check)."""
+        if not (self.sim and self.realtime):
+            return None
+        return (time.perf_counter() - self._rt_wall0) - (float(self.robot.sim_time) - self._rt_sim0)
 
     def _state_raw(self) -> Dict[str, Any]:
         return self.robot.get_state()
@@ -154,7 +170,7 @@ class GuardedRobot:
 
     # ----- ops -------------------------------------------------------------------------
     def info(self) -> Dict[str, Any]:
-        return {"backend": self.backend, "sim": self.sim, "hz": self.hz, "box": self.box.as_dict(),
+        return {"backend": self.backend, "sim": self.sim, "realtime": self.realtime, "hz": self.hz, "box": self.box.as_dict(),
                 "q_min": self.q_min.tolist(), "q_max": self.q_max.tolist(), "gripper_max_width": GRIPPER_MAX_WIDTH,
                 "max_step_m": self.max_step_m, "max_step_rad": self.max_step_rad,
                 "max_joint_step_rad": self.max_joint_step_rad, "cameras": list(self.camera_names()),
@@ -183,7 +199,7 @@ class GuardedRobot:
                     "cmd_pos": None if cmd is None else cmd[:3, 3].tolist(),
                     "cmd_quat": None if cmd is None else matrix_to_quat(cmd[:3, :3]).tolist(),
                     "grip_cmd": self._grip_cmd, "time": float(s.get("robot_time", time.time())),
-                    "clamp_count": self.clamp_count}
+                    "clamp_count": self.clamp_count, "rt_lag_s": self.rt_lag_s()}
 
     def frames(self, cameras: Optional[Sequence[str]] = None, width: Optional[int] = None,
                height: Optional[int] = None, quality: int = 85) -> Dict[str, Any]:
@@ -228,13 +244,13 @@ class GuardedRobot:
                 R = rotvec_to_matrix(rv / a * self.max_step_rad) @ ref[:3, :3]
                 clamped = True
             T = np.eye(4); T[:3, :3] = R; T[:3, 3] = p
-            self._pace()
             self.robot.servo(T)
             self._cmd_pose = T
             self._cmd_q = None
             if clamped:
                 self.clamp_count += 1
-            return {"clamped": clamped, "cmd_pos": p.tolist(), "cmd_quat": matrix_to_quat(R).tolist()}
+        self._after_send()
+        return {"clamped": clamped, "cmd_pos": p.tolist(), "cmd_quat": matrix_to_quat(R).tolist()}
 
     def servo_joints(self, q: Sequence[float]) -> Dict[str, Any]:
         """Clamp a joint target (limits, per-call step) and stream it (JointMotion preemption / sim replanning)."""
@@ -244,15 +260,13 @@ class GuardedRobot:
             q_lim = np.clip(q, self.q_min, self.q_max)
             q_step = np.clip(q_lim, ref - self.max_joint_step_rad, ref + self.max_joint_step_rad)
             clamped = bool(np.any(np.abs(q_step - q) > 1e-9))
-            self._pace()
             self.robot.move_joints(q_step, blocking=False, dynamics=1.0)
-            if self.sim:
-                self.robot.step(1.0 / self.hz)
             self._cmd_q = q_step
             self._cmd_pose = None
             if clamped:
                 self.clamp_count += 1
-            return {"clamped": clamped, "cmd_q": q_step.tolist()}
+        self._after_send()
+        return {"clamped": clamped, "cmd_q": q_step.tolist()}
 
     def gripper(self, width: float, grasp: Optional[bool] = None) -> Dict[str, Any]:
         """Non-blocking finger command: closing uses grasp() (holds with force), opening uses move()."""
@@ -274,7 +288,7 @@ class GuardedRobot:
             self.robot.stop()
             self.robot.home(blocking=True, dynamics=self.home_dyn)
             fut = self.robot.gripper_open(speed=self.gripper_speed)
-            if self.sim:
+            if self.sim and not self.realtime:
                 self.robot.step(1.5)
             elif hasattr(fut, "wait"):
                 fut.wait(3.0)
@@ -323,12 +337,15 @@ class GuardedRobot:
             return {n: np.asarray(self.robot.body_pos(n), dtype=float).tolist() for n in names}
 
     def settle(self, seconds: float) -> Dict[str, Any]:
-        """Sim only: advance physics without a new command (objects settle after placement)."""
+        """Sim only: let physics run without a new command (objects settle after placement)."""
         if not self.sim:
             raise RuntimeError("settle() is simulation-only")
-        with self._lock:
-            self.robot.step(float(seconds))
-            return {"time": float(self.robot.sim_time)}
+        if self.realtime:
+            time.sleep(float(seconds))
+        else:
+            with self._lock:
+                self.robot.step(float(seconds))
+        return {"time": float(self.robot.sim_time)}
 
     def close(self) -> Dict[str, Any]:
         with self._lock:
@@ -360,10 +377,11 @@ def make_backend(args) -> GuardedRobot:
     if args.backend == "sim":
         os.environ.setdefault("MUJOCO_GL", "egl")
         from sim.sim_robot import SimRobot
-        robot = SimRobot(scene_path=args.scene, verbose=False, servo_dt=1.0 / args.hz,
-                         extra_assets=list(args.asset or BENCH_ASSETS)).connect(relative_dynamics_factor=1.0)
+        robot = SimRobot(scene_path=args.scene, verbose=False, servo_dt=1.0 / args.hz, realtime=args.sim_realtime,
+                         extra_assets=list(args.asset or BENCH_ASSETS))
         robot.configure_servo("impedance", **SERVO_PARAMS)
-        return GuardedRobot(robot, "sim", **common)
+        robot.connect(relative_dynamics_factor=1.0)   # starts the physics thread in realtime mode
+        return GuardedRobot(robot, "sim", realtime=args.sim_realtime, **common)
     if args.backend == "fake":
         from cameras import Cameras
         robot = FakeRobot(verbose=False).connect(ROBOT_IP, relative_dynamics_factor=args.dyn)
@@ -426,8 +444,8 @@ def serve(guarded: GuardedRobot, host: str, port: int) -> None:
     srv = RobotServer((host, port), guarded)
     actual = srv.server_address[1]
     print(f"[robot_server] {guarded.backend} backend ready on {host}:{actual} "
-          f"(hz {guarded.hz:g}, box {guarded.box.lo.tolist()} .. {guarded.box.hi.tolist()}, cameras {list(guarded.camera_names())})",
-          flush=True)
+          f"(hz {guarded.hz:g}, {'realtime' if guarded.realtime else 'stepped'}, box {guarded.box.lo.tolist()} .. "
+          f"{guarded.box.hi.tolist()}, cameras {list(guarded.camera_names())})", flush=True)
     t = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.2}, daemon=True)
     t.start()
     try:
@@ -453,6 +471,9 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--scene", default=BENCH_SCENE, help="--backend sim: scene XML")
     ap.add_argument("--asset", action="append", default=None, help="--backend sim: MJCF asset to attach (repeatable; "
                     "default: the red cube and the target marker)")
+    ap.add_argument("--sim-realtime", action=argparse.BooleanOptionalAction, default=True,
+                    help="--backend sim: run the physics in a real-time thread like the arm (default); "
+                         "--no-sim-realtime advances sim time only inside commands (deterministic tests)")
     ap.add_argument("--ip", default=ROBOT_IP)
     ap.add_argument("--robot-run", action="store_true", help="--backend real: REQUIRED to connect to the arm")
     ap.add_argument("--dyn", type=float, default=0.1, help="global relative dynamics factor (real/fake)")
@@ -462,7 +483,8 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--no-cameras", action="store_true", help="--backend real: do not open the cameras")
     ap.add_argument("--x-min", type=float, default=0.20); ap.add_argument("--x-max", type=float, default=0.75)
     ap.add_argument("--y-min", type=float, default=-0.45); ap.add_argument("--y-max", type=float, default=0.45)
-    ap.add_argument("--z-floor", type=float, default=0.005, help="lowest commandable EE z [m] (table top + margin)")
+    ap.add_argument("--z-floor", type=float, default=Z_FLOOR_DEFAULT,
+                    help="lowest commandable EE z [m]: table top + the finger pads' reach below the EE point (8 mm) + margin")
     ap.add_argument("--z-max", type=float, default=0.70)
     ap.add_argument("--max-step-m", type=float, default=0.05, help="per-command Cartesian step cap")
     ap.add_argument("--max-step-deg", type=float, default=15.0)

@@ -22,7 +22,7 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 def _fake():
     r = FakeRobot(verbose=False, servo_alpha=1.0).connect()
-    return GuardedRobot(r, "fake", hz=15.0, box=Box((0.20, 0.75), (-0.45, 0.45), (0.005, 0.70)))
+    return GuardedRobot(r, "fake", hz=200.0, box=Box((0.20, 0.75), (-0.45, 0.45), (0.005, 0.70)))
 
 
 def test_cartesian_target_is_clamped_to_the_box_and_the_step():
@@ -110,7 +110,7 @@ def test_json_lines_transport_round_trip():
 def test_sim_backend_places_the_cube_and_streams_toward_a_target():
     pytest.importorskip("mujoco")
     from scripts.robot_server import build_parser, make_backend
-    g = make_backend(build_parser().parse_args(["--backend", "sim", "--port", "0"]))
+    g = make_backend(build_parser().parse_args(["--backend", "sim", "--port", "0", "--no-sim-realtime"]))
     try:
         g.home()
         g.place("red_cube", [0.55, 0.10, 0.001]); g.place("target_marker", [0.55, -0.10, 0.0])
@@ -125,5 +125,36 @@ def test_sim_backend_places_the_cube_and_streams_toward_a_target():
         assert p1[2] < p[2] - 0.08, (p, p1)
         fr = g.frames()
         assert set(fr) == {"shoulder", "wrist"}
+    finally:
+        g.close()
+
+
+def test_a_command_waits_out_one_control_period_before_returning():
+    g = _fake()
+    g.hz = 20.0
+    q0 = matrix_to_quat(HOME_POSE[:3, :3])
+    t0 = time.perf_counter()
+    for _ in range(4):
+        g.servo_pose(HOME_POSE[:3, 3] + [0.01, 0, 0], q0)
+    assert time.perf_counter() - t0 >= 4 * 0.05 - 0.005
+
+
+@pytest.mark.skipif(os.environ.get("MUJOCO_GL", "") == "" and not os.environ.get("DISPLAY"), reason="needs MUJOCO_GL=egl")
+def test_realtime_sim_converges_while_nobody_commands():
+    pytest.importorskip("mujoco")
+    from scripts.robot_server import build_parser, make_backend
+    g = make_backend(build_parser().parse_args(["--backend", "sim", "--port", "0"]))
+    try:
+        assert g.realtime and g.info()["realtime"]
+        g.home()
+        st = g.state(); p = np.array(st["ee_pos"]); q = st["ee_quat"]
+        goal = p + [0.0, 0.0, -0.10]
+        g.servo_pose(goal, q)                      # one command, 5 cm step cap -> half way at most
+        time.sleep(1.0)                            # the physics thread keeps tracking the reference
+        p1 = np.array(g.state()["ee_pos"])
+        assert np.linalg.norm(p1 - (p + [0, 0, -0.05])) < 0.01, (p, p1)
+        lag = g.state()["rt_lag_s"]
+        assert lag is not None and lag < 0.5, lag
+        g.settle(0.2)
     finally:
         g.close()
