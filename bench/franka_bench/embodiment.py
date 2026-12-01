@@ -133,7 +133,7 @@ class FrankaEmbodiment(EmbodimentBase):
                  step_rad: float = 0.05, joint_step_rad: float = 0.05, shoulder_size: str = "640x360",
                  wrist_size: str = "640x480", images_every: int = 1, attended: bool = True,
                  pointing: bool = False, camera_names: str = "shoulder,wrist", wall_seconds: float = 0.0,
-                 link: Optional[RobotLink] = None) -> None:
+                 rotate: str = "", link: Optional[RobotLink] = None) -> None:
         if mode not in ("eef", "joint"):
             raise ValueError(f"mode must be 'eef' or 'joint', got {mode!r}")
         if backend not in ("sim", "real", "fake"):
@@ -149,6 +149,20 @@ class FrankaEmbodiment(EmbodimentBase):
             raise ValueError(f"camera_names must be two distinct names 'shoulder_name,wrist_name', got {camera_names!r}")
         self.alias = {"shoulder": names[0], "wrist": names[1]}           # server name -> policy name
         self._server_cam = {v: k for k, v in self.alias.items()}
+        #: per-camera image rotation for the policy, "wrist=180[,shoulder=90]" (server names; multiples of 90 deg,
+        #: counter-clockwise). 2026-12-01: our D405 is rolled 180 deg relative to DROID's wrist convention (the
+        #: reach direction goes DOWN in our image, UP in DROID's), so VLA runs pass -E rotate=wrist=180. The LLM
+        #: policies' wrist-axis docs describe the raw frame, so this stays off for them; the pointing tool keeps
+        #: working on raw pixels (it maps pixels back before calling the server).
+        self.rotate: Dict[str, int] = {}
+        for item in (p for p in str(rotate or "").split(",") if p.strip()):
+            cam, _, deg = item.partition("=")
+            cam = cam.strip()
+            if cam not in self.alias:
+                raise ValueError(f"rotate: unknown camera {cam!r} (server names: {sorted(self.alias)})")
+            if int(deg) % 90:
+                raise ValueError(f"rotate: {cam} needs a multiple of 90 degrees, got {deg}")
+            self.rotate[cam] = int(deg) % 360
         self.images_every = max(1, int(images_every))
         self.attended = bool(attended)
         self.pointing = bool(pointing) if not isinstance(pointing, str) else pointing.lower() in ("1", "true", "yes", "on")
@@ -165,7 +179,8 @@ class FrankaEmbodiment(EmbodimentBase):
         self.wall_seconds = float(wall_seconds or 0.0)
         self._trial_t0 = time.monotonic()
         sim = backend != "real"
-        cameras = tuple(CameraSpec(self.alias[name], wh[1], wh[0], 3) for name, wh in self.image_sizes.items())
+        cameras = tuple(CameraSpec(self.alias[name], *((wh[0], wh[1]) if self.rotate.get(name, 0) in (90, 270) else (wh[1], wh[0])), 3)
+                        for name, wh in self.image_sizes.items())
         if mode == "eef":
             low = np.array([x_min, y_min, z_min, -rot_max, -rot_max, -rot_max, 0.0])
             high = np.array([x_max, y_max, z_max, rot_max, rot_max, rot_max, 1.0])
@@ -250,8 +265,11 @@ class FrankaEmbodiment(EmbodimentBase):
         except (KeyError, TypeError, ValueError):
             return ToolResult(error="x and y must be integer pixel coordinates")
         w, h = self.image_sizes[cam]
+        if self.rotate.get(cam, 0) in (90, 270):
+            w, h = h, w                                         # the policy sees the rotated image
         if not (0 <= x < w and 0 <= y < h):
             return ToolResult(error=f"pixel ({x}, {y}) is outside the {w}x{h} {cam} image")
+        x, y, w, h = self._unrotate_pixel(cam, x, y, w, h)      # the server's locate works on the raw frame
         try:
             r = self._link.call("locate", camera=cam, u=x, v=y, width=w, height=h)
         except RobotLinkError as exc:
@@ -458,10 +476,25 @@ class FrankaEmbodiment(EmbodimentBase):
                      "f_ext": f_ext}
         if force_images or self._steps % self.images_every == 0 or not self._last_images:
             frames = self._link.frames(("shoulder", "wrist"), sizes=self.image_sizes, with_depth=self.pointing)
-            self._last_images = {self.alias[k]: v[0] for k, v in frames.items()}
+            self._last_images = {self.alias[k]: self._rotated(k, v[0]) for k, v in frames.items()}
             self._last_image_times = {self.alias[k]: v[1] for k, v in frames.items()}
         return Observation(images=dict(self._last_images), state=state, instruction=instruction,
                            image_times=dict(self._last_image_times), state_time=float(st.get("time", time.time())))
+
+    def _rotated(self, cam: str, img: np.ndarray) -> np.ndarray:
+        deg = self.rotate.get(cam, 0)
+        return img if not deg else np.ascontiguousarray(np.rot90(img, deg // 90))
+
+    def _unrotate_pixel(self, cam: str, u: float, v: float, width: int, height: int) -> tuple:
+        """Map a pixel the policy picked in the rotated image back to the raw frame (for the pointing tool)."""
+        deg = self.rotate.get(cam, 0)
+        if deg == 0:
+            return u, v, width, height
+        if deg == 180:
+            return width - 1 - u, height - 1 - v, width, height
+        if deg == 90:    # rot90 once: raw (x, y) -> rotated (y, W_raw - 1 - x); rotated image is H x W swapped
+            return height - 1 - v, u, height, width
+        return v, width - 1 - u, height, width   # 270
 
     def _privileged_success(self, target, st: Mapping[str, Any]) -> tuple[bool, Dict[str, Any]]:
         if target.kind != "cube_on_target":

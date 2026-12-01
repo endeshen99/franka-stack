@@ -467,6 +467,8 @@ set -a; . ./.env; set +a
 #   plugin bench/franka_bench/gr00t.py speaks its protocol (DROID observation: 180x320 images, eef_9d, gripper, joints):
 #   --policy gr00t_droid --embodiment franka_joint -E camera_names=exterior_cam,wrist_cam [-P port=5555 -P execution_horizon=15]
 # VLA trials: add -E wall_seconds=120 (the harness budget counts control steps; a VLA on the arm makes ~5 steps/s)
+#   and -E rotate=wrist=180: our D405 is rolled 180 deg relative to DROID's wrist convention (reach direction goes
+#   DOWN in our raw image, UP in DROID's); the pointing tool maps pixels back to the raw frame
 # wiring checks without a GPU: scripts/mock_openpi_server.py and scripts/mock_gr00t_server.py
 # the other frontier models, same command with (keys OPENAI_API_KEY / GEMINI_API_KEY in .env):
 #   -P model=openai/gpt-6-astra -P wire=responses

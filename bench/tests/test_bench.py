@@ -404,3 +404,27 @@ def test_wall_clock_budget_truncates_a_vla_trial(fake_server):
     time.sleep(0.35)
     r = emb.step(Action(data=q))
     assert r.truncated and r.termination_reason == "max_wall_seconds" and not r.terminated
+
+
+def test_rotate_turns_the_wrist_image_for_the_policy_and_maps_pointing_pixels_back(fake_server):
+    """2026-12-01 preview: our D405 is rolled 180 deg relative to DROID's wrist convention (moving the hand along +x
+    goes DOWN in our image, UP in DROID's). -E rotate=wrist=180 rotates the policy-facing image; the pointing tool
+    maps pixels back to the raw frame before asking the server."""
+    raw = franka_joint(backend="fake", port=fake_server, attended=False, camera_names="exterior_cam,wrist_cam")
+    rot = franka_joint(backend="fake", port=fake_server, attended=False, camera_names="exterior_cam,wrist_cam", rotate="wrist=180")
+    scene = cube_pick(scorer="operator").scenes[0]
+    a, b = raw.reset(scene), rot.reset(scene)
+    # the fake camera stamps the time into the blue channel: compare the static channels
+    assert np.array_equal(b.images["wrist_cam"][..., :2], np.rot90(a.images["wrist_cam"], 2)[..., :2]) and b.images["wrist_cam"].shape == a.images["wrist_cam"].shape
+    assert np.array_equal(b.images["exterior_cam"][..., :2], a.images["exterior_cam"][..., :2])
+    assert rot.info.observation_space.cameras == raw.info.observation_space.cameras   # 180 keeps the sizes
+    assert rot._unrotate_pixel("wrist", 0, 0, 640, 480) == (639, 479, 640, 480)
+    assert rot._unrotate_pixel("shoulder", 5, 7, 640, 360) == (5, 7, 640, 360)
+    r90 = franka_joint(backend="fake", port=fake_server, attended=False, rotate="wrist=90")
+    spec = {c.name: (c.width, c.height) for c in r90.info.observation_space.cameras}
+    assert spec["wrist"] == (480, 640)                        # swapped for a quarter turn
+    img = r90.reset(scene).images["wrist"]; assert img.shape[:2] == (640, 480)
+    # a quarter turn maps the rotated image's corner back to a raw corner
+    assert r90._unrotate_pixel("wrist", 0, 0, 480, 640) == (639, 0, 640, 480)
+    with pytest.raises(ValueError):
+        franka_joint(backend="fake", port=fake_server, attended=False, rotate="wrist=45")
