@@ -101,7 +101,7 @@ class _Oracle:
     def act(self, observation):
         b = self.link.call("bodies", names=["red_cube/red_cube", "target_marker/target"])
         cube, tgt = np.array(b["red_cube/red_cube"]), np.array(b["target_marker/target"])
-        plan = [(cube + [0, 0, 0.12], 1.0), (cube + [0, 0, 0.012], 1.0), (cube + [0, 0, 0.012], 0.0),
+        plan = [(cube + [0, 0, 0.12], 1.0), (cube + [0, 0, 0.020], 1.0), (cube + [0, 0, 0.020], 0.0),
                 (cube + [0, 0, 0.15], 0.0), (tgt + [0, 0, 0.15], 0.0), (tgt + [0, 0, 0.02], 0.0),
                 (tgt + [0, 0, 0.02], 1.0), (tgt + [0, 0, 0.15], 1.0)]
         if self.phase >= len(plan):
@@ -154,7 +154,7 @@ def test_pour_over_subtasks_are_registered_with_their_ladders():
         pour_over(subtask="grind")
 
 
-def test_privileged_success_means_footprint_inside_the_square():
+def test_privileged_success_means_the_cube_covers_the_mark():
     emb = franka_eef(backend="sim")
     target = cube_pick(scorer="auto").scenes[0].target
 
@@ -163,9 +163,9 @@ def test_privileged_success_means_footprint_inside_the_square():
         def call(self, op, **kw): return {"red_cube/red_cube": self.c, "target_marker/target": [0.55, -0.10, 0.0]}
 
     st = {"gripper_width": 0.08}
-    emb._link = _L([0.585, -0.081, 0.001])       # trial 2's resting place: 3.5 cm off-centre, still inside the 10 cm square
+    emb._link = _L([0.569, -0.081, 0.001])       # 1.9 cm off-centre: the 3.8 cm cube still covers the tape mark
     assert emb._privileged_success(target, st)[0]
-    emb._link = _L([0.587, -0.081, 0.001])       # 3.7 cm: the footprint crosses the edge
+    emb._link = _L([0.572, -0.081, 0.001])       # 2.2 cm: not any more
     assert not emb._privileged_success(target, st)[0]
     assert not emb._privileged_success(target, {"gripper_width": 0.028})[0]   # still held
 

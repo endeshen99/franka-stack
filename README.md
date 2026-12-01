@@ -464,7 +464,7 @@ set -a; . ./.env; set +a
 
 Station: `FRANKA_AT_STATION=1 .venv/bin/python scripts/robot_server.py --backend real --robot-run` in terminal 1
 (the commandable floor is the measured table plane from `real2sim/station_points.json` + 12 mm; `--table-plane ''`
-for a flat `--z-floor`), `-E backend=real -T scorer=operator -T target="blue square"` without `--no-prompt` in
+for a flat `--z-floor`), `-E backend=real -T scorer=operator -T target="black tape mark"` without `--no-prompt` in
 terminal 2; the embodiment gates on Enter before each homing and object placement, and the operator answers
 y / partial / n with the stage number. The task's default layout is the station's taped marks; in sim the objects
 are placed there on the (tilted) table, and the sim shoulder/wrist cameras sit at the 2026-11-30 calibrated poses.

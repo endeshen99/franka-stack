@@ -5,15 +5,15 @@
   <asset>
     <texture name="red_cube_tex" type="2d" file="Scaniverse_2026_10_29_143001.png"/>
     <material name="red_cube_mat" texture="red_cube_tex" specular="0.3" shininess="0.3"/>
-    <mesh name="red_cube_visual" file="visual.obj"/>
-    <mesh name="red_cube_c00" file="collision_00.obj"/>
+    <!-- scanned at 3.3 x 3.7 x 2.9 cm (the scan clipped it); the station cube is ~1.5 in, scaled per axis to 3.8 cm -->
+    <mesh name="red_cube_visual" file="visual.obj" scale="1.1391 1.0308 1.3103"/>
+    <mesh name="red_cube_c00" file="collision_00.obj" scale="1.1391 1.0308 1.3103"/>
   </asset>
   <worldbody>
     <body name="red_cube" pos="0.1853 0.3738 0">
       <freejoint name="red_cube_free"/>
-      <inertial pos="-1.61895e-17 3.11735e-17 0.0143955" quat="0.1077 0.577587 0.801896 -0.10843" mass="0.016" diaginertia="2.08749e-06 2.32286e-06 2.42837e-06"/>
       <geom name="red_cube_visual" type="mesh" mesh="red_cube_visual" material="red_cube_mat" contype="0" conaffinity="0" group="1"/>
-      <geom name="red_cube_c00" type="mesh" mesh="red_cube_c00" group="3" friction="0.7 0.005 0.0001" condim="4" priority="1" rgba="0.6 0.6 0.9 0.4"/>
+      <geom name="red_cube_c00" type="mesh" mesh="red_cube_c00" group="3" friction="0.7 0.005 0.0001" condim="4" priority="1" rgba="0.6 0.6 0.9 0.4" density="600"/>
     </body>
   </worldbody>
 </mujoco>

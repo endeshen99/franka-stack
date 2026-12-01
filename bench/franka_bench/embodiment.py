@@ -45,9 +45,10 @@ _GRIP_DEADBAND = 0.1          # normalized; a smaller change in the commanded gr
 
 _EEF_DOCS = """Franka FR3 arm with the two-finger Franka Hand on a table. Coordinates are metres and radians in the \
 robot BASE frame: +x points forward, away from the base (the direction the arm reaches), +y to the arm's left, \
-+z up. The table top is at z = 0 and the reported z is the height of the point between the fingertips above \
-it; the finger pads reach about 8 mm below that point, so the lowest allowed z keeps them just above the table \
-and a small object standing on the table is grasped at z of about 0.015-0.02. At the start of every trial \
++z up. The reported z is the height of the point between the fingertips; the table surface reads about \
+z = 0.02 under that point in the work area (it is slightly tilted: lower near the base, higher far out) and the \
+lowest allowed z follows it, keeping the finger pads (8 mm below that point) just above the table. A 3.8 cm \
+cube standing on the table is grasped at about z = 0.04, i.e. 2 cm above the surface. At the start of every trial \
 the gripper points straight down and rx = ry = rz = 0 mean that start orientation; rz turns the fingers about \
 the vertical (positive = counter-clockwise seen from above), rx and ry tilt the gripper. grip is the finger \
 opening: 1 = fully open (80 mm), 0 = closed; closing clamps with force and holds, so grasp by setting grip to \
@@ -327,7 +328,7 @@ class FrankaEmbodiment(EmbodimentBase):
             return False, {}
         c, t = np.asarray(b[cube]), np.asarray(b[marker])
         # the rubric's "inside the square": the cube's footprint lies within the marker's extents, resting on it
-        half = float(spec.get("marker_half_m", 0.05)) - float(spec.get("cube_half_m", 0.0145))
+        half = float(spec.get("marker_half_m", 0.039)) - float(spec.get("cube_half_m", 0.019))
         d = np.abs(c[:2] - t[:2])
         dz = float(c[2] - t[2])
         released = float(st["gripper_width"]) >= float(spec.get("release_width", 0.05))

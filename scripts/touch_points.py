@@ -18,7 +18,7 @@ Default point list (type a label of your own at any prompt to add extra points, 
   table x3        three spots on the table top (table z and its tilt)
   edge_front/back/left/right   the table edges, fingertip just past the edge, touching the top surface
   cube_mark       centre of the tape mark for the cube
-  target_mark     centre of the tape mark for the blue square
+  target_mark     centre of the target tape mark (black)
   mug, dripper_home, kettle_switch, scoop, filter_stack, tray   pour-over object marks (later session, optional)
 """
 from __future__ import annotations
@@ -49,7 +49,7 @@ WHAT = {
     "edge_left": "the table edge to the arm's LEFT (+y, your left when you stand behind the base facing the work area)",
     "edge_right": "the table edge to the arm's RIGHT (-y)",
     "cube_mark": "the centre of the tape cross where the cube will be placed for every trial",
-    "target_mark": "the centre of the blue square (tape its outline so the centre is this point)",
+    "target_mark": "the centre of the target tape mark (black tape; the cube is placed covering it)",
     "mug": "centre of the mug's base position", "dripper_home": "centre of where the dripper starts",
     "kettle_switch": "the kettle's power switch (kettle on its base, fingertip on the switch)",
     "scoop": "where the scoop handle rests", "filter_stack": "centre of the filter paper stack", "tray": "centre of the tray",

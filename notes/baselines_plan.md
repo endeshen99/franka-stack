@@ -151,3 +151,14 @@ trial below is the first real baseline number.
 * `cube_pick` defaults: layout at the marks, instruction "Pick up the small orange cube and place it on the
   {target} target." Checklist D in `notes/station_session_1.md` is the station command for item 5.
 * Not done: `robot.py` `TABLE_X/Y/Z` and the 26 legacy layout tests (deferred; not on the benchmark path).
+* Target and cube, settled with Ende 2026-12-01: the target is the existing tape mark coloured black (no square);
+  "placed" = the cube covers the mark. The cube is ~1.5 in (3.8 cm), so the sim cube is scaled to 3.8 cm and the sim
+  check is the cube centre within 2 cm of the mark per axis. Instruction: "Pick up the small orange cube and place
+  it on the black tape mark."
+* Wall-clock cap, decided 2026-12-01 (Ende delegated the call): **10 min per trial for the LLM policies, 5 min for
+  the VLAs**, on the cube and, until a subtask says otherwise, the pour-over subtasks (pour keeps its 8 min). Why:
+  Fable 5.2 needed 7.9 min in sim at ~15 s per turn, and the arm paces the same 15 Hz, so a 5 min cap would score
+  the model on latency rather than on manipulation; 10 min leaves one retry after a drop (trial 2 pattern) while
+  keeping five trials inside an hour. The VLAs act at control rate, so 5 min of a VLA is 4500 control steps and
+  already generous. The two caps are reported side by side in the writeup; the cap is the operator's Esc, the
+  framework's `max_seconds` (`-T seconds=600`) is only a step budget.

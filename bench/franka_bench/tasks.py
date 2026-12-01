@@ -12,7 +12,7 @@ from inspect_robots.scorer import operator_scorer, success_at_end
 from inspect_robots.task import Epochs, Task
 
 CUBE_LADDER = ("Stage ladder: 1 reached (fingers over the cube), 2 grasped (cube lifted off the table), "
-               "3 placed (cube set down inside the target square), 4 released (gripper open, cube at rest, arm clear). "
+               "3 placed (cube set down covering the tape mark), 4 released (gripper open, cube at rest, arm clear). "
                "Answer y when stage 4 is reached, partial when an earlier stage was reached, n otherwise; "
                "write the stage number reached in the note.")
 
@@ -24,22 +24,24 @@ TARGET_MARK = (0.4188, 0.1914)
 
 @task("cube_pick")
 def cube_pick(trials: int = 5, seconds: float = 300.0, scorer: str = "operator", cube: str = "orange cube",
-              target: str = "blue square", cube_x: float = CUBE_MARK[0], cube_y: float = CUBE_MARK[1],
+              target: str = "black tape mark", cube_x: float = CUBE_MARK[0], cube_y: float = CUBE_MARK[1],
               target_x: float = TARGET_MARK[0], target_y: float = TARGET_MARK[1], jitter_m: float = 0.0) -> Task:
-    """Pick the cube up and place it on the square target.
+    """Pick the cube up and set it down on the target mark.
 
     ``scorer="operator"`` (the real robot): one rubric judged by the operator with the stage ladder.
     ``scorer="auto"`` (simulation): success is the embodiment's privileged check, no prompt.
     ``trials`` repeats the single scene (epochs); the layout defaults to the station's taped marks (base frame,
     objects on the table), with ``jitter_m`` of uniform xy noise per seed in simulation. ``cube`` / ``target``
-    name the objects in the instruction (``-T target="green square"``).
+    name the objects in the instruction (``-T target="blue square"``). The station target is a black tape
+    mark; "placed" means the cube covers it, so the sim check is the cube centre within 2 cm of the mark per axis
+    (``marker_half_m`` 0.039 - ``cube_half_m`` 0.019; the cube is 3.8 cm, 1.5 in).
     """
-    instruction = f"Pick up the small {cube} and place it on the {target} target."
+    instruction = f"Pick up the small {cube} and place it on the {target}."
     scene = Scene(
         id="cube",
         instruction=instruction,
         target=Target(kind="cube_on_target", spec={"cube": "red_cube/red_cube", "target": "target_marker/target",
-                                                   "marker_half_m": 0.05, "cube_half_m": 0.0145, "z_tol": 0.02,
+                                                   "marker_half_m": 0.039, "cube_half_m": 0.019, "z_tol": 0.02,
                                                    "release_width": 0.05}),
         init_seed=0,
         metadata={"layout": {"red_cube": [cube_x, cube_y, None], "target_marker": [target_x, target_y, None]},

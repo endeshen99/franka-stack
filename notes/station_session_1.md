@@ -25,7 +25,7 @@ end-effector frame between the fingertips, so every height used later is relativ
    standing behind the base facing the work area), `edge_right` (-y): fingertips on the top surface at the edge.
 3. `cube_mark`, `target_mark`: centres of the tape marks for the cube task. Suggested: both ~0.55 m out, the cube
    at y +0.10, the square at y -0.10; anywhere 0.45-0.65 m out and within +-0.3 m of the centre line is fine. Tape
-   the 10 cm blue square's outline so its centre is the mark.
+   the target mark black (it is a tape mark, not a square: "placed" = the cube covers it).
 4. Optional now, otherwise next session: `mug`, `dripper_home`, `kettle_switch`, `scoop`, `filter_stack`, `tray`.
 
 Paste the printed JSON to me (also saved as `real2sim/station_points.json`, commit it). DONE 2026-11-30: the
@@ -64,23 +64,24 @@ scripts/robot_server.py --backend fake`, terminal 2 the run command below with `
 You get the gates (Enter before homing, Enter after placing the cube) and the verdict prompt (y / partial / n,
 then the stage number as the note).
 
-At the station (cube on its mark, target square taped with its centre on the target mark; check nothing else
-holds the arm or cameras first):
+At the station (the 3.8 cm orange cube on its mark, the target tape mark blackened; check nothing else holds the
+arm or cameras first):
 ```bash
 # terminal 1 (holds the arm + cameras; home MOVES THE ARM slowly, dyn 0.1 x 2). The floor is the measured table
 # plane + 12 mm automatically (real2sim/station_points.json); it prints the plane it loaded.
 FRANKA_AT_STATION=1 .venv/bin/python scripts/robot_server.py --backend real --robot-run
-# terminal 2 (-T target= is the colour the instruction uses for the square; the cube is "orange cube" by default)
+# terminal 2 (-T target= is how the instruction names the target; default "black tape mark", cube "orange cube")
 set -a; . ./.env; set +a
-.venv312/bin/inspect-robots run --task cube_pick -T scorer=operator -T trials=5 -T target="blue square" \
+.venv312/bin/inspect-robots run --task cube_pick -T scorer=operator -T trials=5 -T seconds=600 \
   --policy agent --embodiment franka_eef -E backend=real \
   -P model=anthropic/claude-fable-5-2 -P images=on_demand -P effort=low --store-frames --log-dir logs/bench
 ```
-Open before the run: the wall-clock cap. Fable 5.2 needed ~8 min in sim (31 turns at ~15 s); either Esc at 5 min
-as planned or allow ~8 min for the LLM policies and note it in the protocol.
+The cap: 10 min for LLM policies, 5 min for VLAs (see below and notes/baselines_plan.md 2026-12-01).
 Per trial: Enter -> arm homes; place the cube on its mark, Enter; the agent runs; Esc ends a trial early (unsafe,
-or hopeless: that is the intervention we count); verdict prompt: `y` (released on the square), `partial`
-(stage 1-3), `n`; note = stage number. Five minutes wall-clock per trial is your Esc. The E-stop is the only
+or hopeless: that is the intervention we count); verdict prompt: `y` (released covering the mark), `partial`
+(stage 1-3), `n`; note = stage number. Wall-clock cap, decided 2026-12-01: **10 minutes** per trial for the LLM
+policies (start your timer at the second Enter; Esc at 10:00, verdict by the ladder), 5 minutes for the VLAs.
+`-T seconds=600` only widens the framework's step budget so it never cuts in before your Esc. The E-stop is the only
 other control; the server clamps every target to the box (x 0.20-0.75, y +-0.45, z floor-0.70) and 5 cm per
 command, and the impedance tracker is compliant (K 600 N/m, 3 cm error clip).
 
