@@ -46,3 +46,69 @@ def cube_pick(trials: int = 5, seconds: float = 300.0, scorer: str = "operator",
     if scorer == "operator":
         return Task(rubrics=[Rubric("placed", operator_scorer(), text=CUBE_LADDER)], **common)
     raise ValueError(f"scorer must be 'operator' or 'auto', got {scorer!r}")
+
+
+# ----- the pour-over benchmark (six subtasks; notes/baselines_plan.md) -------------------------------------------
+# Each entry: instruction (what the policy is told), the stage ladder (the operator's partial credit; the last stage
+# is success), the cap in seconds. Objects sit on taped marks placed by the operator; no layout is encoded here
+# until the station session measures the marks. The kettle is UNPLUGGED for every autonomous policy and holds
+# cold water; "switch on" is judged by the switch position alone.
+POUR_OVER = {
+    "place_dripper": dict(
+        instruction="Pick up the coffee dripper and set it on top of the mug.",
+        ladder=("1 grasped: the dripper is lifted off the table", "2 carried: the dripper is above the mug",
+                "3 placed: the dripper rests on the mug rim and stays there", "4 released: gripper open, arm clear, dripper still seated"),
+        seconds=300.0),
+    "filter_paper": dict(
+        instruction="Take one paper filter and put it inside the dripper.",
+        ladder=("1 grasped: one filter is lifted off the stack", "2 carried: the filter is above the dripper",
+                "3 inserted: the filter sits inside the dripper cone", "4 released: gripper open, filter stays in, arm clear"),
+        seconds=300.0),
+    "scoop_grounds": dict(
+        instruction="Use the scoop to put coffee grounds from the container into the filter in the dripper.",
+        ladder=("1 grasped: the scoop is lifted", "2 loaded: the scoop comes out of the container carrying grounds",
+                "3 delivered: grounds visibly land inside the filter", "4 done: scoop set down, gripper open, arm clear"),
+        seconds=300.0),
+    "kettle_switch": dict(
+        instruction="Switch the kettle on.",
+        ladder=("1 reached: the fingertips are within 5 cm of the switch", "2 touched: the fingers contact the switch",
+                "3 switched: the switch is in the ON position (kettle is unplugged; judge the switch only)"),
+        seconds=300.0),
+    "pour": dict(
+        instruction="Pick up the kettle and pour water onto the coffee in the dripper: a small first pour to wet the grounds, "
+                    "a short pause, then the main pour until the dripper is about two thirds full, then put the kettle back where it was.",
+        ladder=("1 lifted: the kettle is off its base and upright", "2 bloom: water visibly enters the dripper, then the pouring stops",
+                "3 main pour: water enters again and reaches about two thirds of the dripper, nothing lands outside the dripper or mug",
+                "4 returned: kettle set down upright on its mark and released"),
+        seconds=480.0),
+    "remove_dripper": dict(
+        instruction="Lift the dripper off the mug and set it down on the tray.",
+        ladder=("1 grasped: the dripper is held", "2 lifted: the dripper is clear of the mug", "3 placed: the dripper stands on the tray",
+                "4 released: gripper open, dripper upright, arm clear"),
+        seconds=300.0),
+}
+
+_LADDER_RULE = ("Answer y when the last stage is reached, partial when an earlier stage was reached, n otherwise; write the "
+                "highest stage number reached in the note. Anything knocked over or liquid outside the mug, dripper or "
+                "tray is n regardless of stage.")
+
+
+def ladder_text(name: str) -> str:
+    spec = POUR_OVER[name]
+    return "Stage ladder: " + "; ".join(spec["ladder"]) + ". " + _LADDER_RULE
+
+
+@task("pour_over")
+def pour_over(subtask: str = "place_dripper", trials: int = 5, seconds: float | None = None) -> Task:
+    """One pour-over subtask (``-T subtask=NAME``), operator-scored with its stage ladder; ``trials`` epochs."""
+    if subtask not in POUR_OVER:
+        raise ValueError(f"subtask must be one of {sorted(POUR_OVER)}, got {subtask!r}")
+    spec = POUR_OVER[subtask]
+    text = ladder_text(subtask)
+    scene = Scene(id=subtask, instruction=spec["instruction"], init_seed=0,
+                  metadata={"rubric": text, "kettle": "unplugged, cold water" if subtask in ("kettle_switch", "pour") else None})
+    return Task(name=f"pour_over_{subtask}", scenes=[scene],
+                rubrics=[Rubric("stage", operator_scorer(), text=text)],
+                max_seconds=float(seconds if seconds is not None else spec["seconds"]),
+                epochs=Epochs(count=int(trials), reducer="mean"),
+                metadata={"benchmark": "pour_over", "subtask": subtask, "ladder": list(spec["ladder"])})

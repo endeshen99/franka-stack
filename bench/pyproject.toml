@@ -19,6 +19,7 @@ franka_joint = "franka_bench.embodiment:franka_joint"
 
 [project.entry-points."inspect_robots.tasks"]
 cube_pick = "franka_bench.tasks:cube_pick"
+pour_over = "franka_bench.tasks:pour_over"
 
 [tool.setuptools.packages.find]
 include = ["franka_bench*"]

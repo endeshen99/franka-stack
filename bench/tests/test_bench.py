@@ -138,3 +138,16 @@ def test_guard_clamps_and_images_arrive(sim_server):
     assert 0.2 <= s1[0] <= 0.75 and s1[2] >= 0.0 and not res.terminated
     assert res.info["clamp_count"] >= 1
     emb.close()
+
+
+def test_pour_over_subtasks_are_registered_with_their_ladders():
+    from franka_bench.tasks import POUR_OVER, pour_over
+    assert len(POUR_OVER) == 6
+    for name in POUR_OVER:
+        t = pour_over(subtask=name, trials=3)
+        assert t.name == f"pour_over_{name}" and t.epoch_spec.count == 3
+        assert t.task_rubrics[0].name == "stage" and name in t.scenes[0].id
+        assert "Stage ladder" in t.scenes[0].metadata["rubric"]
+    assert pour_over(subtask="pour").max_seconds == 480.0
+    with pytest.raises(ValueError):
+        pour_over(subtask="grind")
