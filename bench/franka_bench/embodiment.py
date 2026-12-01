@@ -323,11 +323,14 @@ class FrankaEmbodiment(EmbodimentBase):
         except RobotLinkError:
             return False, {}
         c, t = np.asarray(b[cube]), np.asarray(b[marker])
-        dxy = float(np.linalg.norm(c[:2] - t[:2]))
+        # the rubric's "inside the square": the cube's footprint lies within the marker's extents, resting on it
+        half = float(spec.get("marker_half_m", 0.05)) - float(spec.get("cube_half_m", 0.0145))
+        d = np.abs(c[:2] - t[:2])
         dz = float(c[2] - t[2])
         released = float(st["gripper_width"]) >= float(spec.get("release_width", 0.05))
-        ok = dxy <= float(spec.get("xy_tol", 0.03)) and -0.005 <= dz <= float(spec.get("z_tol", 0.02)) and released
-        return ok, {"cube_xy_error": dxy, "cube_dz": dz, "released": released, "success": ok}
+        ok = bool(np.all(d <= half)) and -0.005 <= dz <= float(spec.get("z_tol", 0.02)) and released
+        return ok, {"cube_dx": float(d[0]), "cube_dy": float(d[1]), "cube_dz": dz, "inside_tol": half,
+                    "released": released, "success": ok}
 
 
 def franka_eef(**kwargs: Any) -> FrankaEmbodiment:

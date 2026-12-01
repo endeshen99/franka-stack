@@ -151,3 +151,19 @@ def test_pour_over_subtasks_are_registered_with_their_ladders():
     assert pour_over(subtask="pour").max_seconds == 480.0
     with pytest.raises(ValueError):
         pour_over(subtask="grind")
+
+
+def test_privileged_success_means_footprint_inside_the_square():
+    emb = franka_eef(backend="sim")
+    target = cube_pick(scorer="auto").scenes[0].target
+
+    class _L:
+        def __init__(self, c): self.c = c
+        def call(self, op, **kw): return {"red_cube/red_cube": self.c, "target_marker/target": [0.55, -0.10, 0.0]}
+
+    st = {"gripper_width": 0.08}
+    emb._link = _L([0.585, -0.081, 0.001])       # trial 2's resting place: 3.5 cm off-centre, still inside the 10 cm square
+    assert emb._privileged_success(target, st)[0]
+    emb._link = _L([0.587, -0.081, 0.001])       # 3.7 cm: the footprint crosses the edge
+    assert not emb._privileged_success(target, st)[0]
+    assert not emb._privileged_success(target, {"gripper_width": 0.028})[0]   # still held
