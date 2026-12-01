@@ -193,15 +193,32 @@ class FrankaEmbodiment(EmbodimentBase):
         else:
             print(text, file=sys.stderr, flush=True)
 
-    def _gate(self, prompt: str) -> None:
-        """Block on the operator (real backend, attended) before anything moves or a trial starts."""
+    def _gate(self, prompt: str, *, can_stop: bool = False) -> str:
+        """Block on the operator (real backend, attended) before anything moves or a trial starts.
+
+        Returns what the operator typed, lower-cased ("" for a bare Enter). With ``can_stop`` the prompt offers
+        ``q``, which ``prepare_trial`` turns into a not-ready answer: the run ends there and the framework still
+        writes the log with the completed trials (Ctrl-C at a gate writes no log at all)."""
         if self.sim_scene or not self.attended:
-            return
+            return ""
+        tail = "  [Enter to continue" + (", q to end the run here] " if can_stop else "] ")
         if self._session is not None:
-            self._session.gate(prompt, hint="hand on the E-stop")
-            return
+            # the operator console owns stdin between trials; its gate() discards the answer, so read through its
+            # own hooks (stale keypresses flushed first, like gate() does)
+            self._session.status(None)
+            flush = getattr(self._session, "_flush_fn", None)
+            if callable(flush):
+                flush()
+            read = getattr(self._session, "_input", None)
+            try:
+                answer = read(prompt + tail) if callable(read) else input(prompt + tail)
+            except (EOFError, OSError):
+                self._session.gate(prompt, hint="hand on the E-stop")   # raises the framework's fault with its message
+                return ""
+            return (answer or "").strip().lower()
         if sys.stdin is not None and sys.stdin.isatty():
-            input(f"{prompt}  [Enter] ")
+            return input(prompt + tail).strip().lower()
+        return ""
 
     def health(self) -> HealthReport:
         try:
@@ -223,7 +240,9 @@ class FrankaEmbodiment(EmbodimentBase):
         return HealthReport(tuple(checks))
 
     def prepare_trial(self, scene: Scene) -> Readiness:
-        self._gate(f"Trial {scene.id!r}: the arm will HOME next. Stand clear of the arm.")
+        answer = self._gate(f"Trial {scene.id!r}: the arm will HOME next. Stand clear of the arm.", can_stop=True)
+        if answer in ("q", "quit", "stop"):
+            return Readiness(False, "operator ended the run at the gate (q); the trials before it are in this log")
         return Readiness(True)
 
     def home(self) -> None:

@@ -79,7 +79,9 @@ set -a; . ./.env; set +a
 The cap: 10 min for LLM policies, 5 min for VLAs (see below and notes/baselines_plan.md 2026-12-01).
 Per trial: Enter -> arm homes; place the cube on its mark, Enter; the agent runs; Esc ends a trial early (unsafe,
 or hopeless: that is the intervention we count); verdict prompt: `y` (released covering the mark), `partial`
-(stage 1-3), `n`; note = stage number. Wall-clock cap, decided 2026-12-01: **10 minutes** per trial for the LLM
+(stage 1-3), `n`; note = stage number. To stop the run between trials type `q` at the "the arm will HOME next" prompt: the log with the finished
+trials is written. Ctrl-C there writes NO log (trial 1 on 2026-12-01 survived only in the wire capture).
+Wall-clock cap, decided 2026-12-01: **10 minutes** per trial for the LLM
 policies (start your timer at the second Enter; Esc at 10:00, verdict by the ladder), 5 minutes for the VLAs.
 `-T seconds=600` only widens the framework's step budget so it never cuts in before your Esc. The E-stop is the only
 other control; the server clamps every target to the box (x 0.20-0.75, y +-0.45, z floor-0.70) and 5 cm per

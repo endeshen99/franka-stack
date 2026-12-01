@@ -50,7 +50,7 @@ placed / released. First autonomous run on the arm in approval mode (Enter per m
 | 2 | Embodiment plugin (FrankaArm server in the robot venv, plugin as client; joint + EEF modes; guards in `step`; SimRobot backend; conformance tests) | 2-3 d | - | 1 | plugin (DONE 2026-11-30: `scripts/robot_server.py`, `bench/`) |
 | 3 | Cube task in sim with the Claude agent, bare | 2 d | - | 2 | first sim numbers (task + CLI ready; BLOCKED on a valid Anthropic key, see progress below) |
 | 4 | Station session one: table measurements (gate item 5), camera placement, hand-eye calibration of ZED + D405 | 0.5 d follow-up | 0.5 d | - | DONE 2026-11-30/12-01 (plane, calibrations, sim aligned); the 26 legacy layout tests stay deferred |
-| 5 | Claude bare on the cube, 5 trials | 0.5 d | 40 min | 2, 3, measurements | **first real number** |
+| 5 | Claude bare on the cube, 5 trials | 0.5 d | 40 min | 2, 3, measurements | **first real number**: 1/1 on 2026-12-01 (run stopped for cost; 4 trials to go) |
 | 6 | Pointing tool (`contribute_tools`), Claude + pointing on the cube | 2 d | 1 h | 4, 5 | |
 | 7 | Astra + Gemini adapters (OpenAI-compatible path), cube bare + pointing | 1 d | 2 h | 6 | |
 | 8 | Lambda A100, openpi `pi05_droid` server + tunnel, OpenPI adapter vs our plugin; then GR00T, MolmoAct2 | 2 d | 3 h | 5 | |
@@ -162,3 +162,36 @@ trial below is the first real baseline number.
   keeping five trials inside an hour. The VLAs act at control rate, so 5 min of a VLA is 4500 control steps and
   already generous. The two caps are reported side by side in the writeup; the cap is the operator's Esc, the
   framework's `max_seconds` (`-T seconds=600`) is only a step budget.
+
+### 2026-12-01: item 5, first trial on the arm (Fable 5.2, bare, cube_pick)
+
+**Success, 1 of 1.** Operator verdict y (stage 4). 30 model calls, 9 min 15 s from the first call to `done`
+(09:30:00-09:39:05), 419k input / 39k output tokens, about $4.90 at list price without caching. The run was
+stopped after this trial for cost; the remaining four trials are open. `notes/real_trial1_first_last.jpg` is the
+shoulder view before and after.
+
+What the agent did (from the wire capture `logs/bench/wire/20261201_172936_960870e5/cube-e0/calls.jsonl`):
+* Calls 1-7: located both objects in the first shoulder frame, approached in four steps from 25 cm down to 6.8 cm
+  using the wrist camera to centre the cube. Call 8: noticed from the shoulder view that the fingertips were
+  several centimetres beyond the cube, inferred the wrist camera looks ~6 cm behind the fingertips, corrected.
+* Calls 11-17: descended; the readback settled 1.3-1.7 cm above the commanded z at low heights (commanded
+  0.024-0.036, read ~0.045-0.049). It waited (sleep 1.5-2 s), judged it a steady offset with no contact force, and
+  grasped at a readback of 0.045; the fingers stopped at 33 mm width (the cube is 38 mm, pads compress). Lifted.
+* Calls 20-26: carried the cube over, aligned with the mark from the wrist view in four steps, set it down at the
+  pick height, released only after the mark was hidden under the cube, waited for the fingers to open, lifted clear.
+* Hindsight it wrote: the wrist camera looks ~6 cm behind the fingertips at the start orientation (an object
+  between the fingers is at the bottom-centre edge of the wrist image); image-down = +x, image-right = +y; the
+  controller settles 1-3 cm above the commanded z at low heights and keeps creeping for a few seconds.
+
+Lessons for the protocol:
+* The z offset near the table is partly the floor: at the cube mark the commandable floor is touch 0.0203 + 0.012
+  = 0.032, so commands of 0.024-0.030 were clamped to 0.032 and the readback of 0.045 is 1.3 cm above that.
+  The sim showed ~1 cm end-of-move lag too. Worth measuring once (command the floor, read back) and either telling
+  the agent the floor height or tightening the tracker; the agent coped, but it cost ~5 calls.
+* Ctrl-C at the next trial's homing gate ended the run with "cancelled: no log written": the EvalLog (with the
+  verdict) was lost, only the wire capture and frames survived. Fixed: `q` at the homing gate stops the run through
+  `Readiness(False)` and the log with the finished trials is written. Use `q`, never Ctrl-C, to stop between trials.
+* Per-trial cost at Fable 5.2 list price is ~$5 bare; five trials ~$25. Prompt caching would cut the input side
+  (the system prompt and tool list repeat every call); check whether the agent policy sends cache_control.
+* Timing: 30 calls in 9.3 min is inside the 10-minute cap with little margin; the cap stands, but a drop-and-retry
+  would not fit. Keep the cap and report the time to `done` with each trial.

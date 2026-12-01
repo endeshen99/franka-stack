@@ -218,6 +218,24 @@ class _Nudge:
         return ActionChunk(actions=[Action(data=s) for _ in range(5)], control_hz=15.0)
 
 
+def test_q_at_the_homing_gate_ends_the_run_with_the_log_written(fake_server, tmp_path, monkeypatch):
+    """Trial 1 on the arm (2026-12-01) was lost from the EvalLog by a Ctrl-C at the next gate; `q` there must
+    instead stop the run through Readiness(False), keeping the finished trials."""
+    from inspect_robots.eval import eval as ir_eval
+    answers = iter(["", "", "q"])                 # trial 1: home gate, place gate; trial 2: q at the home gate
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    emb = franka_eef(backend="fake", port=fake_server, attended=True)
+    task = cube_pick(trials=2, seconds=20.0, scorer="operator")
+    log = ir_eval(task, _Nudge(emb.info), emb, log_dir=str(tmp_path), fail_on_error=False, operator_input=None) \
+        if "operator_input" in ir_eval.__code__.co_varnames else \
+        ir_eval(task, _Nudge(emb.info), emb, log_dir=str(tmp_path), fail_on_error=False)
+    log = log[0] if isinstance(log, list) else log
+    assert len(log.samples) == 1, [s.id for s in log.samples]
+    assert "operator ended the run" in str(log.error), log.error
+    assert list(tmp_path.glob("*.json")), "the log file must exist after q"
+
+
 def test_station_flow_rehearsal_on_the_fake_backend(fake_server, tmp_path):
     """The real code path (operator-placed scene, no privileged success) end to end, unattended, with the
     operator rubric: the trial runs, nothing errors, and the verdict is left to the (absent) operator."""
