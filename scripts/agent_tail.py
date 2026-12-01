@@ -12,24 +12,42 @@ def newest():
     return max(files, key=os.path.getmtime) if files else None
 
 
+def _tool_line(t, n, name, arguments):
+    try:
+        args = json.loads(arguments) if isinstance(arguments, str) else dict(arguments or {})
+    except Exception:
+        args = {"raw": arguments}
+    note = args.pop("note", None) or args.pop("reason", None) or args.pop("summary", None)
+    print(f"{t} #{n} {name} {json.dumps(args)}" + (f"\n          {note}" if note else ""))
+
+
 def show(n, rec):
     t = time.strftime("%H:%M:%S", time.localtime(rec.get("t") or rec.get("response", {}).get("created") or time.time()))
     resp = rec.get("response") or {}
-    for ch in resp.get("choices", []):
+    if not isinstance(resp, dict):
+        print(f"{t} #{n} response: {str(resp)[:300]}")
+        return
+    for ch in resp.get("choices", []):                       # chat-completions wire (Claude, Gemini)
         msg = ch.get("message", {})
         if msg.get("content"):
             print(f"{t} #{n} says: {msg['content'][:400]}")
         for tc in msg.get("tool_calls", []) or []:
-            fn = tc["function"]
-            try:
-                args = json.loads(fn["arguments"])
-            except Exception:
-                args = {"raw": fn["arguments"]}
-            note = args.pop("note", None) or args.pop("reason", None) or args.pop("summary", None)
-            print(f"{t} #{n} {fn['name']} {json.dumps(args)}" + (f"\n          {note}" if note else ""))
+            _tool_line(t, n, tc["function"]["name"], tc["function"]["arguments"])
+    for item in resp.get("output", []) or []:                # responses wire (OpenAI Astra)
+        kind = item.get("type")
+        if kind == "function_call":
+            _tool_line(t, n, item.get("name"), item.get("arguments"))
+        elif kind == "message":
+            text = " ".join(c.get("text", "") for c in item.get("content", []) if isinstance(c, dict))
+            if text.strip():
+                print(f"{t} #{n} says: {text[:400]}")
     u = resp.get("usage")
     if u:
-        print(f"          [{u.get('prompt_tokens')} in / {u.get('completion_tokens')} out]")
+        i = u.get("prompt_tokens", u.get("input_tokens")); o = u.get("completion_tokens", u.get("output_tokens"))
+        cached = (u.get("input_tokens_details") or {}).get("cached_tokens") or (u.get("prompt_tokens_details") or {}).get("cached_tokens")
+        print(f"          [{i} in" + (f" ({cached} cached)" if cached else "") + f" / {o} out]")
+    if resp.get("error"):
+        print(f"{t} #{n} API error: {str(resp['error'])[:300]}")
     if rec.get("status") not in (None, 200):
         print(f"{t} #{n} HTTP {rec.get('status')}: {str(rec.get('error') or rec.get('response'))[:300]}")
     sys.stdout.flush()

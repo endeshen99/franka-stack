@@ -245,3 +245,24 @@ def test_default_tau_frac_is_1_5_and_bounds_scale_past_one():
     for bad in (0.0, -0.1, 2.5):
         with pytest.raises(ValueError):
             R.wrench_bounds_for_torque_fraction(bad, 600.0, 30.0, 0.03, math.radians(10))
+
+
+def test_a_command_whose_future_never_resolves_does_not_freeze_the_width_readout():
+    """2026-12-01 on the arm: a gripper future stayed "in flight", the width readout froze at the last value
+    (59.7 mm) while the fingers were open, and the agent gave up on the Hand. After gripper_cmd_timeout_s the
+    loop resolves the caller's future with an error and polls the width again."""
+    arm = _arm(read_s=0.0, poll_s=0.05)
+    arm.gripper_cmd_timeout_s = 0.3
+    try:
+        assert _wait_for(lambda: arm._gripper_width_t > 0)
+        fut = arm._submit_gripper(lambda g: StubBoolFuture(after_s=1e9))     # never completes
+        time.sleep(0.15)
+        reads_while_pending = arm._gripper.reads
+        assert not fut.done()                                 # still pending; the width is not polled meanwhile
+        time.sleep(0.1)
+        assert arm._gripper.reads == reads_while_pending
+        assert _wait_for(lambda: fut.done(), timeout=2.0)
+        assert fut.get() is False and "unfinished" in (fut.error or "")
+        assert _wait_for(lambda: arm._gripper.reads > reads_while_pending + 2, timeout=2.0)   # polling resumed
+    finally:
+        arm._stop_gripper_thread()

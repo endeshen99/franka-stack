@@ -484,6 +484,10 @@ class FrankaArm:
         self._gripper_thread: Optional[threading.Thread] = None
         self._gripper_stop = threading.Event()
         self.gripper_poll_s: float = GRIPPER_POLL_S
+        #: a gripper command still "in flight" after this long is treated as finished: the width poll resumes and the
+        #: caller's future resolves with an error. A full 80 mm travel at 0.1 m/s takes 0.8 s; 2026-12-01 a stuck
+        #: future froze the width readout at 59.7 mm while the fingers were open, and the agent gave up on the Hand.
+        self.gripper_cmd_timeout_s: float = 2.5
         self.gripper_read_count: int = 0          # network reads of the Hand width so far (teleop logs their timing)
         self.gripper_read_ms_last: float = 0.0    # duration of the most recent one [ms]
         self._servo_dynamics: float = 1.0
@@ -695,6 +699,7 @@ class FrankaArm:
         the connection); it is refreshed right after the command completes.
         """
         pending = None                       # (franky BoolFuture, GripperFuture) of the in-flight command
+        pending_since = 0.0
         superseded: list = []                # franky futures of superseded commands, kept alive until they finish: a
         #                                      std::async future blocks in its destructor until its task ends, so
         #                                      dropping the running move's future here would stall this thread (and
@@ -727,6 +732,7 @@ class FrankaArm:
                     with self._gripper_io_lock:
                         new_fut = fn(self._gripper)
                     pending = (new_fut, gfut)
+                    pending_since = time.monotonic()
                 except Exception as exc:
                     with self._gripper_cache_lock:
                         self._gripper_last_result, self._gripper_last_error = False, str(exc)
@@ -740,6 +746,13 @@ class FrankaArm:
                     result, err = (bool(ffut.get()), "") if done else (None, "")
                 except Exception as exc:   # franky re-raises a failed command from get()
                     done, result, err = True, False, str(exc)
+                if not done and time.monotonic() - pending_since > self.gripper_cmd_timeout_s:
+                    # the Hand finishes any move or grasp within a second; a future that never resolves must not
+                    # freeze the width readout (the agent reads a stale width and concludes the gripper is dead)
+                    done, result = True, False
+                    err = f"gripper command unfinished after {self.gripper_cmd_timeout_s:g} s; width polling resumed"
+                    print(f"[FrankaArm] {err}")
+                    superseded.append(ffut)
                 if done:
                     with self._gripper_cache_lock:
                         self._gripper_last_result, self._gripper_last_error = result, err
