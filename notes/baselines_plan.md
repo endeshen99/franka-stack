@@ -52,7 +52,7 @@ placed / released. First autonomous run on the arm in approval mode (Enter per m
 | 4 | Station session one: table measurements (gate item 5), camera placement, hand-eye calibration of ZED + D405 | 0.5 d follow-up | 0.5 d | - | DONE 2026-11-30/12-01 (plane, calibrations, sim aligned); the 26 legacy layout tests stay deferred |
 | 5 | Claude bare on the cube, 5 trials | 0.5 d | 40 min | 2, 3, measurements | **first real number**: 1/1 on 2026-12-01 (run stopped for cost; 4 trials to go) |
 | 6 | Pointing tool (`contribute_tools`), Claude + pointing on the cube | 2 d | 1 h | 4, 5 | |
-| 7 | Astra + Gemini adapters (OpenAI-compatible path), cube bare + pointing | 1 d | 2 h | 6 | adapters DONE 2026-12-01 (sim smoke runs pass); cube trials pending |
+| 7 | Astra + Gemini adapters (OpenAI-compatible path), cube bare + pointing | 1 d | 2 h | 6 | adapters DONE 2026-12-01; sim cube: Astra 1/2, Gemini blocked on free-tier quota (enable billing) |
 | 8 | Lambda A100, openpi `pi05_droid` server + tunnel, OpenPI adapter vs our plugin; then GR00T, MolmoAct2 | 2 d | 3 h | 5 | |
 | 9 | Six pour-over task definitions (scene, ladder, cap, visual criterion) | 2 d | 1 h (ladders) | 3 | |
 | 10 | Campaign: teleop reference + every policy on six subtasks | between sessions | ~15 h | 7, 8, 9 | all cells |
@@ -210,3 +210,22 @@ Both frontier competitors run through the same agent policy and tools as Claude,
 * Smoke runs are plumbing checks only (8 calls, one trial, auto scorer); the comparable numbers come from the
   item 7 cube trials in sim (5 each, default 100 calls) and on the arm. Claude's sim result stands at 1/1 (Fable
   5.2, 31 turns).
+
+### 2026-12-01: item 7, GPT-6 Astra on the sim cube (2 trials, full budget) and the Gemini quota
+
+| Trial | Outcome | Calls | Wall | Env steps | Tokens in (cached) / out |
+|---|---|---|---|---|---|
+| Astra 1 | **success** (cube on the mark, auto scorer) | 34 | 2.6 min | - | 251k (208k) / 2k |
+| Astra 2 | gave up: "repeated closures reached zero width without lifting the cube" | 64 | 4.9 min | - | 750k (671k) / 4k |
+
+Both trials together: 606 env steps, 7.6 min. `logs/bench/cube-pick_0cfc6598.json`. Astra at low effort on the Responses
+wire answers in ~4.5 s per call (Fable 5.2: ~15 s), so it takes 2-3x the calls in the same wall time and hit 64 calls
+on the failed trial; it also leans on OpenAI's prompt cache (most input tokens cached after the first call). Its
+hindsight on the failed trial names the same two rig facts Fable found on the arm: the wrist image centre is not the
+grasp centre, and low z targets stop above the commanded height. Score so far in sim: Fable 5.2 1/1, Astra 1/2.
+
+**Gemini Robotics-ER 2: 0 trials.** Both errored with HTTP 429 "Quota exceeded for metric
+generate_content_free_tier_requests, limit 20 per day, model gemini-robotics-er-2-preview": the Gemini key is on the
+AI Studio free tier (20 requests/day, which the 8-call smoke run already used). It needs billing enabled on that
+Google AI Studio project (or a key from a billed project); then the same command runs unchanged
+(`logs/bench/cube-pick_18a4bfda.json`).
