@@ -1,0 +1,28 @@
+{
+  "points": {
+    "table": [
+      [
+        0.2815,
+        -0.0016,
+        0.0125
+      ],
+      [
+        0.5017,
+        0.0057,
+        0.0191
+      ],
+      [
+        0.7133,
+        -0.0091,
+        0.0248
+      ]
+    ]
+  },
+  "derived": {
+    "table_z": 0.0188,
+    "table_z_spread_mm": 12.3
+  },
+  "recorded_at": "2026-11-30T17:04:39",
+  "frame": "robot base (O_T_EE translation), metres",
+  "source": "172.16.0.2"
+}
