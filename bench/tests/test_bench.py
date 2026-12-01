@@ -18,7 +18,7 @@ from inspect_robots.registry import registered
 from inspect_robots.types import Action, ActionChunk, Termination
 
 from franka_bench.embodiment import FrankaEmbodiment, franka_eef, franka_joint, matrix_to_rotvec, rotvec_to_matrix
-from franka_bench.link import RobotLink
+from franka_bench.link import RobotLink, RobotLinkError
 from franka_bench.tasks import cube_pick
 
 REPO = Path(__file__).resolve().parents[2]
@@ -307,3 +307,35 @@ def test_station_flow_rehearsal_on_the_fake_backend(fake_server, tmp_path):
     logs = ir_eval(task, _Nudge(emb.info), emb, log_dir=str(tmp_path), grader=None)
     emb.close()
     assert logs[0].results.errored_trials == 0, logs[0]
+
+
+def test_a_reflex_during_a_command_ends_the_trial_as_a_collision_not_the_run(fake_server):
+    """2026-12-01: a finger landed on the cube, libfranka raised cartesian_reflex, the EmbodimentFault aborted the
+    run. Now: the trial terminates with reason "collision", the server is asked to recover, the run goes on."""
+    emb = franka_eef(backend="fake", port=fake_server, attended=False)
+    obs = emb.reset(cube_pick(scorer="operator").scenes[0])
+    real_call = emb._link.call
+    calls = []
+
+    def flaky(op, **kw):
+        calls.append(op)
+        if op == "servo_pose":
+            raise RobotLinkError("servo_pose: ControlException: libfranka: Move command aborted: motion aborted by reflex! [\"cartesian_reflex\"]")
+        return real_call(op, **kw)
+
+    emb._link.call = flaky
+    from inspect_robots.types import Action
+    a = np.concatenate([obs.state["eef_state"][:6], [1.0]])
+    res = emb.step(Action(data=a))
+    assert res.terminated and res.termination_reason == "collision" and "reflex" in res.info["fault"]
+    assert "recover" in calls and res.observation.state.get("eef_state") is not None
+    emb._link.call = real_call
+
+    def other(op, **kw):
+        if op == "servo_pose":
+            raise RobotLinkError("robot server connection lost during 'servo_pose'")
+        return real_call(op, **kw)
+    emb._link.call = other
+    with pytest.raises(RobotLinkError):                       # anything that is not a reflex still propagates
+        emb.step(Action(data=a))
+    emb._link.call = real_call

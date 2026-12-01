@@ -377,13 +377,18 @@ class FrankaEmbodiment(EmbodimentBase):
         if a.shape != space.shape:
             raise ValueError(f"action has shape {a.shape}, expected {space.shape}")
         a = np.clip(a, space.low, space.high)
-        if self.mode == "eef":
-            R = rotvec_to_matrix(a[3:6]) @ self._R0
-            self._link.call("servo_pose", pos=a[:3].tolist(), quat_xyzw=matrix_to_quat(R).tolist())
-            grip = float(a[6])
-        else:
-            self._link.call("servo_joints", q=a[:7].tolist())
-            grip = float(a[7])
+        try:
+            if self.mode == "eef":
+                R = rotvec_to_matrix(a[3:6]) @ self._R0
+                self._link.call("servo_pose", pos=a[:3].tolist(), quat_xyzw=matrix_to_quat(R).tolist())
+                grip = float(a[6])
+            else:
+                self._link.call("servo_joints", q=a[:7].tolist())
+                grip = float(a[7])
+        except RobotLinkError as exc:
+            if "reflex" not in str(exc).lower():
+                raise
+            return self._end_on_reflex(exc)
         if self._grip_sent is None or abs(grip - self._grip_sent) >= _GRIP_DEADBAND:
             self._link.call("gripper", width=grip * GRIPPER_MAX_WIDTH)
             self._grip_sent = grip
@@ -401,6 +406,24 @@ class FrankaEmbodiment(EmbodimentBase):
             terminated, reason = True, "fault"
             info["errors"] = st.get("errors")
         return StepResult(observation=obs, terminated=terminated, termination_reason=reason, info=info)
+
+    def _end_on_reflex(self, exc: Exception) -> StepResult:
+        """A libfranka reflex (collision threshold, Cartesian reflex) during a command ends THIS trial as a failure
+        with termination "collision"; the robot is recovered so the next trial can home after the operator's gate.
+        (2026-12-01: a finger came down on the cube; the fault aborted the whole run and cost the next trial.)"""
+        detail = str(exc)
+        self._say(f"robot reflex during the trial: {detail[:160]} -> trial ends (collision); recovering")
+        try:
+            self._link.call("recover")
+        except RobotLinkError as rexc:
+            self._say(f"recover failed: {rexc}")
+        try:
+            st = self._link.call("state")
+            obs = self._observe(st, None)
+        except RobotLinkError:
+            obs = Observation(images=dict(self._last_images), state={}, image_times=dict(self._last_image_times))
+        return StepResult(observation=obs, terminated=True, termination_reason="collision",
+                          info={"fault": detail, "clamp_count": 0})
 
     def close(self) -> None:
         self._link.close()
