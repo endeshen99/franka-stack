@@ -516,6 +516,7 @@ class FrankaArm:
         self._pose_dyn_warned = False
         self.joint_servo_dyn = JOINT_SERVO_MAX_EFFECTIVE_DYN   # effective factor of servo_joints() (x full dynamics)
         self._joint_servo_warned = False
+        self._joint_stream_live = False                        # a servo_joints() keep-alive motion is running
 
     # ----- lifecycle ------------------------------------------------------------------
     def connect(
@@ -792,6 +793,7 @@ class FrankaArm:
         fk = self._franky
         q = np.asarray(q, dtype=float).reshape(7)
         self._end_tracking()  # control-signal type (torque -> joint position) must not change mid-motion
+        self._settle_joint_stream()
         motion = fk.JointMotion(q, fk.ReferenceType.Absolute, relative_dynamics_factor=self._motion_dynamics(dynamics))
         try:
             self._require().move(motion, asynchronous=not blocking)
@@ -821,7 +823,28 @@ class FrankaArm:
         motion = fk.JointMotion(q, fk.ReferenceType.Absolute, relative_dynamics_factor=per_motion,
                                 return_when_finished=False)
         robot.move(motion, asynchronous=True)
+        self._joint_stream_live = True
         return q
+
+    def _settle_joint_stream(self) -> None:
+        """End a servo_joints() stream the way a finished motion ends: a blocking JointMotion to the measured joints
+        (return_when_finished=True). 2026-12-01: after Robot.stop() of the keep-alive motion, the next JointMotion
+        (homing) started with an acceleration discontinuity reflex and control_command_success_rate 0.6; motions
+        that finished on their own never did that."""
+        if not self._joint_stream_live:
+            return
+        self._joint_stream_live = False
+        fk, robot = self._franky, self._require()
+        try:
+            q = np.asarray(robot.state.q, dtype=float).reshape(7)
+            per_motion = min(JOINT_SERVO_MAX_EFFECTIVE_DYN / max(self._robot_dynamics, 1e-6), 1.0)
+            robot.move(fk.JointMotion(q, fk.ReferenceType.Absolute, relative_dynamics_factor=per_motion,
+                                      return_when_finished=True), asynchronous=False)
+        except Exception as exc:  # noqa: BLE001
+            msg = str(exc).lower()
+            if not any(w in msg for w in ("preempted", "stopped", "reflex", "aborted")):
+                raise
+            print(f"[FrankaArm] settling the joint stream ended with: {exc}")
 
     def move_ee(self, pose: PoseLike, blocking: bool = True, dynamics: float = 1.0) -> None:
         """Absolute Cartesian move (base frame) via CartesianMotion."""
@@ -1113,11 +1136,12 @@ class FrankaArm:
         try:
             if self._tracking is not None:
                 self._end_tracking()
+            elif self._joint_stream_live:
+                self._settle_joint_stream()      # finishes the stream as a completed motion (no stop() needed)
+                self._restore_dynamics()
             else:
                 robot.stop()
                 self._restore_dynamics()
-                # a streamed JointMotion (servo_joints, return_when_finished=False) that stop() ended reports
-                # "Move command preempted!" at the next move()/join_motion(): consume it here, not in home()
                 try:
                     getattr(robot, "join_motion", lambda: None)()
                 except Exception as exc:  # noqa: BLE001

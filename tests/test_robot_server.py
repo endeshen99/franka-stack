@@ -409,9 +409,38 @@ def test_home_retries_once_when_a_stopped_streamed_motion_reports_preempted(monk
     joined = []
     robot = types.SimpleNamespace(stop=lambda: None, join_motion=lambda: (joined.append(1), (_ for _ in ()).throw(RuntimeError("Move command preempted!")))[1])
     arm = FrankaArm.__new__(FrankaArm)
-    arm._robot, arm._tracking, arm._gripper, arm._dyn_restore = robot, None, None, None
+    arm._robot, arm._tracking, arm._gripper, arm._dyn_restore, arm._joint_stream_live = robot, None, None, None, False
     arm.stop()
     assert joined == [1]
     robot.join_motion = lambda: (_ for _ in ()).throw(RuntimeError("Motion aborted by reflex!"))
     with pytest.raises(RuntimeError):
         arm.stop()
+
+
+def test_a_joint_stream_is_settled_as_a_finished_motion_before_stop_or_home():
+    """After servo_joints() streaming, stop()/move_joints()/home() first run a blocking JointMotion to the measured
+    joints (return_when_finished=True) instead of Robot.stop(): the next motion then starts from a finished motion,
+    which never produced the start-of-motion discontinuity reflex that stop() did on 2026-12-01."""
+    import types
+    from robot import FrankaArm, HOME_Q
+    sent = []
+
+    class _Motion:
+        def __init__(self, target, ref, relative_dynamics_factor, return_when_finished=True):
+            self.target, self.dyn, self.rwf = np.asarray(target, float), relative_dynamics_factor, return_when_finished
+
+    fk = types.SimpleNamespace(JointMotion=_Motion, ReferenceType=types.SimpleNamespace(Absolute="abs"))
+    q_now = HOME_Q + 0.2
+    robot = types.SimpleNamespace(state=types.SimpleNamespace(q=q_now.copy()), is_in_control=True, stop=lambda: sent.append("STOP"),
+                                  join_motion=lambda: None, move=lambda m, asynchronous=False: sent.append((m, asynchronous)))
+    arm = FrankaArm.__new__(FrankaArm)
+    arm._franky, arm._robot, arm._tracking, arm._robot_dynamics, arm._gripper, arm._dyn_restore = fk, robot, None, 0.1, None, None
+    arm.joint_servo_dyn, arm._joint_servo_warned, arm._joint_stream_live = 0.05, False, False
+    arm.servo_joints(HOME_Q)
+    assert arm._joint_stream_live and sent[-1][0].rwf is False
+    arm.stop()
+    m, asynchronous = sent[-1]
+    assert "STOP" not in sent and m.rwf is True and asynchronous is False and np.allclose(m.target, q_now)
+    assert not arm._joint_stream_live
+    arm.stop()                                   # no stream any more: plain Robot.stop()
+    assert sent[-1] == "STOP"
