@@ -331,7 +331,10 @@ contact"), `test_calibrate` "wrist camera does not see the whole board", and `te
 `TABLE_Z = 0` in `robot.py` are placeholders; the scene has the table top at z = 0 and the floor at -0.75.
 Fix needs station measurements (table surface height relative to the base plate; front / back / left / right
 edge distances from the base centre; positions of mat, kettle, dripper, mug), then the scene, the constants and
-the object placements follow. One extra failure, `test_alignment_measures_a_yawed_headset_frame...`, is
+the object placements follow. Update 2026-12-01: the table plane and y edges are measured
+(`real2sim/station_points.json`; 1.6 deg tilt about y) and applied to `sim/scenes/table_bench.xml` and the
+benchmark server, but `table_cup.xml`, `robot.py`'s constants and these tests are untouched: the benchmark path
+(`bench/`, `scripts/robot_server.py`) does not use them, so they stay deferred. One extra failure, `test_alignment_measures_a_yawed_headset_frame...`, is
 timing-flaky under CPU load and passes alone. Scheduled as part of station session one in `notes/baselines_plan.md`.
 
 Backlog, not yet built:

@@ -8,6 +8,12 @@ measurement template to fill in before scanning.
 Phone scans live in `real2sim/scans/<object>/` and are **not tracked** (gitignored, tens of MB each);
 only the generated `sim/assets/<name>/` is committed.
 
+Station files (2026-11-30): `station_points.json` / `station_points_vertical.json` are the fingertip touches of the
+table, its edges and the task marks (`scripts/touch_points.py`); `board_pose.json` is the touched calibration
+board; `calibration.json` holds the ZED 2i `T_base_cam`, the D405 `T_ee_cam` and the `sim` block that
+`calibrate.py --apply-to-sim` wrote into the scenes. `shoulder_real_vs_sim.jpg` is the real ZED left-eye frame
+(top) over the sim shoulder render at the calibrated pose with the tilted table (bottom).
+
 ## Command
 
 ```bash

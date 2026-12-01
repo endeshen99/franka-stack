@@ -49,7 +49,7 @@ placed / released. First autonomous run on the arm in approval mode (Enter per m
 | 1 | `.venv312`, Inspect Robots + agent plugin, doctor passing | 0.5 d | - | - | env (DONE 2026-11-30) |
 | 2 | Embodiment plugin (FrankaArm server in the robot venv, plugin as client; joint + EEF modes; guards in `step`; SimRobot backend; conformance tests) | 2-3 d | - | 1 | plugin (DONE 2026-11-30: `scripts/robot_server.py`, `bench/`) |
 | 3 | Cube task in sim with the Claude agent, bare | 2 d | - | 2 | first sim numbers (task + CLI ready; BLOCKED on a valid Anthropic key, see progress below) |
-| 4 | Station session one: table measurements (gate item 5), camera placement, hand-eye calibration of ZED + D405 | 0.5 d follow-up | 0.5 d | - | fixes the 25 layout tests too |
+| 4 | Station session one: table measurements (gate item 5), camera placement, hand-eye calibration of ZED + D405 | 0.5 d follow-up | 0.5 d | - | DONE 2026-11-30/12-01 (plane, calibrations, sim aligned); the 26 legacy layout tests stay deferred |
 | 5 | Claude bare on the cube, 5 trials | 0.5 d | 40 min | 2, 3, measurements | **first real number** |
 | 6 | Pointing tool (`contribute_tools`), Claude + pointing on the cube | 2 d | 1 h | 4, 5 | |
 | 7 | Astra + Gemini adapters (OpenAI-compatible path), cube bare + pointing | 1 d | 2 h | 6 | |
@@ -133,3 +133,21 @@ Protocol notes: the framework's `max_seconds` becomes an env-step budget (300 s 
 wall-clock cap; LLM latency dominates (trial 2: 640 steps in 285 s), so the five-minute wall-clock cap on the arm
 is the operator's Esc, and in sim the practical cap is `max_llm_calls`. Cost per Sonnet trial was small; the Fable
 trial below is the first real baseline number.
+
+### 2026-12-01: item 4 done (station session one, 2026-11-30, plus the follow-up)
+
+* Table: fingertip touches (`scripts/touch_points.py`, read-only, closed fingers) fit a plane
+  `touch z = 0.0070 + 0.0281 x + 0.0011 y` (residual 3.4 mm), i.e. the top rises 1.61 deg along +x relative to
+  the base; confirmed by a second set with the gripper vertical. y extents -0.611..0.581; the far x edge is beyond
+  reach (0.869 touched). Marks: cube (0.4717, -0.084), target (0.4188, 0.1914), 28 cm apart. The real cube is
+  orange; the target square is still to be made (tape; tell me the colour for `-T target=`).
+* Server: `--table-plane` (default `real2sim/station_points.json`) makes the floor the plane's touch reading + 12 mm
+  at every (x, y) instead of one `--z-floor`, and `place(..., z=None)` puts sim objects on the plane. The sim table
+  in `table_bench.xml` is raised and tilted to the plane (sim touch = real touch within 2.5 mm at all six points).
+* Cameras: ZED 2i at the left table edge, 0.71 m up, looking across and 42 deg down (taped); calibrated from the
+  touched board, 0.72 px over 5 frames. D405 hand-eye: 20/20 poses, 0.10 px, 1.6 mm / 0.5 deg consistency. Both
+  applied to the sim scenes; the sim shoulder render overlays the real frame (base, table edges, scale agree).
+  Depth is for the pointing tool (item 6) and the operator; the VLAs see RGB only.
+* `cube_pick` defaults: layout at the marks, instruction "Pick up the small orange cube and place it on the
+  {target} target." Checklist D in `notes/station_session_1.md` is the station command for item 5.
+* Not done: `robot.py` `TABLE_X/Y/Z` and the 26 legacy layout tests (deferred; not on the benchmark path).

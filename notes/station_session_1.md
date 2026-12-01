@@ -28,9 +28,10 @@ end-effector frame between the fingertips, so every height used later is relativ
    the 10 cm blue square's outline so its centre is the mark.
 4. Optional now, otherwise next session: `mug`, `dripper_home`, `kettle_switch`, `scoop`, `filter_stack`, `tray`.
 
-Paste the printed JSON to me (also saved as `real2sim/station_points.json`, commit it). I then set the table
-extents and `table_z` in `sim/scenes/table_bench.xml`, `robot.py` (`TABLE_X/Y/Z`) and the server's `--z-floor`
-(table z + 12 mm), which also fixes the 26 layout tests.
+Paste the printed JSON to me (also saved as `real2sim/station_points.json`, commit it). DONE 2026-11-30: the
+server fits a plane to it (`--table-plane`, default that file) and uses it for the floor (touch + 12 mm) and for
+placing sim objects; the sim table is tilted to it. `robot.py`'s `TABLE_X/Y/Z` and the 26 legacy layout tests
+are still pending (not needed for the benchmark).
 
 ## B. Camera placement (20 min)
 
@@ -63,16 +64,20 @@ scripts/robot_server.py --backend fake`, terminal 2 the run command below with `
 You get the gates (Enter before homing, Enter after placing the cube) and the verdict prompt (y / partial / n,
 then the stage number as the note).
 
-At the station, after A (needs the measured z floor; cube on its mark, square taped):
+At the station (cube on its mark, target square taped with its centre on the target mark; check nothing else
+holds the arm or cameras first):
 ```bash
-# terminal 1 (holds the arm + cameras; home MOVES THE ARM slowly, dyn 0.1 x 2)
-FRANKA_AT_STATION=1 .venv/bin/python scripts/robot_server.py --backend real --robot-run --z-floor <table_z + 0.012>
-# terminal 2
+# terminal 1 (holds the arm + cameras; home MOVES THE ARM slowly, dyn 0.1 x 2). The floor is the measured table
+# plane + 12 mm automatically (real2sim/station_points.json); it prints the plane it loaded.
+FRANKA_AT_STATION=1 .venv/bin/python scripts/robot_server.py --backend real --robot-run
+# terminal 2 (-T target= is the colour the instruction uses for the square; the cube is "orange cube" by default)
 set -a; . ./.env; set +a
-.venv312/bin/inspect-robots run --task cube_pick -T scorer=operator -T trials=5 --policy agent \
-  --embodiment franka_eef -E backend=real -P model=anthropic/claude-fable-5-2 -P images=on_demand -P effort=low \
-  --store-frames --log-dir logs/bench
+.venv312/bin/inspect-robots run --task cube_pick -T scorer=operator -T trials=5 -T target="blue square" \
+  --policy agent --embodiment franka_eef -E backend=real \
+  -P model=anthropic/claude-fable-5-2 -P images=on_demand -P effort=low --store-frames --log-dir logs/bench
 ```
+Open before the run: the wall-clock cap. Fable 5.2 needed ~8 min in sim (31 turns at ~15 s); either Esc at 5 min
+as planned or allow ~8 min for the LLM policies and note it in the protocol.
 Per trial: Enter -> arm homes; place the cube on its mark, Enter; the agent runs; Esc ends a trial early (unsafe,
 or hopeless: that is the intervention we count); verdict prompt: `y` (released on the square), `partial`
 (stage 1-3), `n`; note = stage number. Five minutes wall-clock per trial is your Esc. The E-stop is the only

@@ -12,23 +12,29 @@ from inspect_robots.scorer import operator_scorer, success_at_end
 from inspect_robots.task import Epochs, Task
 
 CUBE_LADDER = ("Stage ladder: 1 reached (fingers over the cube), 2 grasped (cube lifted off the table), "
-               "3 placed (cube set down inside the blue square), 4 released (gripper open, cube at rest, arm clear). "
+               "3 placed (cube set down inside the target square), 4 released (gripper open, cube at rest, arm clear). "
                "Answer y when stage 4 is reached, partial when an earlier stage was reached, n otherwise; "
                "write the stage number reached in the note.")
 
 
+# the station's taped marks (scripts/touch_points.py, 2026-11-30), base frame; z: on the table
+CUBE_MARK = (0.4717, -0.084)
+TARGET_MARK = (0.4188, 0.1914)
+
+
 @task("cube_pick")
-def cube_pick(trials: int = 5, seconds: float = 300.0, scorer: str = "operator", cube: str = "red cube",
-              cube_x: float = 0.55, cube_y: float = 0.10, target_x: float = 0.55, target_y: float = -0.10,
-              jitter_m: float = 0.0) -> Task:
-    """Pick the cube up and place it on the blue square target.
+def cube_pick(trials: int = 5, seconds: float = 300.0, scorer: str = "operator", cube: str = "orange cube",
+              target: str = "blue square", cube_x: float = CUBE_MARK[0], cube_y: float = CUBE_MARK[1],
+              target_x: float = TARGET_MARK[0], target_y: float = TARGET_MARK[1], jitter_m: float = 0.0) -> Task:
+    """Pick the cube up and place it on the square target.
 
     ``scorer="operator"`` (the real robot): one rubric judged by the operator with the stage ladder.
     ``scorer="auto"`` (simulation): success is the embodiment's privileged check, no prompt.
-    ``trials`` repeats the single scene (epochs); the layout is the station's taped marks, in the base frame,
-    with ``jitter_m`` of uniform xy noise per seed in simulation.
+    ``trials`` repeats the single scene (epochs); the layout defaults to the station's taped marks (base frame,
+    objects on the table), with ``jitter_m`` of uniform xy noise per seed in simulation. ``cube`` / ``target``
+    name the objects in the instruction (``-T target="green square"``).
     """
-    instruction = f"Pick up the small {cube} and place it on the blue square target."
+    instruction = f"Pick up the small {cube} and place it on the {target} target."
     scene = Scene(
         id="cube",
         instruction=instruction,
@@ -36,7 +42,7 @@ def cube_pick(trials: int = 5, seconds: float = 300.0, scorer: str = "operator",
                                                    "marker_half_m": 0.05, "cube_half_m": 0.0145, "z_tol": 0.02,
                                                    "release_width": 0.05}),
         init_seed=0,
-        metadata={"layout": {"red_cube": [cube_x, cube_y, 0.001], "target_marker": [target_x, target_y, 0.0]},
+        metadata={"layout": {"red_cube": [cube_x, cube_y, None], "target_marker": [target_x, target_y, None]},
                   "jitter_m": jitter_m, "rubric": CUBE_LADDER},
     )
     common = dict(name="cube_pick", scenes=[scene], max_seconds=float(seconds),

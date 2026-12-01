@@ -1,18 +1,21 @@
 <!--
-  Benchmark development scene (2026-11-30): FR3 + Franka Hand on a PROVISIONAL large table.
+  Benchmark scene (2026-11-30 / 12-01): FR3 + Franka Hand on the measured station table.
 
-  Same frames as table_cup.xml (base frame = world origin, table top at z = 0, floor at -0.75). The table here is
-  deliberately oversized (x -0.30..0.90, y -0.60..0.60): the real table was extended on 2026-11-29 and has not
-  been re-measured, and the old exact-extent table in table_cup.xml no longer lies under the yaw-0 workspace
-  (objects at x 0.45+ fell past its 0.38 m edge, which is what the 25 layout tests trip on). Replace the extents
-  with the station measurements from the first benchmark station session; nothing else here is load-bearing.
+  Same frames as table_cup.xml (base frame = world origin, floor at -0.75). The table top follows the plane fitted
+  to the 2026-11-30 fingertip touches (real2sim/station_points.json): z = -0.001 + 0.0281 x + 0.0011 y, i.e. it
+  rises 1.61 deg along +x relative to the base (the base plate is not quite parallel to the table) and sits at the
+  base-plate level at x = 0. The y extents (-0.611..0.581) are measured; x -0.30..0.90 is still nominal because the
+  far edge is beyond the arm's reach (reach_front touched at x = 0.869). scripts/robot_server.py uses the same
+  plane for the commandable floor (touch reading + 12 mm) and for placing objects, so a sim fingertip touch reads
+  what the arm reads (tests/test_robot_server.py checks the two agree within 4 mm at the touch points).
 
   Objects (cube, target marker) are attached programmatically by sim/sim_robot.py:build_model(extra_assets=...)
   and placed per scene by scripts/robot_server.py, so this file holds only the fixed world.
 
-  Cameras: "shoulder" is the exterior camera, 0.6 m beyond the work area on the centreline, 0.6 m up, looking
-  back at the arm (a DROID-like exterior placement; UNCALIBRATED-NOMINAL, resolution and fovy of the ZED 2i left
-  eye at 1280x720). The wrist camera is attached to the hand by build_model(). "scene_cam" is for renders only.
+  Cameras: "shoulder" is the ZED 2i left eye at its calibrated pose (real2sim/calibrate.py --shoulder-from-board,
+  2026-11-30, 0.72 px; written by --apply-to-sim): at the left table edge, 0.71 m up, looking across the table
+  and 42 deg down; intrinsics as fovy at 1280x720. The wrist camera (D405, hand-eye calibrated the same day) is
+  attached to the hand by build_model() from calibration.json "sim". "scene_cam" is for renders only.
 -->
 <mujoco model="fr3 bench table">
   <include file="../../third_party/mujoco_menagerie/franka_fr3/fr3.xml"/>
@@ -40,16 +43,17 @@
     <geom name="floor" pos="0 0 -0.75" size="0 0 0.05" type="plane" material="groundplane"/>
 
     <camera name="scene_cam" pos="1.6 1.2 0.9" xyaxes="-0.7372 0.6757 0.0000 -0.2980 -0.3251 0.8975" fovy="45"/>
-    <camera name="shoulder" pos="1.15 0.00 0.60" xyaxes="0.0000 1.0000 0.0000 -0.6950 0.0000 0.7190" fovy="67.91"
+    <camera name="shoulder" pos="0.2483 0.6083 0.7079" xyaxes="-0.8815 -0.4580 -0.1150 0.2341 -0.6352 0.7360" fovy="67.91"
       resolution="1280 720"/>
 
-    <!-- PROVISIONAL table: x -0.30..0.90, y -0.60..0.60, top at z = 0 -->
-    <body name="table" pos="0.30 0.00 -0.025">
-      <geom name="table_top" type="box" size="0.600 0.600 0.025" material="table_mat" friction="0.8 0.005 0.0001"/>
-      <geom type="box" pos="+0.575 +0.575 -0.3625" size="0.025 0.025 0.3625" material="table_mat" contype="0" conaffinity="0"/>
-      <geom type="box" pos="+0.575 -0.575 -0.3625" size="0.025 0.025 0.3625" material="table_mat" contype="0" conaffinity="0"/>
-      <geom type="box" pos="-0.575 +0.575 -0.3625" size="0.025 0.025 0.3625" material="table_mat" contype="0" conaffinity="0"/>
-      <geom type="box" pos="-0.575 -0.575 -0.3625" size="0.025 0.025 0.3625" material="table_mat" contype="0" conaffinity="0"/>
+    <!-- table from the 2026-11-30 fingertip touches (real2sim/station_points.json): top z = -0.0010 +0.0281 x +0.0011 y in the base frame
+         (fingertip-touch reading minus the 8 mm pad reach), i.e. tilted 1.61 deg about y (euler in radians: the included fr3.xml sets angle=radian); y extents -0.611..0.581 measured, x -0.30..0.90 still provisional (the far edge is beyond the arm's reach) -->
+    <body name="table" pos="0.3000 -0.0150 -0.0176" euler="0.00111 -0.02812 0">
+      <geom name="table_top" type="box" size="0.600 0.596 0.025" material="table_mat" friction="0.8 0.005 0.0001"/>
+      <geom type="box" pos="+0.575 +0.571 -0.3625" size="0.025 0.025 0.3625" material="table_mat" contype="0" conaffinity="0"/>
+      <geom type="box" pos="+0.575 -0.571 -0.3625" size="0.025 0.025 0.3625" material="table_mat" contype="0" conaffinity="0"/>
+      <geom type="box" pos="-0.575 +0.571 -0.3625" size="0.025 0.025 0.3625" material="table_mat" contype="0" conaffinity="0"/>
+      <geom type="box" pos="-0.575 -0.571 -0.3625" size="0.025 0.025 0.3625" material="table_mat" contype="0" conaffinity="0"/>
     </body>
   </worldbody>
 </mujoco>

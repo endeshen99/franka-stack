@@ -241,10 +241,11 @@ class FrankaEmbodiment(EmbodimentBase):
             jitter = float(scene.metadata.get("jitter_m", 0.0) or 0.0)
             rng = np.random.default_rng(seed if seed is not None else 0)
             for name, pos in layout.items():
-                p = np.asarray(pos, dtype=float).copy()
+                x, y, z = pos
                 if jitter > 0:
-                    p[:2] += rng.uniform(-jitter, jitter, size=2)
-                self._link.call("place", name=name, pos=p.tolist())
+                    dx, dy = rng.uniform(-jitter, jitter, size=2)
+                    x, y = float(x) + dx, float(y) + dy
+                self._link.call("place", name=name, pos=[float(x), float(y), None if z is None else float(z)])
             if layout:
                 self._link.call("settle", seconds=0.5)
         else:

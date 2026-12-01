@@ -114,10 +114,10 @@ def test_sim_backend_places_the_cube_and_streams_toward_a_target():
     g = make_backend(build_parser().parse_args(["--backend", "sim", "--port", "0", "--no-sim-realtime"]))
     try:
         g.home()
-        g.place("red_cube", [0.55, 0.10, 0.001]); g.place("target_marker", [0.55, -0.10, 0.0])
+        g.place("red_cube", [0.55, 0.10, None]); g.place("target_marker", [0.55, -0.10, None])   # z None: on the table
         g.settle(0.5)
         b = g.bodies(["red_cube/red_cube", "target_marker/target"])
-        assert abs(b["red_cube/red_cube"][2]) < 0.01 and abs(b["target_marker/target"][1] + 0.10) < 1e-6
+        assert abs(b["red_cube/red_cube"][2] - g.plane.top_z(0.55, 0.10)) < 0.004 and abs(b["target_marker/target"][1] + 0.10) < 1e-6
         st = g.state(); p = np.array(st["ee_pos"]); q = st["ee_quat"]
         goal = p + [0.0, 0.0, -0.10]
         for _ in range(45):                                 # 3 s of sim at 15 Hz, 5 cm steps allowed
@@ -157,5 +157,65 @@ def test_realtime_sim_converges_while_nobody_commands():
         lag = g.state()["rt_lag_s"]
         assert lag is not None and lag < 0.5, lag
         g.settle(0.2)
+    finally:
+        g.close()
+
+
+# --------------------------------------------------------------------------------------
+# the measured table plane (2026-11-30 station session)
+# --------------------------------------------------------------------------------------
+def test_table_plane_from_the_station_points_sets_the_floor():
+    from scripts.robot_server import FLOOR_MARGIN_M, TablePlane
+    pl = TablePlane.from_station_points()
+    assert abs(pl.a - 0.0281) < 0.002 and abs(pl.b) < 0.005 and abs(pl.c - 0.0070) < 0.003, pl.as_dict()
+    assert 1.4 < pl.as_dict()["tilt_deg_about_y"] < 1.8
+    box = Box((0.20, 0.90), (-0.65, 0.65), (0.005, 0.70), plane=pl)
+    x, y = 0.4717, -0.084                                   # the cube mark: touch reading 0.0204
+    assert abs(box.floor(x, y) - (pl.touch_z(x, y) + FLOOR_MARGIN_M)) < 1e-9
+    assert abs(box.floor(x, y) - 0.0324) < 0.003
+    assert box.floor(0.87, 0.0) > box.floor(0.25, 0.0) + 0.015    # the floor rises with x like the table
+    assert box.clamp(np.array([x, y, 0.0]))[2] == pytest.approx(box.floor(x, y))
+    assert box.clamp(np.array([x, y, 0.30]))[2] == pytest.approx(0.30)
+    flat = Box((0.20, 0.75), (-0.45, 0.45), (0.012, 0.70))
+    assert flat.floor(0.8, 0.0) == 0.012 and flat.as_dict()["plane"] is None
+    assert Box((0.2, 0.9), (-0.6, 0.6), (0.20, 0.70), plane=pl).floor(x, y) == 0.20   # never below the box's z_min
+
+
+def test_sim_table_matches_the_measured_plane():
+    mujoco = pytest.importorskip("mujoco")
+    from scripts.robot_server import PAD_BELOW_EE_M, STATION_POINTS
+    m = mujoco.MjModel.from_xml_path(os.path.join(REPO, "sim", "scenes", "table_bench.xml"))
+    d = mujoco.MjData(m); mujoco.mj_forward(m, d)
+    pts = json.load(open(STATION_POINTS))["points"]
+    gid = np.zeros(1, dtype=np.int32)
+    checked = 0
+    for name, rows in pts.items():
+        for x, y, z in rows:
+            if z > 0.2 or name.startswith("edge_"):         # home-pose reading; edge rays graze the box
+                continue
+            dist = mujoco.mj_ray(m, d, np.array([x, y, 0.5]), np.array([0.0, 0.0, -1.0]), None, 1, -1, gid)
+            assert mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_GEOM, int(gid[0])) == "table_top", name
+            sim_touch = 0.5 - dist + PAD_BELOW_EE_M
+            assert abs(sim_touch - z) < 0.004, (name, x, y, z, sim_touch)
+            checked += 1
+    assert checked >= 5
+
+
+def test_sim_place_on_the_table_uses_the_plane_and_the_floor_follows_it():
+    pytest.importorskip("mujoco")
+    from scripts.robot_server import build_parser, make_backend
+    g = make_backend(build_parser().parse_args(["--backend", "sim", "--port", "0", "--no-sim-realtime"]))
+    try:
+        assert g.plane is not None and g.info()["box"]["plane"]["source"].endswith("station_points.json")
+        x, y = 0.4717, -0.084
+        g.place("red_cube", [x, y, None]); g.place("target_marker", [0.4188, 0.1914, None])
+        g.settle(0.5)
+        b = g.bodies(["red_cube/red_cube", "target_marker/target"])
+        assert abs(b["red_cube/red_cube"][2] - g.plane.top_z(x, y)) < 0.004, b     # resting on the tilted table
+        assert abs(b["target_marker/target"][2] - g.plane.top_z(0.4188, 0.1914)) < 1e-6
+        q = g.state()["ee_quat"]
+        for _ in range(40):
+            r = g.servo_pose([x, y, 0.0], q)
+        assert r["clamped"] and abs(r["cmd_pos"][2] - g.box.floor(x, y)) < 1e-9
     finally:
         g.close()

@@ -98,20 +98,72 @@ def _resize(rgb: np.ndarray, width: int, height: int) -> np.ndarray:
     return cv2.resize(rgb, (int(width), int(height)), interpolation=cv2.INTER_AREA)
 
 
-class Box:
-    """Axis-aligned workspace box in the base frame [m]."""
+STATION_POINTS = os.path.join(REPO, "real2sim", "station_points.json")
+#: the sim hand's finger pads reach this far below the EE point; a fingertip touch of a surface reads surface + this
+PAD_BELOW_EE_M = 0.008
+FLOOR_MARGIN_M = 0.012
 
-    def __init__(self, x: Sequence[float], y: Sequence[float], z: Sequence[float]) -> None:
+
+class TablePlane:
+    """The table top as measured by fingertip touches, z = c + a x + b y in the base frame (EE-point reading).
+
+    2026-11-30 station: the top rises 2.8 cm per metre along +x relative to the base (1.6 deg), level in y.
+    ``touch_z`` is what the EE reads when the closed fingertips rest on the table; ``top_z`` is the surface itself
+    (PAD_BELOW_EE_M lower), used to place simulated objects.
+    """
+
+    def __init__(self, c: float, a: float = 0.0, b: float = 0.0, source: str = "flat") -> None:
+        self.c, self.a, self.b, self.source = float(c), float(a), float(b), source
+
+    @classmethod
+    def from_station_points(cls, path: str = STATION_POINTS) -> "TablePlane":
+        with open(path) as f:
+            pts = json.load(f)["points"]
+        P = np.array([p for k, v in pts.items() if k == "table" or k.startswith("edge_") or k.startswith("reach_")
+                      for p in v], dtype=float)
+        P = P[P[:, 2] < 0.2]                                   # a home-pose reading taken before the arm moved is not the table
+        if len(P) < 3:
+            raise ValueError(f"{path}: need at least 3 table-surface touches, have {len(P)}")
+        A = np.c_[np.ones(len(P)), P[:, 0], P[:, 1]]
+        (c, a, b), *_ = np.linalg.lstsq(A, P[:, 2], rcond=None)
+        return cls(c, a, b, source=os.path.relpath(path, REPO))
+
+    def touch_z(self, x: float, y: float) -> float:
+        return self.c + self.a * float(x) + self.b * float(y)
+
+    def top_z(self, x: float, y: float) -> float:
+        return self.touch_z(x, y) - PAD_BELOW_EE_M
+
+    def as_dict(self) -> Dict[str, Any]:
+        return {"c": self.c, "a": self.a, "b": self.b, "source": self.source,
+                "tilt_deg_about_y": math.degrees(math.atan(self.a)), "tilt_deg_about_x": math.degrees(math.atan(self.b))}
+
+
+class Box:
+    """Workspace limits in the base frame [m]: an x/y/z box whose floor follows the table plane + margin."""
+
+    def __init__(self, x: Sequence[float], y: Sequence[float], z: Sequence[float],
+                 plane: Optional[TablePlane] = None, floor_margin: float = FLOOR_MARGIN_M) -> None:
         self.lo = np.array([x[0], y[0], z[0]], dtype=float)
         self.hi = np.array([x[1], y[1], z[1]], dtype=float)
         if np.any(self.lo >= self.hi):
             raise ValueError(f"workspace box must have lo < hi, got {self.lo} .. {self.hi}")
+        self.plane, self.floor_margin = plane, float(floor_margin)
+
+    def floor(self, x: float, y: float) -> float:
+        """Lowest commandable EE z at (x, y): the plane's touch reading + margin, never below the box's z_min."""
+        if self.plane is None:
+            return float(self.lo[2])
+        return max(float(self.lo[2]), self.plane.touch_z(x, y) + self.floor_margin)
 
     def clamp(self, p: np.ndarray) -> np.ndarray:
-        return np.minimum(np.maximum(np.asarray(p, dtype=float), self.lo), self.hi)
+        q = np.minimum(np.maximum(np.asarray(p, dtype=float), self.lo), self.hi)
+        q[2] = max(q[2], self.floor(q[0], q[1]))
+        return q
 
-    def as_dict(self) -> Dict[str, List[float]]:
-        return {"lo": self.lo.tolist(), "hi": self.hi.tolist()}
+    def as_dict(self) -> Dict[str, Any]:
+        return {"lo": self.lo.tolist(), "hi": self.hi.tolist(), "floor_margin": self.floor_margin,
+                "plane": None if self.plane is None else self.plane.as_dict()}
 
 
 class GuardedRobot:
@@ -130,6 +182,7 @@ class GuardedRobot:
         self.cameras = cameras
         self.hz = float(hz)
         self.box = box or Box((0.20, 0.75), (-0.45, 0.45), (Z_FLOOR_DEFAULT, 0.70))
+        self.plane = self.box.plane
         self.max_step_m, self.max_step_rad, self.max_joint_step_rad = float(max_step_m), float(max_step_rad), float(max_joint_step_rad)
         self.home_dyn = float(home_dyn)
         # per-camera (width, height): the ZED left eye is 16:9 (1280x720 -> 640x360), the D405 colour 4:3 (640x480)
@@ -314,15 +367,21 @@ class GuardedRobot:
             return {"stopped": True}
 
     def place(self, name: str, pos: Sequence[float], quat_wxyz: Sequence[float] = (1, 0, 0, 0)) -> Dict[str, Any]:
-        """Sim only: put an attached asset (free joint) or a fixed body at ``pos``."""
+        """Sim only: put an attached asset (free joint) or a fixed body at ``pos``.
+
+        A ``None`` z means "on the table": the body origin goes to the table top at (x, y) (2 mm up for a free
+        body, which then settles), using the measured plane when the server has one."""
         if not self.sim:
             raise RuntimeError("place() is simulation-only; on the real robot the operator places the objects")
         import mujoco
+        pos = list(pos)
         with self._lock:
             m = self.robot.model
             joint = f"{name}/{name}_free"
             try:
                 m.joint(joint)
+                if pos[2] is None:
+                    pos[2] = (self.plane.top_z(pos[0], pos[1]) if self.plane else 0.0) + 0.002
                 self.robot.place_asset(name, pos, quat_wxyz)
             except KeyError:
                 body = None
@@ -334,6 +393,8 @@ class GuardedRobot:
                         continue
                 if body is None:
                     raise KeyError(f"no asset or body named {name!r} in the scene")
+                if pos[2] is None:
+                    pos[2] = self.plane.top_z(pos[0], pos[1]) if self.plane else 0.0
                 m.body_pos[body] = np.asarray(pos, dtype=float).reshape(3)
                 mujoco.mj_forward(m, self.robot.data)
             return {"placed": name, "pos": list(map(float, pos))}
@@ -378,8 +439,25 @@ class GuardedRobot:
 # --------------------------------------------------------------------------------------
 # backends
 # --------------------------------------------------------------------------------------
+def load_plane(spec: Optional[str]) -> Optional[TablePlane]:
+    """``--table-plane``: a station_points.json path ("" disables); the default file is used when it exists."""
+    if spec == "":
+        return None
+    path = spec or STATION_POINTS
+    if not os.path.exists(path):
+        if spec:
+            raise SystemExit(f"--table-plane {path}: no such file")
+        return None
+    return TablePlane.from_station_points(path)
+
+
 def make_backend(args) -> GuardedRobot:
-    box = Box((args.x_min, args.x_max), (args.y_min, args.y_max), (args.z_floor, args.z_max))
+    plane = load_plane(args.table_plane)
+    box = Box((args.x_min, args.x_max), (args.y_min, args.y_max), (args.z_floor, args.z_max), plane=plane,
+              floor_margin=args.floor_margin)
+    if plane is not None:
+        print(f"[robot_server] table plane from {plane.source}: touch z = {plane.c:.4f} + {plane.a:.4f} x + {plane.b:.4f} y "
+              f"(tilt {math.degrees(math.atan(plane.a)):.2f} deg about y); floor = plane + {args.floor_margin:g} m")
     common = dict(hz=args.hz, box=box, max_step_m=args.max_step_m, max_step_rad=math.radians(args.max_step_deg),
                   max_joint_step_rad=args.max_joint_step_rad, home_dyn=args.home_dyn,
                   image_sizes={"shoulder": _parse_wh(args.shoulder_size), "wrist": _parse_wh(args.wrist_size)})
@@ -498,7 +576,11 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--x-min", type=float, default=0.20); ap.add_argument("--x-max", type=float, default=0.75)
     ap.add_argument("--y-min", type=float, default=-0.45); ap.add_argument("--y-max", type=float, default=0.45)
     ap.add_argument("--z-floor", type=float, default=Z_FLOOR_DEFAULT,
-                    help="lowest commandable EE z [m]: table top + the finger pads' reach below the EE point (8 mm) + margin")
+                    help="absolute lowest commandable EE z [m]; with a table plane the floor is plane + --floor-margin, never lower than this")
+    ap.add_argument("--floor-margin", type=float, default=FLOOR_MARGIN_M,
+                    help="floor height above the fingertip-touch reading of the table plane [m]")
+    ap.add_argument("--table-plane", default=None, metavar="JSON",
+                    help="table plane from scripts/touch_points.py output (default: real2sim/station_points.json if present; '' = flat)")
     ap.add_argument("--z-max", type=float, default=0.70)
     ap.add_argument("--max-step-m", type=float, default=0.05, help="per-command Cartesian step cap")
     ap.add_argument("--max-step-deg", type=float, default=15.0)
