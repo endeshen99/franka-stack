@@ -408,3 +408,33 @@ error (recovered through the server). Cause: the joint servo streamed a JointMot
 `FrankaArm.servo_joints()` at effective dynamics 0.05 (`--joint-servo-dyn` to raise at the station), targets
 pulled to within 0.1 rad of the measured joints, `return_when_finished=False`. Consequence to record with the VLA
 numbers: the arm follows the policies at ~0.13 rad/s on the big joints, slower than a DROID rig.
+
+### 2026-12-01: item 8 on the arm, the joint servo settled on a torque tracker; first VLA trials
+
+Three arm starts, three servo lessons, all fixed and pushed the same hour:
+1. pi05, streamed JointMotions at effective dynamics 0.1: `joint_motion_generator_acceleration_discontinuity` at step
+   51 (`cube-pick_eaa2ea0e.json`). Cap to 0.05 + continuity clamp (601920c).
+2. pi05 at 0.05: 1609 steps clean (`cube-pick_7d63d3c7.json`, operator n: hovered high over the far side of the
+   table, cube at the edge of the wrist view, never descended). Then the homing before GR00T: "Move command
+   preempted!" (the keep-alive motion), then the discontinuity reflex at the START of the homing move with
+   control_command_success_rate 0.6 (1fc178e, 3254a51). GR00T at 0.05: the reflex again at step 96
+   (`cube-pick_760130a0.json`) while it was descending onto the cube, centred in the wrist view.
+3. Streamed JointMotions are not reliable at any speed we tried. `servo_joints` now drives franky's
+   `JointImpedanceTrackingMotion` (torque control, like the Cartesian tracker the LLM policies use; 94ffc97).
+   GR00T on it: 864 steps / 58 inferences / 120 s, no reflex, no guard event (`cube-pick_f0fea8fb.json`).
+Also: `-E wall_seconds=120` (745b89c) because the harness budget counts control steps and a VLA on the arm makes
+~5-7 steps/s of wall time (pi05's "300 s" ran 14 min).
+
+**VLA arm tally 2026-12-01 (cube on its mark, shoulder camera behind the robot):** pi05_droid 0/1 (hovered,
+operator-ended at 1609 steps), GR00T-N1.7-DROID 0/1 (hovered and drifted toward the mat and mugs, 25 gripper
+closes in the air, 2 min cap) plus one reflex-aborted attempt each. Neither VLA descended to the cube on the arm;
+in sim GR00T did (hovered with the cube between the fingers, stage 1). Both ran at the tracker's pace, slower
+than a DROID rig (joint stiffness 150 Nm/rad, references within 0.1 rad of the measured joints).
+
+Reading of the failures (Ende's and mine): the exterior camera. DROID's exterior cameras stand beside or in front
+of the table looking at the arm; ours is behind the robot, so the policy sees the back of its own forearm with the
+gripper occluded for most of a reach, and the dark mats and mugs of the pour-over station fill the frame behind the
+cube. Both policies drifted toward that clutter. Next experiment, one trial per VLA: the ZED on a stand beside the
+table facing the arm (a DROID-like view), same cube mark, prompt unchanged. Second-order: a plainer background
+(cube and mark moved forward onto bare wood), and the D405 wrist view, which looks ~6 cm behind the fingertips
+where DROID's ZED Mini looks at them.
