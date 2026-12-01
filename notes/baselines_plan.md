@@ -51,7 +51,7 @@ placed / released. First autonomous run on the arm in approval mode (Enter per m
 | 3 | Cube task in sim with the Claude agent, bare | 2 d | - | 2 | first sim numbers (task + CLI ready; BLOCKED on a valid Anthropic key, see progress below) |
 | 4 | Station session one: table measurements (gate item 5), camera placement, hand-eye calibration of ZED + D405 | 0.5 d follow-up | 0.5 d | - | DONE 2026-11-30/12-01 (plane, calibrations, sim aligned); the 26 legacy layout tests stay deferred |
 | 5 | Claude bare on the cube, 5 trials | 0.5 d | 40 min | 2, 3, measurements | **first real number**: 1/1 on 2026-12-01 (run stopped for cost; 4 trials to go) |
-| 6 | Pointing tool (`contribute_tools`), Claude + pointing on the cube | 2 d | 1 h | 4, 5 | |
+| 6 | Pointing tool (`contribute_tools`), Claude + pointing on the cube | 2 d | 1 h | 4, 5 | sim DONE 2026-12-01 (1/1, 18 calls, 75 s); station check E pending, then the real trials |
 | 7 | Astra + Gemini adapters (OpenAI-compatible path), cube bare + pointing | 1 d | 2 h | 6 | adapters DONE 2026-12-01; sim cube: Astra 1/2, Gemini blocked on free-tier quota (enable billing) |
 | 8 | Lambda A100, openpi `pi05_droid` server + tunnel, OpenPI adapter vs our plugin; then GR00T, MolmoAct2 | 2 d | 3 h | 5 | |
 | 9 | Six pour-over task definitions (scene, ladder, cap, visual criterion) | 2 d | 1 h (ladders) | 3 | |
@@ -229,3 +229,30 @@ generate_content_free_tier_requests, limit 20 per day, model gemini-robotics-er-
 AI Studio free tier (20 requests/day, which the 8-call smoke run already used). It needs billing enabled on that
 Google AI Studio project (or a key from a billed project); then the same command runs unchanged
 (`logs/bench/cube-pick_18a4bfda.json`).
+
+### 2026-12-01: item 6, pointing tool (`-E pointing=true`)
+
+What it is: the embodiment contributes one tool, `locate(camera, x, y)`: a pixel of the last image the model
+received (shoulder 640x360, wrist 640x480) becomes a base-frame point, with its height above the table top, the
+distance from the camera, the method, and the offset from the fingertip point. The server answers for the frame
+the model actually saw (it remembers per camera the capture time, the EE pose and what depth needs).
+* Sim: depth rendered from a physics snapshot taken with the frame (`mj_copyData`, so a snapshot per frame costs
+  nothing noticeable; depth is rendered only when `locate` is called). Tests: 1.8 mm (shoulder) / 0.2 mm (wrist)
+  from the true cube top, table pixels 0.3 mm from the plane.
+* Station, wrist (D405): the aligned depth stream now runs beside colour (`cameras.py`); point = depth at the pixel
+  through `T_base_ee(at capture) @ T_ee_cam` (hand-eye of 2026-11-30); falls back to the table plane when depth
+  is missing there. Station, shoulder (ZED over UVC, no SDK depth): the line of sight through the calibrated
+  `T_base_cam` meets the measured table plane: exact for marks and anything flat, biased for object tops (the tool
+  says so and suggests the wrist). The fake backend runs the same geometry with the real calibration (tests).
+  Untested on hardware until checklist E (20 min): `scripts/locate_check.py` against a fingertip touch.
+* Trial, Fable 5.2 effort low, sim, one trial: **success**, 18 model calls, 141 env steps, 75 s wall, 6 `locate`
+  calls, 157k in / 4.3k out tokens, about $1.40 (`logs/bench/pointing/cube-pick_90a668fc.json`). Bare, the same
+  model needed 31 calls / 297 steps / 472 s in sim and 30 calls / 555 s on the arm. With pointing it located both
+  objects from the first wrist frame (2 calls), moved over the cube, re-located twice from closer (0.469, -0.073
+  then 0.468, -0.085 against the true 0.4717, -0.084), grasped at the first attempt, located the mark twice from
+  above (0.414, 0.193 against 0.4188, 0.1914), and released; cube released over the mark. It also noticed and compensated
+  the 1.5 cm readback offset near the floor on its own.
+* Why so much faster: the agent stops calibrating image axes with test moves and stops guessing distances; each
+  `locate` replaces two or three look-and-move turns. Output tokens fell 9x (4.3k vs 39k on the arm bare).
+* Caveat for the comparison: the sim trial ended on the privileged success check at release; a real trial runs
+  until the agent says done, adding a lift and a final look (2-3 calls).
