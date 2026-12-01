@@ -383,3 +383,35 @@ def test_joint_servo_streams_continuity_clamped_targets_at_the_capped_dynamics()
     q0 = np.asarray(g.state()["q"], float)
     out = g.servo_joints((q0 + np.array([0.3, 0, 0, 0, 0, 0, 0])).tolist())
     assert out["clamped"] and abs(out["cmd_q"][0] - q0[0] - min(g.max_joint_step_rad, JOINT_SERVO_MAX_STEP_RAD)) < 1e-9
+
+
+def test_home_retries_once_when_a_stopped_streamed_motion_reports_preempted(monkeypatch):
+    """2026-12-01: after a VLA trial (streamed JointMotions with return_when_finished=False), the next run's homing
+    move raised 'libfranka: Move command preempted!' (franky rethrows the stopped motion's exception on the next
+    move). The arm was not at home, so the old path re-raised; home() now retries the move once, and
+    FrankaArm.stop() consumes the exception through join_motion()."""
+    import types
+    from robot import FrankaArm
+    g = _fake()
+    calls = {"home": 0}
+    real_home = g.robot.home
+
+    def preempted_once(blocking=True, dynamics=1.0):
+        calls["home"] += 1
+        if calls["home"] == 1:
+            raise RuntimeError("ControlException: libfranka: Move command preempted!")
+        real_home(blocking=blocking, dynamics=dynamics)
+
+    monkeypatch.setattr(g.robot, "home", preempted_once)
+    st = g.home()
+    assert calls["home"] == 2 and np.allclose(st["q"], g.robot.get_state()["q"])
+    # the driver side: stop() joins the stopped motion and swallows only the preemption message
+    joined = []
+    robot = types.SimpleNamespace(stop=lambda: None, join_motion=lambda: (joined.append(1), (_ for _ in ()).throw(RuntimeError("Move command preempted!")))[1])
+    arm = FrankaArm.__new__(FrankaArm)
+    arm._robot, arm._tracking, arm._gripper, arm._dyn_restore = robot, None, None, None
+    arm.stop()
+    assert joined == [1]
+    robot.join_motion = lambda: (_ for _ in ()).throw(RuntimeError("Motion aborted by reflex!"))
+    with pytest.raises(RuntimeError):
+        arm.stop()

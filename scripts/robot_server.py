@@ -500,7 +500,16 @@ class GuardedRobot:
                 self.robot.recover()
             self._wait_still()
             try:
-                self.robot.home(blocking=True, dynamics=self.home_dyn)
+                try:
+                    self.robot.home(blocking=True, dynamics=self.home_dyn)
+                except Exception as exc:
+                    if "preempted" not in str(exc).lower():
+                        raise
+                    # franky rethrows a stopped streamed motion's "Move command preempted!" on the next move():
+                    # the homing move itself was not at fault; issue it again
+                    print(f"[robot_server] home: a stopped streamed motion reported '{str(exc)[:80]}'; retrying the homing move")
+                    self._wait_still()
+                    self.robot.home(blocking=True, dynamics=self.home_dyn)
             except Exception as exc:
                 recovered = bool(self.robot.recover()) if hasattr(self.robot, "recover") else False
                 self._wait_still()

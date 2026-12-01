@@ -1116,6 +1116,13 @@ class FrankaArm:
             else:
                 robot.stop()
                 self._restore_dynamics()
+                # a streamed JointMotion (servo_joints, return_when_finished=False) that stop() ended reports
+                # "Move command preempted!" at the next move()/join_motion(): consume it here, not in home()
+                try:
+                    getattr(robot, "join_motion", lambda: None)()
+                except Exception as exc:  # noqa: BLE001
+                    if not any(w in str(exc).lower() for w in ("preempted", "stopped")):
+                        raise
         finally:
             if self._gripper is not None:
                 try:
