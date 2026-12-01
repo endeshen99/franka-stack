@@ -1478,8 +1478,8 @@ def main(argv=None) -> int:
     ap.add_argument("--dyn", type=float, default=0.1, help="relative dynamics factor of the calibration moves")
     ap.add_argument("--n-poses", type=int, default=20)
     ap.add_argument("--pause-s", type=float, default=0.5, help="settle time before each capture")
-    ap.add_argument("--board-center", default=f"{BOARD_XY[0]},{BOARD_XY[1]},{BOARD_TOP_Z}",
-                    help="base-frame point the scripted poses look at (x,y,z); default: the board on the cell table (robot.py BOARD_XY, BOARD_TOP_Z)")
+    ap.add_argument("--board-center", default=None,
+                    help="base-frame point the scripted poses look at (x,y,z); default: the centre of the board touched with --touch (real2sim/board_pose.json), else robot.py BOARD_XY/BOARD_TOP_Z")
     ap.add_argument("--height-m", default="0.25,0.45", help="camera height range over the board")
     ap.add_argument("--tilt-deg", type=float, default=25.0, help="largest tilt of the camera from straight down (viewing directions)")
     ap.add_argument("--spread-m", type=float, default=SPREAD_M, help="lateral spread of the EE positions around the board (independent of the tilt)")
@@ -1581,7 +1581,15 @@ def main(argv=None) -> int:
                 dets.append(d)
             result = calibrate_shoulder_from_board(dets, T_base_board)
         else:
-            center = [float(v) for v in args.board_center.split(",")]
+            if args.board_center is not None:
+                center = [float(v) for v in args.board_center.split(",")]
+            elif rig is None and os.path.exists(args.board_pose or BOARD_POSE_PATH):
+                # the board centre from the --touch result: origin corner + half the board along its own x and y
+                T_touch = load_board_pose(args.board_pose)
+                center = (T_touch @ np.array([*np.array(board.size_m) / 2, 0, 1]))[:3].tolist()
+                print(f"[calib] board centre from the touched pose: {np.round(center, 4).tolist()} (override with --board-center)")
+            else:
+                center = [BOARD_XY[0], BOARD_XY[1], BOARD_TOP_Z]
             hmin, hmax = (float(v) for v in args.height_m.split(","))
             if rig is not None and not isinstance(rig, MujocoRig):
                 center = (rig.T_base_board @ np.array([*np.array(board.size_m) / 2, 0, 1]))[:3].tolist()
