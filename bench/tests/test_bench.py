@@ -257,6 +257,28 @@ def test_pointing_tool_is_offered_and_locates_the_cube(sim_server):
     emb.close()
 
 
+def test_droid_camera_names_make_franka_joint_compatible_with_the_openpi_policy(sim_server):
+    """Item 8: robocurve's openpi adapter (inspect-robots-franka) reads 'exterior_cam' / 'wrist_cam' and
+    'joint_pos' (8-D). -E camera_names renames our shoulder/wrist for it; the server keeps its names."""
+    from inspect_robots.compat import check_compatibility
+    from inspect_robots.registry import resolve
+    emb = franka_joint(backend="sim", port=sim_server, attended=False, camera_names="exterior_cam,wrist_cam")
+    assert_embodiment_conformant(emb.info)
+    assert emb.info.observation_space.camera_names == frozenset({"exterior_cam", "wrist_cam"})
+    obs = emb.reset(cube_pick(scorer="auto").scenes[0], seed=0)
+    assert set(obs.images) == {"exterior_cam", "wrist_cam"} and obs.images["exterior_cam"].shape == (360, 640, 3)
+    assert obs.state["joint_pos"].shape == (8,)
+    try:
+        policy = resolve("policy", "openpi")
+    except Exception as exc:                       # the plugin is optional on a dev box
+        pytest.skip(f"openpi policy not installed: {exc}")
+    report = check_compatibility(policy, emb)
+    errors = [i for i in report.issues if i.severity == "error"]
+    assert not errors, [str(i) for i in errors]
+    with pytest.raises(ValueError):
+        franka_joint(backend="sim", camera_names="same,same")
+
+
 def test_q_at_the_homing_gate_ends_the_run_with_the_log_written(fake_server, tmp_path, monkeypatch):
     """Trial 1 on the arm (2026-12-01) was lost from the EvalLog by a Ctrl-C at the next gate; `q` there must
     instead stop the run through Readiness(False), keeping the finished trials."""

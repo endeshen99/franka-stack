@@ -460,6 +460,9 @@ set -a; . ./.env; set +a
   --embodiment franka_eef -E backend=sim -E attended=false \
   -P model=anthropic/claude-fable-5-2 -P images=on_demand -P effort=low --no-prompt --store-frames --log-dir logs/bench
 .venv312/bin/inspect-robots view logs/bench            # HTML viewer; --transcript on `inspect` shows the agent's conversation
+# VLA (item 8): pi05_droid served by openpi on a GPU box, tunnelled to 127.0.0.1:8000; robocurve's adapter
+#   (inspect-robots-franka, installed in .venv312) drives our joint interface with DROID camera names:
+#   --policy openpi --embodiment franka_joint -E camera_names=exterior_cam,wrist_cam
 # the other frontier models, same command with (keys OPENAI_API_KEY / GEMINI_API_KEY in .env):
 #   -P model=openai/gpt-6-astra -P wire=responses
 #   -P model=google/gemini-robotics-er-2-preview

@@ -132,7 +132,8 @@ class FrankaEmbodiment(EmbodimentBase):
                  z_min: float = 0.012, z_max: float = 0.70, rot_max: float = 1.6, step_m: float = 0.01,
                  step_rad: float = 0.05, joint_step_rad: float = 0.05, shoulder_size: str = "640x360",
                  wrist_size: str = "640x480", images_every: int = 1, attended: bool = True,
-                 pointing: bool = False, link: Optional[RobotLink] = None) -> None:
+                 pointing: bool = False, camera_names: str = "shoulder,wrist",
+                 link: Optional[RobotLink] = None) -> None:
         if mode not in ("eef", "joint"):
             raise ValueError(f"mode must be 'eef' or 'joint', got {mode!r}")
         if backend not in ("sim", "real", "fake"):
@@ -141,6 +142,13 @@ class FrankaEmbodiment(EmbodimentBase):
         self.hz = float(hz)
         self.sim_scene = backend == "sim"            # the server places objects and knows where they are
         self.image_sizes = {"shoulder": _parse_wh(shoulder_size), "wrist": _parse_wh(wrist_size)}
+        # policy-facing camera names: VLA adapters read images by fixed names (the openpi policy of
+        # inspect-robots-franka wants "exterior_cam,wrist_cam"); the server keeps shoulder/wrist
+        names = [n.strip() for n in str(camera_names).split(",")]
+        if len(names) != 2 or not all(names) or names[0] == names[1]:
+            raise ValueError(f"camera_names must be two distinct names 'shoulder_name,wrist_name', got {camera_names!r}")
+        self.alias = {"shoulder": names[0], "wrist": names[1]}           # server name -> policy name
+        self._server_cam = {v: k for k, v in self.alias.items()}
         self.images_every = max(1, int(images_every))
         self.attended = bool(attended)
         self.pointing = bool(pointing) if not isinstance(pointing, str) else pointing.lower() in ("1", "true", "yes", "on")
@@ -153,7 +161,7 @@ class FrankaEmbodiment(EmbodimentBase):
         self._last_images: Dict[str, np.ndarray] = {}
         self._last_image_times: Dict[str, float] = {}
         sim = backend != "real"
-        cameras = tuple(CameraSpec(name, wh[1], wh[0], 3) for name, wh in self.image_sizes.items())
+        cameras = tuple(CameraSpec(self.alias[name], wh[1], wh[0], 3) for name, wh in self.image_sizes.items())
         if mode == "eef":
             low = np.array([x_min, y_min, z_min, -rot_max, -rot_max, -rot_max, 0.0])
             high = np.array([x_max, y_max, z_max, rot_max, rot_max, rot_max, 1.0])
@@ -199,8 +207,8 @@ class FrankaEmbodiment(EmbodimentBase):
         """The pointing tool (``pointing=True``): pixel in the last image -> base-frame point, from the server."""
         if not self.pointing:
             return ToolLibrary()
-        cams = list(self.image_sizes)
-        sizes = ", ".join(f"{c} {w}x{h}" for c, (w, h) in self.image_sizes.items())
+        cams = [self.alias[c] for c in self.image_sizes]
+        sizes = ", ".join(f"{self.alias[c]} {w}x{h}" for c, (w, h) in self.image_sizes.items())
         schema = {"type": "function", "function": {
             "name": "locate",
             "description": (
@@ -228,9 +236,9 @@ class FrankaEmbodiment(EmbodimentBase):
         note = arguments.get("note")
         if not isinstance(note, str) or not note.strip():
             return ToolResult(error="note is required: say what you are pointing at and why")
-        cam = arguments.get("camera")
-        if cam not in self.image_sizes:
-            return ToolResult(error=f"camera must be one of {list(self.image_sizes)}, got {cam!r}")
+        cam = self._server_cam.get(arguments.get("camera"))
+        if cam is None:
+            return ToolResult(error=f"camera must be one of {list(self._server_cam)}, got {arguments.get('camera')!r}")
         try:
             x, y = int(arguments["x"]), int(arguments["y"])
         except (KeyError, TypeError, ValueError):
@@ -242,6 +250,7 @@ class FrankaEmbodiment(EmbodimentBase):
             r = self._link.call("locate", camera=cam, u=x, v=y, width=w, height=h)
         except RobotLinkError as exc:
             return ToolResult(error=f"locate failed: {exc}")
+        cam = self.alias[cam]                                   # report under the name the policy knows
         p = np.asarray(r["point"], dtype=float)
         st = observation.state or {}
         tip = st.get("eef_state", st.get("eef_pos"))
@@ -404,8 +413,8 @@ class FrankaEmbodiment(EmbodimentBase):
                      "f_ext": f_ext}
         if force_images or self._steps % self.images_every == 0 or not self._last_images:
             frames = self._link.frames(("shoulder", "wrist"), sizes=self.image_sizes, with_depth=self.pointing)
-            self._last_images = {k: v[0] for k, v in frames.items()}
-            self._last_image_times = {k: v[1] for k, v in frames.items()}
+            self._last_images = {self.alias[k]: v[0] for k, v in frames.items()}
+            self._last_image_times = {self.alias[k]: v[1] for k, v in frames.items()}
         return Observation(images=dict(self._last_images), state=state, instruction=instruction,
                            image_times=dict(self._last_image_times), state_time=float(st.get("time", time.time())))
 

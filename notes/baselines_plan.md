@@ -53,7 +53,7 @@ placed / released. First autonomous run on the arm in approval mode (Enter per m
 | 5 | Claude bare on the cube, 5 trials | 0.5 d | 40 min | 2, 3, measurements | **first real number**: 1/1 on 2026-12-01 (run stopped for cost; 4 trials to go) |
 | 6 | Pointing tool (`contribute_tools`), Claude + pointing on the cube | 2 d | 1 h | 4, 5 | sim DONE 2026-12-01 (1/1, 18 calls, 75 s); station check E pending, then the real trials |
 | 7 | Astra + Gemini adapters (OpenAI-compatible path), cube bare + pointing | 1 d | 2 h | 6 | adapters DONE 2026-12-01; sim cube: Astra 1/2, Gemini blocked on free-tier quota (enable billing) |
-| 8 | Lambda A100, openpi `pi05_droid` server + tunnel, OpenPI adapter vs our plugin; then GR00T, MolmoAct2 | 2 d | 3 h | 5 | |
+| 8 | Lambda A100, openpi `pi05_droid` server + tunnel, OpenPI adapter vs our plugin; then GR00T, MolmoAct2 | 2 d | 3 h | 5 | nt-box side ready 2026-12-01 (robocurve's openpi adapter + `-E camera_names=exterior_cam,wrist_cam` pass the compat check); waiting on the Lambda server and the openpi-client install |
 | 9 | Six pour-over task definitions (scene, ladder, cap, visual criterion) | 2 d | 1 h (ladders) | 3 | |
 | 10 | Campaign: teleop reference + every policy on six subtasks | between sessions | ~15 h | 7, 8, 9 | all cells |
 | 11 | Writeup: table from EvalLogs, bare vs pointing, DROID gripper mismatch stated | 1 d | review | 10 | |
@@ -256,3 +256,15 @@ the model actually saw (it remembers per camera the capture time, the EE pose an
   `locate` replaces two or three look-and-move turns. Output tokens fell 9x (4.3k vs 39k on the arm bare).
 * Caveat for the comparison: the sim trial ended on the privileged success check at release; a real trial runs
   until the agent says done, adding a lift and a final look (2-3 calls).
+
+### 2026-12-01: item 8, nt-box side
+
+* The OpenPI adapter is robocurve's, shipped in `inspect-robots-franka` (installed into `.venv312`, no `[franka]`
+  extra): `--policy openpi`, DROID wire format over the openpi websocket (`host`/`port` default 127.0.0.1:8000,
+  `actions_are_velocity=true`, `velocity_action_scale=0.2` rad per 15 Hz step, `action_horizon=15`,
+  `replan_interval=8`, images padded to 224). It reads images named `exterior_cam` / `wrist_cam` and the 8-D
+  `joint_pos` state, emits 8-D absolute `joint_pos` with gripper 1 = open: our `franka_joint` contract. New
+  `-E camera_names=exterior_cam,wrist_cam` renames our shoulder/wrist for it (test: compat report has no errors).
+* Still needed: `openpi-client` from Physical Intelligence's git (pip from a git URL; Ende runs it), the GPU box
+  (`uv run scripts/serve_policy.py --env=DROID` on Lambda, A10 suffices for pi05_droid), the SSH tunnel to
+  127.0.0.1:8000. Then: a dry run against the fake backend, the sim cube, the arm (5-minute cap for VLAs).
