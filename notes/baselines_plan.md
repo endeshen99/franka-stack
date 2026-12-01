@@ -466,3 +466,25 @@ reflex-aborted attempt each before the torque tracker. Open hypotheses, in the o
 fingertips are in frame (bracket), (2) exterior camera moved ~40 cm forward along +x to a side-on DROID view,
 (3) background: mats and mugs out of the exterior frame or the cube forward on bare wood. Item 8 closes at these
 numbers unless one of these is tried; the gripper (DH AG-105-145-W-S as a 2F-85 stand-in) is a later question.
+
+### 2026-12-01, late: exterior camera moved, table cleared; third trial per VLA; pi05 replay diagnostics
+
+Exterior ZED moved from beside the base to a lower, nearly level view (robot at the right edge, table filling the
+frame; still looking along +x rather than across); USB through a dongle failed twice (USB 2 bus, then dropped) and
+works on the dongle's USB 3 side. Mats, kettle and mugs removed for the GR00T trial. Wrist image rotated 180 deg.
+* pi05 `cube-pick_64b13ef4.json` (mats still on the table): 321 steps, 41 inferences, 58 s; went to the kettle /
+  mat area, gripper commanded CLOSED from step 0 (94% of steps). Replaying its first observation to the server:
+  raw output gripper 0.02 (= open), |v| mean 0.13 (no saturation), same with the wrist un-rotated, blank, or the
+  exterior blank; with gripper state = 1 (closed) the policy answers 0.75 (keep closed) and changes its motion. So
+  pi05 keeps a closed gripper closed; a wrong or closed gripper at trial start ruins its trial. The server read the
+  width as 0.000 after the trial; whether the fingers were open at the start is unverified (check visually after
+  every homing from now on).
+* GR00T `cube-pick_e0f439c7.json` (table cleared): 519 steps, 35 inferences; reached the cube region (cube large at
+  the top of the wrist view = ahead of the fingertips), then drifted past and hovered 15-20 cm up over bare wood,
+  reversal rate 50%, 17 gripper closes, operator "swung around". Reading: our wrist camera looks behind the
+  fingertips, so the cube leaves the wrist frame exactly when the gripper comes over it; a policy that keeps the
+  object in view cannot converge on it. Clearing the table did not change the hover; the exterior move did not either.
+
+**Tally 2026-12-01 (final):** pi05 0/3, GR00T 0/3 on the arm (plus one reflex-aborted attempt each). Nothing
+further without hardware: ZED Mini on the wrist in a bracket that shows the fingertips (software ready:
+`--wrist-camera zedmini`), then one trial per VLA with the table cleared and the exterior camera as it now stands.
