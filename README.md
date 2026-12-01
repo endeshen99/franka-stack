@@ -463,6 +463,10 @@ set -a; . ./.env; set +a
 # VLA (item 8): pi05_droid served by openpi on a GPU box, tunnelled to 127.0.0.1:8000; robocurve's adapter
 #   (inspect-robots-franka, installed in .venv312) drives our joint interface with DROID camera names:
 #   --policy openpi --embodiment franka_joint -E camera_names=exterior_cam,wrist_cam
+# GR00T N1.7 DROID: NVIDIA's policy server (Isaac-GR00T run_gr00t_server.py, ZMQ 5555) tunnelled to nt-box; our
+#   plugin bench/franka_bench/gr00t.py speaks its protocol (DROID observation: 180x320 images, eef_9d, gripper, joints):
+#   --policy gr00t_droid --embodiment franka_joint -E camera_names=exterior_cam,wrist_cam [-P port=5555 -P execution_horizon=15]
+# wiring checks without a GPU: scripts/mock_openpi_server.py and scripts/mock_gr00t_server.py
 # the other frontier models, same command with (keys OPENAI_API_KEY / GEMINI_API_KEY in .env):
 #   -P model=openai/gpt-6-astra -P wire=responses
 #   -P model=google/gemini-robotics-er-2-preview

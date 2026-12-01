@@ -339,3 +339,55 @@ def test_a_reflex_during_a_command_ends_the_trial_as_a_collision_not_the_run(fak
     with pytest.raises(RobotLinkError):                       # anything that is not a reflex still propagates
         emb.step(Action(data=a))
     emb._link.call = real_call
+
+
+# ----- item 8: GR00T N1.7 DROID through NVIDIA's policy server -------------------------------------------------
+@pytest.fixture(scope="module")
+def mock_gr00t():
+    """scripts/mock_gr00t_server.py on a free port (ZMQ REP, msgpack-numpy, DROID-shaped modality config)."""
+    import socket
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]
+    proc = subprocess.Popen([sys.executable, os.path.join(REPO, "scripts", "mock_gr00t_server.py"), "--port", str(port),
+                             "--latency-s", "0.01", "--video-t", "2"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    line = proc.stdout.readline()
+    assert "serving" in line, line
+    yield port
+    proc.kill(); proc.wait()
+
+
+def test_gr00t_droid_policy_builds_droid_observations_and_absolute_joint_chunks(mock_gr00t, fake_server):
+    from inspect_robots.compat import check_compatibility
+    from franka_bench.gr00t import DROID_EEF_ROTATION_CORRECT, Gr00tDroidPolicy, eef_9d, resize_with_pad
+    # geometry helpers
+    v = eef_9d([0.3, 0.0, 0.5], [0, 0, 0, 1])
+    assert v.shape == (9,) and np.allclose(v[:3], [0.3, 0, 0.5]) and np.allclose(v[3:], DROID_EEF_ROTATION_CORRECT[:2].reshape(6))
+    assert resize_with_pad(np.zeros((360, 640, 3), np.uint8), 180, 320).shape == (180, 320, 3)
+    padded = resize_with_pad(np.full((480, 640, 3), 255, np.uint8), 180, 320)
+    assert padded[90, 160].tolist() == [255, 255, 255] and padded[90, 2].tolist() == [0, 0, 0]   # 4:3 letterboxed
+    # compat with our joint interface under DROID camera names
+    emb = franka_joint(backend="fake", port=fake_server, attended=False, camera_names="exterior_cam,wrist_cam")
+    pol = Gr00tDroidPolicy(port=mock_gr00t, execution_horizon=5, timeout_s=5.0)
+    assert not check_compatibility(pol, emb).errors
+    pol.bind(emb.info)
+    scene = cube_pick(scorer="operator").scenes[0]
+    obs = emb.reset(scene); pol.reset(scene)
+    req = pol.build_observation(obs)
+    assert set(req["video"]) == {"exterior_image_1_left", "wrist_image_left"}
+    assert req["video"]["exterior_image_1_left"].shape == (1, 2, 180, 320, 3) and req["video"]["exterior_image_1_left"].dtype == np.uint8
+    assert set(req["state"]) == {"eef_9d", "gripper_position", "joint_position"}
+    assert req["state"]["joint_position"].shape == (1, 1, 7) and req["state"]["eef_9d"].shape == (1, 1, 9)
+    assert float(req["state"]["gripper_position"].reshape(-1)[0]) == pytest.approx(0.0)         # open -> DROID 0
+    assert req["language"] == {"annotation.language.language_instruction": [[scene.instruction]]}
+    chunk = pol.act(obs)
+    q = obs.state["joint_pos"][:7]
+    assert len(chunk) == 5 and chunk.actions[0].data.shape == (8,)
+    assert abs(chunk.actions[0].data[0] - (q[0] + 0.01)) < 1e-5 and abs(chunk.actions[4].data[0] - (q[0] + 0.05)) < 1e-5
+    assert np.allclose(chunk.actions[0].data[1:7], q[1:7]) and chunk.actions[0].data[7] == 1.0   # DROID 0 -> open
+    assert chunk.inference_latency_s is not None and chunk.control_hz == 15.0
+    # a full eval through the harness, playing the chunks on the fake arm
+    task = cube_pick(trials=1, seconds=3.0, scorer="operator")
+    log = ir_eval(task, pol, emb, log_dir=str(Path(os.environ.get("TMPDIR", "/tmp")) / "gr00t_eval"), fail_on_error=False)
+    log = log[0] if isinstance(log, list) else log
+    assert log.samples and log.samples[0].termination_reasons and log.samples[0].error is None, log.samples[0].error
+    pol.close()

@@ -17,6 +17,9 @@ test = ["pytest"]
 franka_eef = "franka_bench.embodiment:franka_eef"
 franka_joint = "franka_bench.embodiment:franka_joint"
 
+[project.entry-points."inspect_robots.policies"]
+gr00t_droid = "franka_bench.gr00t:gr00t_droid"
+
 [project.entry-points."inspect_robots.tasks"]
 cube_pick = "franka_bench.tasks:cube_pick"
 pour_over = "franka_bench.tasks:pour_over"
