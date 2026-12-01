@@ -320,3 +320,34 @@ def test_zed_raw_model_undistorts_pixels_consistently():
     assert abs(Kr[0, 0] - 533.59) < 5 and abs(Kr[0, 2] - 629.5) < 5 and dr[0] < 0     # barrel distortion
     # the rectified model (SDK) and the raw model differ by the principal point: ~7 x 12 px at HD720
     assert 3 < ext.ZED_HD720_K[0, 2] - Kr[0, 2] < 15 and 5 < ext.ZED_HD720_K[1, 2] - Kr[1, 2] < 20
+
+
+def test_recover_op_and_home_tolerates_a_reflex_at_the_end_of_the_move(monkeypatch):
+    """2026-12-01: libfranka raised an acceleration-discontinuity reflex as the homing move finished, with the arm
+    already at HOME_Q; home() must recover and continue instead of aborting the run."""
+    g = _fake()
+    assert g.recover()["recovered"] in (True, False) and "has_errors" in g.recover()
+    calls = {"home": 0, "recover": 0}
+    real_home = g.robot.home
+
+    def flaky_home(blocking=True, dynamics=1.0):
+        calls["home"] += 1
+        real_home(blocking=blocking, dynamics=dynamics)          # the arm does arrive ...
+        raise RuntimeError("ControlException: Motion finished commanded, but the robot is still moving!")
+
+    def recover():
+        calls["recover"] += 1
+        return True
+
+    monkeypatch.setattr(g.robot, "home", flaky_home)
+    monkeypatch.setattr(g.robot, "recover", recover)
+    st = g.home()                                                 # ... so this must not raise
+    assert calls == {"home": 1, "recover": 1} and np.allclose(st["q"], HOME_POSE_Q if "HOME_POSE_Q" in globals() else g.robot.get_state()["q"])
+    assert g._at_home()
+
+    def bad_home(blocking=True, dynamics=1.0):
+        raise RuntimeError("ControlException: something else entirely")
+    monkeypatch.setattr(g.robot, "home", bad_home)
+    monkeypatch.setattr(g, "_at_home", lambda: False)             # the arm did NOT arrive: the failure propagates
+    with pytest.raises(RuntimeError):
+        g.home()

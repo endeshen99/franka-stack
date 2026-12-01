@@ -455,11 +455,56 @@ class GuardedRobot:
             self._grip_cmd = w
             return {"width": w, "grasp": bool(grasp)}
 
+    HOME_TOL_RAD = 0.02
+
+    def _at_home(self) -> bool:
+        q = np.asarray(self._state_raw()["q"], dtype=float)
+        return bool(np.max(np.abs(q - HOME_Q)) < self.HOME_TOL_RAD)
+
+    def _wait_still(self, timeout: float = 2.0, dq_max: float = 0.01) -> None:
+        """After stopping the tracker: wait until every joint is slower than ``dq_max`` rad/s (a JointMotion must
+        start from standstill, or libfranka's motion generator raises a discontinuity reflex)."""
+        if self.sim and not self.realtime:
+            return
+        t0 = time.time()
+        while time.time() - t0 < timeout:
+            dq = np.asarray(self._state_raw().get("dq", [0.0]), dtype=float)
+            if np.max(np.abs(dq)) < dq_max:
+                return
+            time.sleep(0.05)
+
+    def recover(self) -> Dict[str, Any]:
+        """Clear a robot reflex (collision, discontinuity, ...) with libfranka's automatic error recovery."""
+        with self._lock:
+            ok = bool(self.robot.recover()) if hasattr(self.robot, "recover") else False
+            self._cmd_pose = None
+            self._cmd_q = None
+            st = self._state_raw()
+            return {"recovered": ok, "has_errors": bool(st.get("has_errors", False)), "errors": str(st.get("errors", ""))}
+
     def home(self) -> Dict[str, Any]:
-        """Stop streaming, slow blocking JointMotion to HOME_Q, open the fingers. MOVES THE ARM."""
+        """Stop streaming, slow blocking JointMotion to HOME_Q, open the fingers. MOVES THE ARM.
+
+        A robot in a reflex error state is recovered first (the operator just pressed Enter at the homing gate,
+        standing clear). If the motion itself ends in a reflex but the arm is at home (2026-12-01: the
+        "acceleration discontinuity" reflex fired as the homing move finished, arm already at HOME_Q), the error is
+        recovered and homing counts as done; any other failure is raised."""
         with self._lock:
             self.robot.stop()
-            self.robot.home(blocking=True, dynamics=self.home_dyn)
+            if self._state_raw().get("has_errors") and hasattr(self.robot, "recover"):
+                print("[robot_server] home: robot reports errors; recovering before the homing move")
+                self.robot.recover()
+            self._wait_still()
+            try:
+                self.robot.home(blocking=True, dynamics=self.home_dyn)
+            except Exception as exc:
+                recovered = bool(self.robot.recover()) if hasattr(self.robot, "recover") else False
+                self._wait_still()
+                if recovered and self._at_home():
+                    print(f"[robot_server] home: the homing move ended in a reflex ({str(exc)[:120]}); "
+                          f"recovered, arm is at HOME_Q: continuing")
+                else:
+                    raise
             fut = self.robot.gripper_open(speed=self.gripper_speed)
             if self.sim and not self.realtime:
                 self.robot.step(1.5)
@@ -541,6 +586,7 @@ class GuardedRobot:
     def dispatch(self, op: str, args: Dict[str, Any]) -> Any:
         fn = {"info": self.info, "state": self.state, "frames": self.frames, "servo_pose": self.servo_pose,
               "servo_joints": self.servo_joints, "gripper": self.gripper, "home": self.home, "stop": self.stop,
+              "recover": self.recover,
               "place": self.place, "bodies": self.bodies, "settle": self.settle, "locate": self.locate,
               "close": self.close}.get(op)
         if fn is None:
