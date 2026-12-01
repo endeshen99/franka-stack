@@ -100,3 +100,33 @@ and writeup. Operator time ~25 h total, GPU bill < $100.
   `logs/bench/cube-pick_284b334d.json` (errored trial, no model output).
 * Agent settings for the first sim numbers: `-P model=anthropic/claude-fable-5-2 -P images=on_demand -P effort=low`,
   default `max_llm_calls=100`, `max_speed_frac=0.1`; task cap 300 s. Use `claude-sonnet-5-5` for plumbing checks.
+
+### 2026-12-01: first agent trials in sim (cube_pick, `franka_eef`, images on demand, effort low)
+
+| Trial | Model | Sim | Turns | Env steps | Wall | Outcome |
+|---|---|---|---|---|---|---|
+| 1 | claude-sonnet-5-5 | stepped, 5 mm floor | 60 (cap) | ~1300 | ~10 min | no: grasped twice, dropped on lift, hit the 60-call cap while re-trying |
+| 2 | claude-sonnet-5-5 | real-time, 12 mm floor | 59 | 640 | 285 s | **yes by the rubric** (cube fully inside the square, 3.5 cm off-centre); the old 3 cm radial check scored it 0 |
+
+What trial 1 taught, fixed in commits be2682d / 4c70f91:
+* The stepped sim only advanced while commands streamed, so the arm froze mid-motion while the model thought and
+  every readback trailed its setpoint by ~1.7 cm; the servo itself converges to 0.2 mm given time. The server now
+  runs the physics in real time (like the arm) and waits out one control period after each command before
+  returning (act, then observe). Residual tracking lag at the end of a move is ~1 cm and the agent adapts to it.
+* The finger pads reach 8 mm below the EE point; with the 5 mm floor the agent pressed them into the table while
+  grasping (55 N) and the cube slipped out on lift, twice. Floor is 12 mm now (grasp height for the cube is 15 mm).
+* "Gave up" in the log was the forced stop at `max_llm_calls=60`, set for the smoke test; the agent was on its
+  third, correctly reasoned attempt. Use the default 100 calls for real trials.
+* Success in sim is now "the cube's footprint lies inside the 10 cm square" (per-axis 3.55 cm for the centre),
+  which is what the operator rubric says; the first check (centre within 3 cm radially) was stricter than the task.
+
+Trial 2 behaviour worth knowing before the arm: the agent located both objects from the shoulder view, calibrated
+image axes with small test moves, grasped at z = 0.017 on the first try, placed, then regrasped twice to nudge
+the cube further onto the square. Its estimate of the square's centre was 4.5 cm off (it placed the cube where it
+believed the centre was), so a pointing/depth tool (item 6) is the obvious next lever. Its own hindsight notes:
+wrist camera axes are rotated relative to the table, the gripper takes ~2 s to close, descents land ~1.5 cm high.
+
+Protocol notes: the framework's `max_seconds` becomes an env-step budget (300 s -> 4500 steps at 15 Hz), not a
+wall-clock cap; LLM latency dominates (trial 2: 640 steps in 285 s), so the five-minute wall-clock cap on the arm
+is the operator's Esc, and in sim the practical cap is `max_llm_calls`. Cost per Sonnet trial was small; the Fable
+trial below is the first real baseline number.
