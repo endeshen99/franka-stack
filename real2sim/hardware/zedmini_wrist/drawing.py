@@ -185,8 +185,11 @@ def cradle_section(out: str) -> None:
     # camera ghost
     fr.poly([(-B.MINI_H / 2, -B.MINI_D / 2), (B.MINI_H / 2, -B.MINI_D / 2), (B.MINI_H / 2, B.MINI_D / 2), (-B.MINI_H / 2, B.MINI_D / 2)],
             GHOST, 1.2, dash="6,4", close=True)
-    fr.label(0, 0, f"ZED Mini {B.MINI_H:g} x {B.MINI_D:g} (nominal)", 11, GHOST)
-    fr.label(0, -4.5, f"clearance {B.CLEAR:g} per side", 10, GHOST)
+    fr.poly([(-B.POD_D / 2, B.MINI_D / 2), (B.POD_D / 2, B.MINI_D / 2), (B.POD_D / 2, B.MINI_D / 2 + B.POD_H), (-B.POD_D / 2, B.MINI_D / 2 + B.POD_H)],
+            GHOST, 1.0, dash="3,3", close=True)
+    fr.label(0, 0.5, f"ZED Mini body {B.MINI_H:g} x {B.MINI_D:g}", 11, GHOST)
+    fr.label(0, -3.5, f"clearance {B.CLEAR:g} per side (body: Stereolabs STEP)", 10, GHOST)
+    fr.label(0, B.MINI_D / 2 + B.POD_H + 2.5, f"lens pod Ø{B.POD_D:g}, {B.POD_H:g} proud of the body, passes between the lips", 10, GHOST)
     H, Dp = g["outer_h"], g["outer_d"]
     hy = H / 2
     # outer
@@ -194,7 +197,7 @@ def cradle_section(out: str) -> None:
     fr.dim((hy, yb), (hy, yt), -12, text=f"{Dp:.1f} outer depth")
     # pocket
     ph, pd = g["ph"], g["pd"]
-    fr.dim((-ph / 2, g["zb"]), (ph / 2, g["zb"]), 4, text=f"{ph:.1f} pocket height (= {B.MINI_H:g} + 2 x {B.CLEAR:g})", text_side=-1)
+    fr.dim((-ph / 2, g["zb"]), (ph / 2, g["zb"]), 3, text=f"{ph:.1f} pocket height (= {B.MINI_H:g} + 2 x {B.CLEAR:g})", text_side=-1)
     fr.dim((ph / 2, g["zb"]), (ph / 2, g["zf"]), 3.5, text=f"{pd:.1f} pocket depth", text_side=1)
     # walls
     fr.dim((-hy, yb), (-hy, g["zb"]), 12, text=f"{B.BACK:.1f} back wall")
@@ -210,8 +213,8 @@ def cradle_section(out: str) -> None:
     fr.dim((hy, yb), (hy, 0), -26, text=f"{B.BACK + pd / 2:.2f} to the hole axis", text_side=1)
     sh.text(16, 760, "Section at the cradle's mid-length (local X = 0), so the clamp hole appears as a 2.5 mm gap in each 4.0 mm wall.", 12, NOTE)
     sh.text(16, 780, "Check against the casing that fits the Mini: pocket height and depth (same clearance class), lip width, window.", 12, NOTE)
-    sh.text(16, 800, "Pocket height/depth and the window come from the camera's nominal size, not from a measured Mini: if your Mini", 12, NOTE)
-    sh.text(16, 820, "measures differently, change MINI_H / MINI_D / CLEAR in bracket.py.", 12, NOTE)
+    sh.text(16, 800, "Body size from Stereolabs' ZED Mini STEP (125.2 x 26.6 x 14.45; calipers on the casing 26.65 x 14.45). If your Mini", 12, NOTE)
+    sh.text(16, 820, "measures differently, change MINI_L / MINI_H / MINI_D / CLEAR in bracket.py.", 12, NOTE)
     write(sh, os.path.join(out, "drawing_cradle_section.svg"))
 
 
@@ -230,7 +233,11 @@ def cradle_side(out: str) -> None:
     # camera ghost
     fr.poly([(-B.MINI_L / 2, -B.MINI_D / 2), (B.MINI_L / 2, -B.MINI_D / 2), (B.MINI_L / 2, B.MINI_D / 2), (-B.MINI_L / 2, B.MINI_D / 2)],
             GHOST, 1.2, dash="6,4", close=True)
-    fr.label(-20, 7, f"ZED Mini {B.MINI_L:g} long (nominal), slides in from the open end (right)", 11, GHOST)
+    for px_ in B.POD_X:
+        fr.poly([(px_ - B.POD_D / 2, B.MINI_D / 2), (px_ + B.POD_D / 2, B.MINI_D / 2), (px_ + B.POD_D / 2, B.MINI_D / 2 + B.POD_H),
+                 (px_ - B.POD_D / 2, B.MINI_D / 2 + B.POD_H)], GHOST, 1.0, dash="3,3", close=True)
+    fr.label(8, 3, f"ZED Mini body {B.MINI_L:g} long (Stereolabs STEP), slides in from the open end (right); lens pods Ø{B.POD_D:g} at "
+             f"{B.POD_X[0]:g} and {B.POD_X[1]:g} from the body centre (baseline 63)", 11, GHOST)
     # clamp hole (axis along Y, hidden in this section)
     fr.circle((0, 0), B.CLAMP_D / 2, DIM, 1.0, dash="3,2")
     fr.leader((B.CLAMP_D / 2, B.CLAMP_D / 2), (18, -20), f"Ø{B.CLAMP_D:.1f} clamp hole, axis along Y (hidden), at mid-length of the pocket")
@@ -392,9 +399,9 @@ def check_block(blk: cq.Shape, F: dict) -> None:
 def table(out: str, F: dict) -> None:
     g = B.cradle_geometry()
     rows = [("**Cradle (bracket.py parameters)**", "", ""),
-            ("Pocket height (camera 30.5 direction)", g["ph"], "MINI_H + 2 CLEAR"),
-            ("Pocket depth, back wall to lip underside (camera 26.5 direction)", g["pd"], "MINI_D + 2 CLEAR"),
-            ("Pocket length, end wall to open end (camera 124.5 direction)", g["pl"], "MINI_L + 2 CLEAR"),
+            ("Pocket height (camera body 26.6 direction, image up)", g["ph"], "MINI_H + 2 CLEAR"),
+            ("Pocket depth, back wall to lip underside (camera body 14.45 direction)", g["pd"], "MINI_D + 2 CLEAR"),
+            ("Pocket length, end wall to open end (camera body 125.2 direction)", g["pl"], "MINI_L + 2 CLEAR"),
             ("Window between the lips", g["window"], "ph - 2 LIP_W"),
             ("Lip width (each)", B.LIP_W, "LIP_W"),
             ("Lip thickness", B.LIP_T, "LIP_T"),
@@ -410,7 +417,8 @@ def table(out: str, F: dict) -> None:
             ("Clamp hole diameter (M3 self-tapping, both long walls)", B.CLAMP_D, "CLAMP_D"),
             ("Clamp hole axis from the open end", g["pl"] / 2, "pl / 2"),
             ("Clamp hole axis from the outer back face", B.BACK + g["pd"] / 2, "BACK + pd / 2"),
-            ("ZED Mini nominal length / height / depth", f"{B.MINI_L:g} / {B.MINI_H:g} / {B.MINI_D:g}", "MINI_L, MINI_H, MINI_D (Stereolabs spec)"),
+            ("ZED Mini body length / height / depth", f"{B.MINI_L:g} / {B.MINI_H:g} / {B.MINI_D:g}", "MINI_L, MINI_H, MINI_D (Stereolabs STEP; calipers 26.65 x 14.45)"),
+            ("Lens pods: diameter / protrusion beyond the body face", f"{B.POD_D:g} / {B.POD_H:g}", "POD_D, POD_H (STEP); clear of the window by 1.6 per side"),
             ("**Franka block (Generic_Camera_Mount.step, not our code)**", "", ""),
             ("Overall x (outboard face to tongue tip)", F["tongue_x"] - F["out_x"], "STEP"),
             ("Outboard face to hand-side face", F["face_x"] - F["out_x"], "STEP"),

@@ -13,17 +13,21 @@ M6x12 flange screws is replaced by an **M6x28 ST 8.8** through the block's bore 
 side), torque per the Franka Hand manual. The block's 1/4"-20 camera face is covered by our cradle. Franka's block
 frame: +z toward the fingers, z = 0 at the underside of the hand's base ring (hand frame z_hand = z_block + 10 mm).
 
-**Camera:** ZED Mini (124.5 x 30.5 x 26.5 mm) in a cradle, baseline along the finger axis, optical axis tilted 30 deg
+**Camera:** ZED Mini (body 125.2 x 26.6 x 14.45 mm plus two Ø19 lens pods standing 15.8 mm proud of the front face, from
+Stereolabs' STEP at stereolabs.com/3dmodels; the spec sheet's 124.5 x 30.5 x 26.5 counts the pods in the 30.5; Ende's
+calipers on the casing 26.65 x 14.45) in a cradle, baseline along the finger axis, optical axis tilted 30 deg
 from the approach axis toward the hand axis; camera centre 62 mm outboard of the hand axis, 48 mm below the flange
 face. Fingertips (TCP, 103 mm below the flange) are 83 mm from the camera and 18 deg below the image centre: row
 283 of a 360-row image, with an object 5 cm beyond the fingertips at the image centre and the table at row 89 when
 the gripper is 20 cm up; the optical axis crosses the gripper axis 52 mm beyond the fingertips. The hand body and the
-finger carriages are outside the field of view. The lowest point of the part is 32 mm above the fingertips.
+finger carriages are outside the field of view. The lowest point of the part (a lens pod) is 31 mm above the fingertips.
 (2026-12-02, two revisions on Ende's review of the side view: cradle lowered 20 mm from hand z 28, where it sat up
 at the flange and the hand body filled the top of the image; tilt 25 -> 30 deg, at 25 the fingertips sat at row 314,
 the bottom eighth. 35 deg would put them at row 253 and the table at row 58; at 40 the hand body enters the frame.
 The ZED Mini's stereo depth starts at 0.1 m, so the fingertips have RGB but no depth; the VLAs use RGB only.) The
-cradle is a slide-in C-channel like the casing one of the lab's Minis came in (snug fit there): back wall,
+cradle is a slide-in C-channel like the casing one of the lab's Minis came in (snug fit there; pocket 125.8 x 27.2 x 15.05,
+the pods pass through the 22.2 mm window between the lips with 1.6 mm to spare; until 2026-12-02 the pocket was cut for
+the spec-sheet box, 4 mm too tall and 12 mm too deep, caught by Ende's calipers): back wall,
 two 4 mm long walls, 2 mm lips over the camera's front edges, open at one end, a 13 x 9 mm cable notch in the other
 end wall so the USB-C plug can face either way. Pocket clearance 0.3 mm per side. One **M3** clamp screw through the
 2.5 mm hole in a long wall at mid-length (self-tapping, camera mid-depth) presses the camera against the opposite wall.
@@ -36,7 +40,7 @@ only overhang inside the camera pocket is the two 2.5 mm lips, which bridge with
 at 25-30 deg with its back face as a ceiling 7-45 mm up: supports go under it (tree supports, auto, everywhere; that
 face is cosmetic). Check the slicer preview and put a support blocker in the pocket if anything grows there. The
 earlier advice "flat cradle face down" was wrong: that pose rests on one gusset corner and the block pokes 14 mm
-below the cradle's back plane. 73.2 x 128.1 x 68.8 mm, 169 cm3: ~215 g solid, ~150 g at 50% infill; camera 63 g.
+below the cradle's back plane. 68.5 x 128.8 x 62.6 mm, 163 cm3: ~207 g solid, ~145 g at 50% infill; camera 63 g.
 
 **What the station photos (2026-12-01, `scratch/IMG_54*.jpg`, not in git) showed:** the current D405 hangs on a yellow
 printed L-bracket (an NT print) seated in the recess of the hand's broad face, held by one vertical socket screw up
@@ -48,7 +52,7 @@ The D405 sits below the hand's lower edge pointing straight down, which is why n
 broad face at z 20-30 mm; the real FR3 hand has a recess there (the yellow bracket sits in it), and Franka's mount is
 proven on this hand, so the block is trusted over the mesh. The camera aim therefore carries a few
 degrees of uncertainty; recalibrate the wrist extrinsics (`calibrate.py`) after mounting, and update the hand/TCP
-mass in Desk (+~215 g off-axis) if the controller complains.
+mass in Desk (+~210 g off-axis) if the controller complains.
 
 **Caliper check before printing (`drawing.py`, 2026-12-02):** `drawing_cradle_section.svg`, `drawing_cradle_side.svg` and
 `drawing_block.svg` (PNG copies alongside) are exact B-rep sections with dimension lines; `dimensions.md` lists every

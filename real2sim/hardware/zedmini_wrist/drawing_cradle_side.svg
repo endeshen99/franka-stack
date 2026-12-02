@@ -2,63 +2,65 @@
 <rect width="1600" height="1100" fill="white"/>
 <text x="16" y="26" font-size="17" font-weight="bold" fill="#1b1b1b" font-family="Helvetica, Arial, sans-serif">Cradle side section along the length (local Y = 0, through the cable notch) and the closed end. Values from bracket.py (mm).</text>
 <polyline points="260.00,470.00 260.00,426.80" fill="none" stroke="#1b1b1b" stroke-width="1.6" stroke-linejoin="round"/>
-<polyline points="1182.32,470.00 260.00,470.00" fill="none" stroke="#1b1b1b" stroke-width="1.6" stroke-linejoin="round"/>
+<polyline points="1187.36,470.00 260.00,470.00" fill="none" stroke="#1b1b1b" stroke-width="1.6" stroke-linejoin="round"/>
 <polyline points="281.60,426.80 260.00,426.80" fill="none" stroke="#1b1b1b" stroke-width="1.6" stroke-linejoin="round"/>
-<polyline points="260.00,362.00 260.00,224.48" fill="none" stroke="#1b1b1b" stroke-width="1.6" stroke-linejoin="round"/>
+<polyline points="260.00,362.00 260.00,311.24" fill="none" stroke="#1b1b1b" stroke-width="1.6" stroke-linejoin="round"/>
 <polyline points="281.60,362.00 260.00,362.00" fill="none" stroke="#1b1b1b" stroke-width="1.6" stroke-linejoin="round"/>
-<polyline points="281.60,224.48 260.00,224.48" fill="none" stroke="#1b1b1b" stroke-width="1.6" stroke-linejoin="round"/>
-<polyline points="281.60,362.00 281.60,224.48" fill="none" stroke="#1b1b1b" stroke-width="1.6" stroke-linejoin="round"/>
-<polyline points="1182.32,470.00 1182.32,434.00" fill="none" stroke="#1b1b1b" stroke-width="1.6" stroke-linejoin="round"/>
+<polyline points="281.60,311.24 260.00,311.24" fill="none" stroke="#1b1b1b" stroke-width="1.6" stroke-linejoin="round"/>
+<polyline points="281.60,362.00 281.60,311.24" fill="none" stroke="#1b1b1b" stroke-width="1.6" stroke-linejoin="round"/>
+<polyline points="1187.36,470.00 1187.36,434.00" fill="none" stroke="#1b1b1b" stroke-width="1.6" stroke-linejoin="round"/>
 <polyline points="281.60,434.00 281.60,426.80" fill="none" stroke="#1b1b1b" stroke-width="1.6" stroke-linejoin="round"/>
-<polyline points="1182.32,434.00 281.60,434.00" fill="none" stroke="#1b1b1b" stroke-width="1.6" stroke-linejoin="round"/>
-<polygon points="283.76,431.84 1180.16,431.84 1180.16,241.04 283.76,241.04" fill="none" stroke="#8a8a8a" stroke-width="1.2" stroke-linejoin="round" stroke-dasharray="6,4"/>
-<text x="588.0" y="286.0" font-size="11" fill="#8a8a8a" text-anchor="middle" font-weight="normal" font-family="Helvetica, Arial, sans-serif">ZED Mini 124.5 long (nominal), slides in from the open end (right)</text>
-<circle cx="731.96" cy="336.44" r="9.00" fill="none" stroke="#1f5fbf" stroke-width="1.0" stroke-dasharray="3,2"/>
-<polyline points="740.96,327.44 861.56,480.44" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
-<polygon points="740.96,327.44 746.32,330.85 743.03,333.45" fill="#1f5fbf"/>
-<text x="865.6" y="484.4" font-size="11" fill="#1f5fbf" text-anchor="start" font-weight="normal" font-family="Helvetica, Arial, sans-serif">Ø2.5 clamp hole, axis along Y (hidden), at mid-length of the pocket</text>
+<polyline points="1187.36,434.00 281.60,434.00" fill="none" stroke="#1b1b1b" stroke-width="1.6" stroke-linejoin="round"/>
+<polygon points="283.76,431.84 1185.20,431.84 1185.20,327.80 283.76,327.80" fill="none" stroke="#8a8a8a" stroke-width="1.2" stroke-linejoin="round" stroke-dasharray="6,4"/>
+<polygon points="502.28,327.80 639.08,327.80 639.08,214.04 502.28,214.04" fill="none" stroke="#8a8a8a" stroke-width="1.0" stroke-linejoin="round" stroke-dasharray="3,3"/>
+<polygon points="955.88,327.80 1092.68,327.80 1092.68,214.04 955.88,214.04" fill="none" stroke="#8a8a8a" stroke-width="1.0" stroke-linejoin="round" stroke-dasharray="3,3"/>
+<text x="792.1" y="358.2" font-size="11" fill="#8a8a8a" text-anchor="middle" font-weight="normal" font-family="Helvetica, Arial, sans-serif">ZED Mini body 125.2 long (Stereolabs STEP), slides in from the open end (right); lens pods Ø19 at -22.75 and 40.25 from the body centre (baseline 63)</text>
+<circle cx="734.48" cy="379.82" r="9.00" fill="none" stroke="#1f5fbf" stroke-width="1.0" stroke-dasharray="3,2"/>
+<polyline points="743.48,370.82 864.08,523.82" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
+<polygon points="743.48,370.82 748.84,374.23 745.55,376.83" fill="#1f5fbf"/>
+<text x="868.1" y="527.8" font-size="11" fill="#1f5fbf" text-anchor="start" font-weight="normal" font-family="Helvetica, Arial, sans-serif">Ø2.5 clamp hole, axis along Y (hidden), at mid-length of the pocket</text>
 <polyline points="260.00,474.32 260.00,545.60" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
-<polyline points="1182.32,474.32 1182.32,545.60" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
-<polyline points="260.00,534.80 1182.32,534.80" fill="none" stroke="#1f5fbf" stroke-width="1.0" stroke-linejoin="round"/>
+<polyline points="1187.36,474.32 1187.36,545.60" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
+<polyline points="260.00,534.80 1187.36,534.80" fill="none" stroke="#1f5fbf" stroke-width="1.0" stroke-linejoin="round"/>
 <polygon points="260.00,534.80 267.00,532.35 267.00,537.25" fill="#1f5fbf"/>
-<polygon points="1182.32,534.80 1175.32,537.25 1175.32,532.35" fill="#1f5fbf"/>
-<text x="721.2" y="525.4" font-size="11" fill="#1f5fbf" text-anchor="middle" font-weight="bold" font-family="Helvetica, Arial, sans-serif">128.1 overall length</text>
-<polyline points="281.60,220.16 281.60,170.48" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
-<polyline points="1182.32,220.16 1182.32,170.48" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
-<polyline points="281.60,181.28 1182.32,181.28" fill="none" stroke="#1f5fbf" stroke-width="1.0" stroke-linejoin="round"/>
-<polygon points="281.60,181.28 288.60,178.83 288.60,183.73" fill="#1f5fbf"/>
-<polygon points="1182.32,181.28 1175.32,183.73 1175.32,178.83" fill="#1f5fbf"/>
-<text x="732.0" y="171.9" font-size="11" fill="#1f5fbf" text-anchor="middle" font-weight="bold" font-family="Helvetica, Arial, sans-serif">125.1 pocket length (= 124.5 + 2 x 0.3), open end</text>
-<polyline points="260.00,220.16 260.00,98.48" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
-<polyline points="281.60,220.16 281.60,98.48" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
-<polyline points="260.00,109.28 281.60,109.28" fill="none" stroke="#1f5fbf" stroke-width="1.0" stroke-linejoin="round"/>
-<polygon points="260.00,109.28 253.00,111.73 253.00,106.83" fill="#1f5fbf"/>
-<polygon points="281.60,109.28 288.60,106.83 288.60,111.73" fill="#1f5fbf"/>
-<text x="270.8" y="99.9" font-size="11" fill="#1f5fbf" text-anchor="middle" font-weight="bold" font-family="Helvetica, Arial, sans-serif">3.0 end wall</text>
-<polyline points="1186.64,470.00 1265.12,470.00" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
-<polyline points="1186.64,224.48 1265.12,224.48" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
-<polyline points="1254.32,470.00 1254.32,224.48" fill="none" stroke="#1f5fbf" stroke-width="1.0" stroke-linejoin="round"/>
-<polygon points="1254.32,470.00 1251.87,463.00 1256.77,463.00" fill="#1f5fbf"/>
-<polygon points="1254.32,224.48 1256.77,231.48 1251.87,231.48" fill="#1f5fbf"/>
-<text x="1245.0" y="347.2" font-size="11" fill="#1f5fbf" text-anchor="middle" font-weight="bold" font-family="Helvetica, Arial, sans-serif" transform="rotate(-90.0 1245.0 347.2)">34.1</text>
-<polyline points="1186.64,470.00 1351.52,470.00" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
-<polyline points="1186.64,434.00 1351.52,434.00" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
-<polyline points="1340.72,470.00 1340.72,434.00" fill="none" stroke="#1f5fbf" stroke-width="1.0" stroke-linejoin="round"/>
-<polygon points="1340.72,470.00 1338.27,463.00 1343.17,463.00" fill="#1f5fbf"/>
-<polygon points="1340.72,434.00 1343.17,441.00 1338.27,441.00" fill="#1f5fbf"/>
-<text x="1331.4" y="452.0" font-size="11" fill="#1f5fbf" text-anchor="middle" font-weight="bold" font-family="Helvetica, Arial, sans-serif" transform="rotate(-90.0 1331.4 452.0)">5.0 back wall</text>
-<polyline points="1186.64,238.88 1351.52,238.88" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
-<polyline points="1186.64,224.48 1351.52,224.48" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
-<polyline points="1340.72,238.88 1340.72,224.48" fill="none" stroke="#1f5fbf" stroke-width="1.0" stroke-linejoin="round"/>
-<polygon points="1340.72,238.88 1343.17,245.88 1338.27,245.88" fill="#1f5fbf"/>
-<polygon points="1340.72,224.48 1338.27,217.48 1343.17,217.48" fill="#1f5fbf"/>
-<text x="1331.4" y="231.7" font-size="11" fill="#1f5fbf" text-anchor="middle" font-weight="bold" font-family="Helvetica, Arial, sans-serif" transform="rotate(-90.0 1331.4 231.7)">2.0 lip</text>
+<polygon points="1187.36,534.80 1180.36,537.25 1180.36,532.35" fill="#1f5fbf"/>
+<text x="723.7" y="525.4" font-size="11" fill="#1f5fbf" text-anchor="middle" font-weight="bold" font-family="Helvetica, Arial, sans-serif">128.8 overall length</text>
+<polyline points="281.60,306.92 281.60,257.24" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
+<polyline points="1187.36,306.92 1187.36,257.24" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
+<polyline points="281.60,268.04 1187.36,268.04" fill="none" stroke="#1f5fbf" stroke-width="1.0" stroke-linejoin="round"/>
+<polygon points="281.60,268.04 288.60,265.59 288.60,270.49" fill="#1f5fbf"/>
+<polygon points="1187.36,268.04 1180.36,270.49 1180.36,265.59" fill="#1f5fbf"/>
+<text x="734.5" y="258.7" font-size="11" fill="#1f5fbf" text-anchor="middle" font-weight="bold" font-family="Helvetica, Arial, sans-serif">125.8 pocket length (= 125.2 + 2 x 0.3), open end</text>
+<polyline points="260.00,306.92 260.00,185.24" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
+<polyline points="281.60,306.92 281.60,185.24" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
+<polyline points="260.00,196.04 281.60,196.04" fill="none" stroke="#1f5fbf" stroke-width="1.0" stroke-linejoin="round"/>
+<polygon points="260.00,196.04 253.00,198.49 253.00,193.59" fill="#1f5fbf"/>
+<polygon points="281.60,196.04 288.60,193.59 288.60,198.49" fill="#1f5fbf"/>
+<text x="270.8" y="186.7" font-size="11" fill="#1f5fbf" text-anchor="middle" font-weight="bold" font-family="Helvetica, Arial, sans-serif">3.0 end wall</text>
+<polyline points="1191.68,470.00 1270.16,470.00" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
+<polyline points="1191.68,311.24 1270.16,311.24" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
+<polyline points="1259.36,470.00 1259.36,311.24" fill="none" stroke="#1f5fbf" stroke-width="1.0" stroke-linejoin="round"/>
+<polygon points="1259.36,470.00 1256.91,463.00 1261.81,463.00" fill="#1f5fbf"/>
+<polygon points="1259.36,311.24 1261.81,318.24 1256.91,318.24" fill="#1f5fbf"/>
+<text x="1250.0" y="390.6" font-size="11" fill="#1f5fbf" text-anchor="middle" font-weight="bold" font-family="Helvetica, Arial, sans-serif" transform="rotate(-90.0 1250.0 390.6)">22.0</text>
+<polyline points="1191.68,470.00 1356.56,470.00" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
+<polyline points="1191.68,434.00 1356.56,434.00" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
+<polyline points="1345.76,470.00 1345.76,434.00" fill="none" stroke="#1f5fbf" stroke-width="1.0" stroke-linejoin="round"/>
+<polygon points="1345.76,470.00 1343.31,463.00 1348.21,463.00" fill="#1f5fbf"/>
+<polygon points="1345.76,434.00 1348.21,441.00 1343.31,441.00" fill="#1f5fbf"/>
+<text x="1336.4" y="452.0" font-size="11" fill="#1f5fbf" text-anchor="middle" font-weight="bold" font-family="Helvetica, Arial, sans-serif" transform="rotate(-90.0 1336.4 452.0)">5.0 back wall</text>
+<polyline points="1191.68,325.64 1356.56,325.64" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
+<polyline points="1191.68,311.24 1356.56,311.24" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
+<polyline points="1345.76,325.64 1345.76,311.24" fill="none" stroke="#1f5fbf" stroke-width="1.0" stroke-linejoin="round"/>
+<polygon points="1345.76,325.64 1348.21,332.64 1343.31,332.64" fill="#1f5fbf"/>
+<polygon points="1345.76,311.24 1343.31,304.24 1348.21,304.24" fill="#1f5fbf"/>
+<text x="1336.4" y="318.4" font-size="11" fill="#1f5fbf" text-anchor="middle" font-weight="bold" font-family="Helvetica, Arial, sans-serif" transform="rotate(-90.0 1336.4 318.4)">2.0 lip</text>
 <polyline points="281.60,429.68 281.60,394.40" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
-<polyline points="731.96,429.68 731.96,394.40" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
-<polyline points="281.60,405.20 731.96,405.20" fill="none" stroke="#1f5fbf" stroke-width="1.0" stroke-linejoin="round"/>
+<polyline points="734.48,429.68 734.48,394.40" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
+<polyline points="281.60,405.20 734.48,405.20" fill="none" stroke="#1f5fbf" stroke-width="1.0" stroke-linejoin="round"/>
 <polygon points="281.60,405.20 288.60,402.75 288.60,407.65" fill="#1f5fbf"/>
-<polygon points="731.96,405.20 724.96,407.65 724.96,402.75" fill="#1f5fbf"/>
-<text x="506.8" y="414.6" font-size="11" fill="#1f5fbf" text-anchor="middle" font-weight="bold" font-family="Helvetica, Arial, sans-serif">62.55 to the hole axis</text>
+<polygon points="734.48,405.20 727.48,407.65 727.48,402.75" fill="#1f5fbf"/>
+<text x="508.0" y="414.6" font-size="11" fill="#1f5fbf" text-anchor="middle" font-weight="bold" font-family="Helvetica, Arial, sans-serif">62.90 to the hole axis</text>
 <polyline points="255.68,426.80 177.20,426.80" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
 <polyline points="255.68,362.00 177.20,362.00" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
 <polyline points="188.00,426.80 188.00,362.00" fill="none" stroke="#1f5fbf" stroke-width="1.0" stroke-linejoin="round"/>
@@ -75,43 +77,43 @@
 <polygon points="270.80,394.40 271.06,388.05 274.96,389.60" fill="#1f5fbf"/>
 <text x="350.4" y="207.6" font-size="11" fill="#1f5fbf" text-anchor="start" font-weight="normal" font-family="Helvetica, Arial, sans-serif">cable notch through the end wall: 13 wide (Y) x 9 tall (Z), 1 above the pocket back</text>
 <text x="16.0" y="560.0" font-size="12" fill="#444444" text-anchor="start" font-weight="normal" font-family="Helvetica, Arial, sans-serif">Local Z (optical axis) is up: lips at the top, back wall at the bottom.</text>
-<polyline points="1431.52,764.48 1431.52,1010.00" fill="none" stroke="#1b1b1b" stroke-width="1.6" stroke-linejoin="round"/>
-<polyline points="1431.52,764.48 1150.00,764.48" fill="none" stroke="#1b1b1b" stroke-width="1.6" stroke-linejoin="round"/>
-<polyline points="1431.52,1010.00 1150.00,1010.00" fill="none" stroke="#1b1b1b" stroke-width="1.6" stroke-linejoin="round"/>
-<polyline points="1150.00,764.48 1150.00,1010.00" fill="none" stroke="#1b1b1b" stroke-width="1.6" stroke-linejoin="round"/>
-<polyline points="1337.56,966.80 1243.96,966.80" fill="none" stroke="#1b1b1b" stroke-width="1.6" stroke-linejoin="round"/>
-<polyline points="1337.56,902.00 1337.56,966.80" fill="none" stroke="#1b1b1b" stroke-width="1.6" stroke-linejoin="round"/>
-<polyline points="1243.96,902.00 1243.96,966.80" fill="none" stroke="#1b1b1b" stroke-width="1.6" stroke-linejoin="round"/>
-<polyline points="1337.56,902.00 1243.96,902.00" fill="none" stroke="#1b1b1b" stroke-width="1.6" stroke-linejoin="round"/>
-<text x="1290.8" y="735.7" font-size="11" fill="#1b1b1b" text-anchor="middle" font-weight="normal" font-family="Helvetica, Arial, sans-serif">closed end, from outside</text>
+<polyline points="1403.44,851.24 1403.44,1010.00" fill="none" stroke="#1b1b1b" stroke-width="1.6" stroke-linejoin="round"/>
+<polyline points="1403.44,851.24 1150.00,851.24" fill="none" stroke="#1b1b1b" stroke-width="1.6" stroke-linejoin="round"/>
+<polyline points="1403.44,1010.00 1150.00,1010.00" fill="none" stroke="#1b1b1b" stroke-width="1.6" stroke-linejoin="round"/>
+<polyline points="1150.00,851.24 1150.00,1010.00" fill="none" stroke="#1b1b1b" stroke-width="1.6" stroke-linejoin="round"/>
+<polyline points="1323.52,966.80 1229.92,966.80" fill="none" stroke="#1b1b1b" stroke-width="1.6" stroke-linejoin="round"/>
+<polyline points="1323.52,902.00 1323.52,966.80" fill="none" stroke="#1b1b1b" stroke-width="1.6" stroke-linejoin="round"/>
+<polyline points="1229.92,902.00 1229.92,966.80" fill="none" stroke="#1b1b1b" stroke-width="1.6" stroke-linejoin="round"/>
+<polyline points="1323.52,902.00 1229.92,902.00" fill="none" stroke="#1b1b1b" stroke-width="1.6" stroke-linejoin="round"/>
+<text x="1276.7" y="822.4" font-size="11" fill="#1b1b1b" text-anchor="middle" font-weight="normal" font-family="Helvetica, Arial, sans-serif">closed end, from outside</text>
 <polyline points="1150.00,1014.32 1150.00,1078.40" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
-<polyline points="1431.52,1014.32 1431.52,1078.40" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
-<polyline points="1150.00,1067.60 1431.52,1067.60" fill="none" stroke="#1f5fbf" stroke-width="1.0" stroke-linejoin="round"/>
+<polyline points="1403.44,1014.32 1403.44,1078.40" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
+<polyline points="1150.00,1067.60 1403.44,1067.60" fill="none" stroke="#1f5fbf" stroke-width="1.0" stroke-linejoin="round"/>
 <polygon points="1150.00,1067.60 1157.00,1065.15 1157.00,1070.05" fill="#1f5fbf"/>
-<polygon points="1431.52,1067.60 1424.52,1070.05 1424.52,1065.15" fill="#1f5fbf"/>
-<text x="1290.8" y="1058.2" font-size="11" fill="#1f5fbf" text-anchor="middle" font-weight="bold" font-family="Helvetica, Arial, sans-serif">39.1</text>
-<polyline points="1243.96,962.48 1243.96,927.20" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
-<polyline points="1337.56,962.48 1337.56,927.20" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
-<polyline points="1243.96,938.00 1337.56,938.00" fill="none" stroke="#1f5fbf" stroke-width="1.0" stroke-linejoin="round"/>
-<polygon points="1243.96,938.00 1250.96,935.55 1250.96,940.45" fill="#1f5fbf"/>
-<polygon points="1337.56,938.00 1330.56,940.45 1330.56,935.55" fill="#1f5fbf"/>
-<text x="1290.8" y="947.4" font-size="11" fill="#1f5fbf" text-anchor="middle" font-weight="bold" font-family="Helvetica, Arial, sans-serif">13.0 notch</text>
-<polyline points="1341.88,966.80 1377.16,966.80" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
-<polyline points="1341.88,902.00 1377.16,902.00" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
-<polyline points="1366.36,966.80 1366.36,902.00" fill="none" stroke="#1f5fbf" stroke-width="1.0" stroke-linejoin="round"/>
-<polygon points="1366.36,966.80 1363.91,959.80 1368.81,959.80" fill="#1f5fbf"/>
-<polygon points="1366.36,902.00 1368.81,909.00 1363.91,909.00" fill="#1f5fbf"/>
-<text x="1357.0" y="934.4" font-size="11" fill="#1f5fbf" text-anchor="middle" font-weight="bold" font-family="Helvetica, Arial, sans-serif" transform="rotate(-90.0 1357.0 934.4)">9.0</text>
-<polyline points="1435.84,1010.00 1499.92,1010.00" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
-<polyline points="1435.84,764.48 1499.92,764.48" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
-<polyline points="1489.12,1010.00 1489.12,764.48" fill="none" stroke="#1f5fbf" stroke-width="1.0" stroke-linejoin="round"/>
-<polygon points="1489.12,1010.00 1486.67,1003.00 1491.57,1003.00" fill="#1f5fbf"/>
-<polygon points="1489.12,764.48 1491.57,771.48 1486.67,771.48" fill="#1f5fbf"/>
-<text x="1479.8" y="887.2" font-size="11" fill="#1f5fbf" text-anchor="middle" font-weight="bold" font-family="Helvetica, Arial, sans-serif" transform="rotate(-90.0 1479.8 887.2)">34.1</text>
-<polyline points="1435.84,1010.00 1600.72,1010.00" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
-<polyline points="1435.84,966.80 1600.72,966.80" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
-<polyline points="1589.92,1010.00 1589.92,966.80" fill="none" stroke="#1f5fbf" stroke-width="1.0" stroke-linejoin="round"/>
-<polygon points="1589.92,1010.00 1587.47,1003.00 1592.37,1003.00" fill="#1f5fbf"/>
-<polygon points="1589.92,966.80 1592.37,973.80 1587.47,973.80" fill="#1f5fbf"/>
-<text x="1580.6" y="988.4" font-size="11" fill="#1f5fbf" text-anchor="middle" font-weight="bold" font-family="Helvetica, Arial, sans-serif" transform="rotate(-90.0 1580.6 988.4)">6.0</text>
+<polygon points="1403.44,1067.60 1396.44,1070.05 1396.44,1065.15" fill="#1f5fbf"/>
+<text x="1276.7" y="1058.2" font-size="11" fill="#1f5fbf" text-anchor="middle" font-weight="bold" font-family="Helvetica, Arial, sans-serif">35.2</text>
+<polyline points="1229.92,962.48 1229.92,927.20" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
+<polyline points="1323.52,962.48 1323.52,927.20" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
+<polyline points="1229.92,938.00 1323.52,938.00" fill="none" stroke="#1f5fbf" stroke-width="1.0" stroke-linejoin="round"/>
+<polygon points="1229.92,938.00 1236.92,935.55 1236.92,940.45" fill="#1f5fbf"/>
+<polygon points="1323.52,938.00 1316.52,940.45 1316.52,935.55" fill="#1f5fbf"/>
+<text x="1276.7" y="947.4" font-size="11" fill="#1f5fbf" text-anchor="middle" font-weight="bold" font-family="Helvetica, Arial, sans-serif">13.0 notch</text>
+<polyline points="1327.84,966.80 1363.12,966.80" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
+<polyline points="1327.84,902.00 1363.12,902.00" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
+<polyline points="1352.32,966.80 1352.32,902.00" fill="none" stroke="#1f5fbf" stroke-width="1.0" stroke-linejoin="round"/>
+<polygon points="1352.32,966.80 1349.87,959.80 1354.77,959.80" fill="#1f5fbf"/>
+<polygon points="1352.32,902.00 1354.77,909.00 1349.87,909.00" fill="#1f5fbf"/>
+<text x="1343.0" y="934.4" font-size="11" fill="#1f5fbf" text-anchor="middle" font-weight="bold" font-family="Helvetica, Arial, sans-serif" transform="rotate(-90.0 1343.0 934.4)">9.0</text>
+<polyline points="1407.76,1010.00 1471.84,1010.00" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
+<polyline points="1407.76,851.24 1471.84,851.24" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
+<polyline points="1461.04,1010.00 1461.04,851.24" fill="none" stroke="#1f5fbf" stroke-width="1.0" stroke-linejoin="round"/>
+<polygon points="1461.04,1010.00 1458.59,1003.00 1463.49,1003.00" fill="#1f5fbf"/>
+<polygon points="1461.04,851.24 1463.49,858.24 1458.59,858.24" fill="#1f5fbf"/>
+<text x="1451.7" y="930.6" font-size="11" fill="#1f5fbf" text-anchor="middle" font-weight="bold" font-family="Helvetica, Arial, sans-serif" transform="rotate(-90.0 1451.7 930.6)">22.0</text>
+<polyline points="1407.76,1010.00 1572.64,1010.00" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
+<polyline points="1407.76,966.80 1572.64,966.80" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
+<polyline points="1561.84,1010.00 1561.84,966.80" fill="none" stroke="#1f5fbf" stroke-width="1.0" stroke-linejoin="round"/>
+<polygon points="1561.84,1010.00 1559.39,1003.00 1564.29,1003.00" fill="#1f5fbf"/>
+<polygon points="1561.84,966.80 1564.29,973.80 1559.39,973.80" fill="#1f5fbf"/>
+<text x="1552.5" y="988.4" font-size="11" fill="#1f5fbf" text-anchor="middle" font-weight="bold" font-family="Helvetica, Arial, sans-serif" transform="rotate(-90.0 1552.5 988.4)">6.0</text>
 </svg>

@@ -22,7 +22,12 @@ import os
 
 import cadquery as cq
 
-MINI_L, MINI_H, MINI_D = 124.5, 30.5, 26.5   # ZED Mini: length (baseline axis), height, depth (along the optical axis)
+# ZED Mini body, from Stereolabs' STEP (stereolabs.com/3dmodels, "ZED Mini.step"): length (baseline axis), height
+# (image up), depth (along the optical axis). The spec sheet's 124.5 x 30.5 x 26.5 counts the two lens pods in the
+# 30.5. Ende's calipers on the casing that fits the camera: 26.65 x 14.45 (2026-12-02). Until then the cradle was cut
+# for a 30.5 x 26.5 box, i.e. 4 mm too tall and 12 mm too deep.
+MINI_L, MINI_H, MINI_D = 125.2, 26.6, 14.45
+POD_D, POD_H, POD_X = 19.0, 15.8, (-22.75, 40.25)   # lens pods on the front face: diameter, protrusion, centres along X from the body centre
 CLEAR = 0.3                                   # pocket clearance per side
 BACK, END_WALL, TOP_WALL = 5.0, 3.0, 4.0      # cradle walls: behind the camera, at its closed end, along its long edges
 LIP_W, LIP_T = 2.5, 2.0                       # front lips over the camera's long edges (width across Y, thickness along Z)
@@ -36,6 +41,14 @@ def camera_frame(tilt_deg, cam_x, cam_z):
         w = w.rotate((0, 0, 0), (0, 1, 0), tilt_deg)    # tilt the optical axis toward +x (the hand axis)
         return w.translate((cam_x, 0, cam_z))
     return place
+
+
+def camera_body():
+    """The ZED Mini in the local frame (origin = body centre, Z = optical axis): slab body + two lens pods."""
+    body = cq.Workplane("XY").box(MINI_L, MINI_H, MINI_D).edges("|Y").fillet(5.0)
+    for x in POD_X:
+        body = body.union(cq.Workplane("XY").center(x, 0).circle(POD_D / 2).extrude(POD_H).translate((0, 0, MINI_D / 2)))
+    return body
 
 
 def local_point(tilt_deg, cam_x, cam_z, X, Y, Z):
@@ -96,7 +109,8 @@ def report(tilt_deg, cam_x, cam_z):
     print(f"camera centre block=({cam_x:.0f}, 0, {cam_z:.0f}) = hand z {cam_z + 10:.0f}; tilt {tilt_deg:.0f} deg; "
           f"fingertips {d:.0f} mm away, {off:.1f} deg below the image centre (vertical half-FOV 30 deg)")
     for name, (X, Y, Z) in {"front-top": (0, MINI_H / 2 + TOP_WALL, MINI_D / 2 + LIP_T), "front-bottom": (0, -MINI_H / 2 - TOP_WALL, MINI_D / 2 + LIP_T),
-                            "back-top": (0, MINI_H / 2 + TOP_WALL, -MINI_D / 2 - BACK), "back-bottom": (0, -MINI_H / 2 - TOP_WALL, -MINI_D / 2 - BACK)}.items():
+                            "back-top": (0, MINI_H / 2 + TOP_WALL, -MINI_D / 2 - BACK), "back-bottom": (0, -MINI_H / 2 - TOP_WALL, -MINI_D / 2 - BACK),
+                            "pod front-bot": (0, -POD_D / 2, MINI_D / 2 + POD_H)}.items():
         x, y, z = local_point(tilt_deg, cam_x, cam_z, X, Y, Z)
         print(f"  cradle {name:12s}: block x {x:6.1f} z {z:6.1f}  (hand z {z + 10:6.1f})")
 
@@ -119,6 +133,11 @@ def main():
     bb = bracket.val().BoundingBox(); v = bracket.val().Volume() / 1000
     print(f"{p}: {bb.xlen:.1f} x {bb.ylen:.1f} x {bb.zlen:.1f} mm, {v:.1f} cm3 (~{v * 1.27:.0f} g PETG solid), "
           f"{len(bracket.solids().vals())} solid(s)")
+    cam = camera_frame(a.tilt, a.cam_x, a.cam_z)(camera_body())
+    hit = bracket.intersect(cam).val().Volume() / 1000
+    low = max(bracket.val().BoundingBox().zmax, cam.val().BoundingBox().zmax)
+    print(f"camera/bracket intersection {hit:.2f} cm3 (0 = the camera sits in the pocket with clearance); lowest point of bracket+camera "
+          f"{93.4 - low:.0f} mm above the fingertips")
 
 
 if __name__ == "__main__":

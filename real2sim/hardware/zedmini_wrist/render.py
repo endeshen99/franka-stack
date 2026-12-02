@@ -119,7 +119,7 @@ def side_view(tilt, cam_x, cam_z, bracket_tris, hand_tris, title, scale=4.0) -> 
     v.add_mesh(hand_tris, (175, 180, 188), alpha=255)
     v.add_mesh(bracket_tris, (36, 87, 184))
     import cadquery as cq
-    cam = B.camera_frame(tilt, cam_x, cam_z)(cq.Workplane("XY").box(B.MINI_L, B.MINI_H, B.MINI_D))
+    cam = B.camera_frame(tilt, cam_x, cam_z)(B.camera_body())
     v.add_mesh(mesh_triangles(cam), (70, 70, 75), alpha=150)
     v.flush()
     lp = lambda X, Y, Z: B.local_point(tilt, cam_x, cam_z, X, Y, Z)  # noqa: E731
@@ -149,7 +149,7 @@ def oblique_view(tilt, cam_x, cam_z, bracket_tris, hand_tris) -> Image.Image:
     v.add_mesh(hand_tris, (175, 180, 188), alpha=255)
     v.add_mesh(bracket_tris, (36, 87, 184))
     import cadquery as cq
-    cam = B.camera_frame(tilt, cam_x, cam_z)(cq.Workplane("XY").box(B.MINI_L, B.MINI_H, B.MINI_D))
+    cam = B.camera_frame(tilt, cam_x, cam_z)(B.camera_body())
     v.add_mesh(mesh_triangles(cam), (70, 70, 75), alpha=150)
     v.flush()
     v.dot((0, 0, FINGERTIP_Z), (20, 150, 70), 6)

@@ -7,25 +7,26 @@ Check the cradle rows against the casing the Mini fits in (pocket, lips, window:
 | Dimension | Design (mm) | Source | Measured (mm) |
 |---|---|---|---|
 | **Cradle (bracket.py parameters)** |  |  | |
-| Pocket height (camera 30.5 direction) | 31.1 | MINI_H + 2 CLEAR | |
-| Pocket depth, back wall to lip underside (camera 26.5 direction) | 27.1 | MINI_D + 2 CLEAR | |
-| Pocket length, end wall to open end (camera 124.5 direction) | 125.1 | MINI_L + 2 CLEAR | |
-| Window between the lips | 26.1 | ph - 2 LIP_W | |
+| Pocket height (camera body 26.6 direction, image up) | 27.2 | MINI_H + 2 CLEAR | |
+| Pocket depth, back wall to lip underside (camera body 14.45 direction) | 15.05 | MINI_D + 2 CLEAR | |
+| Pocket length, end wall to open end (camera body 125.2 direction) | 125.8 | MINI_L + 2 CLEAR | |
+| Window between the lips | 22.2 | ph - 2 LIP_W | |
 | Lip width (each) | 2.5 | LIP_W | |
 | Lip thickness | 2.0 | LIP_T | |
 | Back wall | 5.0 | BACK | |
 | Long walls (each) | 4.0 | TOP_WALL | |
 | End wall (closed end) | 3.0 | END_WALL | |
-| Outer height | 39.1 | ph + 2 TOP_WALL | |
-| Outer depth | 34.1 | BACK + pd + LIP_T | |
-| Outer length | 128.1 | pl + END_WALL | |
+| Outer height | 35.2 | ph + 2 TOP_WALL | |
+| Outer depth | 22.05 | BACK + pd + LIP_T | |
+| Outer length | 128.8 | pl + END_WALL | |
 | Cable notch width (Y) | 13.0 | NOTCH_W | |
 | Cable notch height (Z) | 9.0 | NOTCH_H | |
 | Cable notch, outer back face to notch bottom | 6.0 | BACK + NOTCH_UP | |
 | Clamp hole diameter (M3 self-tapping, both long walls) | 2.5 | CLAMP_D | |
-| Clamp hole axis from the open end | 62.55 | pl / 2 | |
-| Clamp hole axis from the outer back face | 18.55 | BACK + pd / 2 | |
-| ZED Mini nominal length / height / depth | 124.5 / 30.5 / 26.5 | MINI_L, MINI_H, MINI_D (Stereolabs spec) | |
+| Clamp hole axis from the open end | 62.9 | pl / 2 | |
+| Clamp hole axis from the outer back face | 12.52 | BACK + pd / 2 | |
+| ZED Mini body length / height / depth | 125.2 / 26.6 / 14.45 | MINI_L, MINI_H, MINI_D (Stereolabs STEP; calipers 26.65 x 14.45) | |
+| Lens pods: diameter / protrusion beyond the body face | 19 / 15.8 | POD_D, POD_H (STEP); clear of the window by 1.6 per side | |
 | **Franka block (Generic_Camera_Mount.step, not our code)** |  |  | |
 | Overall x (outboard face to tongue tip) | 25.0 | STEP | |
 | Outboard face to hand-side face | 19.8 | STEP | |
