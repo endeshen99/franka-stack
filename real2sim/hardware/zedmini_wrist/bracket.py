@@ -13,8 +13,8 @@ with its baseline along y, optical axis = +z tilted by ``--tilt`` toward +x... n
 
     .venv312/bin/python real2sim/hardware/zedmini_wrist/bracket.py [--tilt 25] [--cam-x -58 --cam-z 18]
 
-Writes bracket.stl (block + cradle, one print) and cap.stl (clamps the camera's middle, 2x M3x10 into the cradle's
-top/bottom walls: heat-set inserts or self-tapping into 2.5 mm holes) next to this file.
+Writes bracket.stl (block + slide-in cradle, one print) next to this file. The camera slides in from the open end;
+one M3 clamp screw through the bottom wall (2.5 mm hole, self-tapping) holds it against the front lips.
 """
 import argparse
 import math
@@ -24,9 +24,8 @@ import cadquery as cq
 
 MINI_L, MINI_H, MINI_D = 124.5, 30.5, 26.5   # ZED Mini: length (baseline axis), height, depth (along the optical axis)
 CLEAR = 0.3                                   # pocket clearance per side
-BACK, END_WALL, TOP_WALL = 5.0, 3.0, 6.0      # cradle walls: behind the camera, at its ends, along its long edges
-RETAIN = 20.0                                 # how far the end/top walls reach along the camera's depth from its back
-CAP_W, CAP_T = 45.0, 3.0                      # cap: a bar over the camera's front between the two lenses
+BACK, END_WALL, TOP_WALL = 5.0, 3.0, 4.0      # cradle walls: behind the camera, at its closed end, along its long edges
+LIP_W, LIP_T = 2.5, 2.0                       # front lips over the camera's long edges (width across Y, thickness along Z)
 
 
 def camera_frame(tilt_deg, cam_x, cam_z):
@@ -46,40 +45,31 @@ def local_point(tilt_deg, cam_x, cam_z, X, Y, Z):
 
 
 def build(tilt_deg, cam_x, cam_z, franka_step):
+    """Bracket = Franka block + slide-in C-channel cradle (like the casing the ZED Mini in the lab came in):
+    back wall, two long walls, 2 mm lips over the camera's front edges; the camera slides in from the +X end
+    (open), the -X end wall has a cable notch so the USB-C plug can face either way. One M3 clamp screw through
+    the bottom wall (2.5 mm hole) holds the camera against the lips."""
     block = cq.importers.importStep(franka_step)
     place = camera_frame(tilt_deg, cam_x, cam_z)
-    pl, ph, pd = MINI_L + 2 * CLEAR, MINI_H + 2 * CLEAR, MINI_D + 2 * CLEAR          # pocket
-    zb = -(MINI_D / 2 + CLEAR)                                                       # pocket back plane (local Z)
-    # cradle body: a box from the back wall to RETAIN mm in front of the pocket back
-    body = cq.Workplane("XY").box(pl + 2 * END_WALL, ph + 2 * TOP_WALL, BACK + RETAIN, centered=(True, True, False)).translate((0, 0, zb - BACK))
-    pocket = cq.Workplane("XY").box(pl, ph, 80, centered=(True, True, False)).translate((0, 0, zb))
-    cradle = body.cut(pocket)
-    # end walls: keep only their back half, so the USB-C plug and cable at either end stay clear
-    endcut = cq.Workplane("XY").box(pl + 2 * END_WALL + 2, ph, 80, centered=(True, True, False)).translate((0, 0, zb + 9.0))
-    cradle = cradle.cut(endcut)
-    # cap screw holes down the top/bottom walls (2.5 mm, along Z) and the cap itself
-    yh = ph / 2 + TOP_WALL / 2
-    for sy in (-1, 1):
-        cradle = cradle.cut(cq.Workplane("XY").center(0, sy * yh).circle(1.25).extrude(40).translate((0, 0, zb - BACK + 8)))
-    zf = -zb                                                                          # camera front plane (local)
-    cap = cq.Workplane("XY").box(CAP_W, ph + 2 * TOP_WALL, CAP_T, centered=(True, True, False)).translate((0, 0, zf + CLEAR))
-    for sy in (-1, 1):
-        cap = cap.cut(cq.Workplane("XY").center(0, sy * yh).circle(1.7).extrude(20).translate((0, 0, zf - 1)))
-    # the walls' front edge sits at zb + BACK + RETAIN - BACK... = zb + RETAIN; the cap bridges from there to the
-    # camera front: give it legs down to the wall tops
-    legs = cq.Workplane("XY").box(CAP_W, ph + 2 * TOP_WALL, zf + CLEAR - (zb + RETAIN), centered=(True, True, False)).translate((0, 0, zb + RETAIN))
-    legs = legs.cut(cq.Workplane("XY").box(CAP_W + 2, ph, 80, centered=(True, True, False)).translate((0, 0, zb)))
-    cap = cap.union(legs)
-    for sy in (-1, 1):
-        cap = cap.cut(cq.Workplane("XY").center(0, sy * yh).circle(1.7).extrude(60).translate((0, 0, zb)))
-    cradle_p, cap_p = place(cradle), place(cap)
-    # gusset: fill between the block's -x face and the cradle, but never in front of the camera's lens plane
+    pl, ph, pd = MINI_L + 2 * CLEAR, MINI_H + 2 * CLEAR, MINI_D + 2 * CLEAR
+    zb, zf = -pd / 2, pd / 2                                   # pocket back / camera front planes (local Z)
+    outer_h, outer_d = ph + 2 * TOP_WALL, BACK + pd + LIP_T
+    body = cq.Workplane("XY").box(pl + END_WALL, outer_h, outer_d, centered=(False, True, False)).translate((-pl / 2 - END_WALL, 0, zb - BACK))
+    pocket = cq.Workplane("XY").box(pl + 1, ph, pd, centered=(False, True, False)).translate((-pl / 2, 0, zb))
+    # the front opening between the lips (lens span): everything in front of the camera face between |Y| < ph/2 - LIP_W
+    window = cq.Workplane("XY").box(pl + 1, ph - 2 * LIP_W, LIP_T + 1, centered=(False, True, False)).translate((-pl / 2, 0, zf))
+    notch = cq.Workplane("XY").box(END_WALL + 2, 13.0, 9.0, centered=(False, True, False)).translate((-pl / 2 - END_WALL - 1, 0, zb + 1.0))
+    cradle = body.cut(pocket).cut(window).cut(notch)
+    clamp = cq.Workplane("XZ").center(0, 0).circle(1.25).extrude(outer_h + 2, both=True)          # along Y through both long walls
+    cradle = cradle.cut(clamp.translate((0, 0, zb + pd / 2)))
+    cradle_p = place(cradle)
+    # gusset between the block's -x face and the cradle, never in front of the lens plane and never in the pocket
     gusset = cq.Workplane("XY").box(30, 60, 60, centered=(False, True, False)).translate((-70, 0, -7.5))
     front_halfspace = place(cq.Workplane("XY").box(400, 400, 200, centered=(True, True, False)).translate((0, 0, zf - 1.0)))
-    pocket_p = place(pocket)
-    gusset = gusset.cut(front_halfspace).cut(pocket_p)
+    slide = place(cq.Workplane("XY").box(pl + 80, ph, pd, centered=(False, True, False)).translate((-pl / 2, 0, zb)))   # the slide-in path too
+    gusset = gusset.cut(front_halfspace).cut(slide)
     bracket = block.union(gusset).union(cradle_p)
-    return bracket, cap_p
+    return bracket, None
 
 
 def report(tilt_deg, cam_x, cam_z):
@@ -89,7 +79,7 @@ def report(tilt_deg, cam_x, cam_z):
     d = math.hypot(*tip); off = math.degrees(math.acos((tip[0] * ax[0] + tip[1] * ax[1]) / d))
     print(f"camera centre block=({cam_x:.0f}, 0, {cam_z:.0f}) = hand z {cam_z + 10:.0f}; tilt {tilt_deg:.0f} deg; "
           f"fingertips {d:.0f} mm away, {off:.1f} deg below the image centre (vertical half-FOV 30 deg)")
-    for name, (X, Y, Z) in {"front-top": (0, MINI_H / 2 + TOP_WALL, MINI_D / 2), "front-bottom": (0, -MINI_H / 2 - TOP_WALL, MINI_D / 2),
+    for name, (X, Y, Z) in {"front-top": (0, MINI_H / 2 + TOP_WALL, MINI_D / 2 + LIP_T), "front-bottom": (0, -MINI_H / 2 - TOP_WALL, MINI_D / 2 + LIP_T),
                             "back-top": (0, MINI_H / 2 + TOP_WALL, -MINI_D / 2 - BACK), "back-bottom": (0, -MINI_H / 2 - TOP_WALL, -MINI_D / 2 - BACK)}.items():
         x, y, z = local_point(tilt_deg, cam_x, cam_z, X, Y, Z)
         print(f"  cradle {name:12s}: block x {x:6.1f} z {z:6.1f}  (hand z {z + 10:6.1f})")
@@ -105,10 +95,10 @@ def main():
     a = ap.parse_args()
     report(a.tilt, a.cam_x, a.cam_z)
     bracket, cap = build(a.tilt, a.cam_x, a.cam_z, a.franka_step)
-    for name, w in (("bracket", bracket), ("cap", cap)):
-        p = os.path.join(a.out, f"{name}.stl"); cq.exporters.export(w, p, tolerance=0.05)
-        bb = w.val().BoundingBox(); v = w.val().Volume() / 1000
-        print(f"{p}: {bb.xlen:.1f} x {bb.ylen:.1f} x {bb.zlen:.1f} mm, {v:.1f} cm3 (~{v * 1.27:.0f} g PETG solid)")
+    p = os.path.join(a.out, "bracket.stl"); cq.exporters.export(bracket, p, tolerance=0.05)
+    bb = bracket.val().BoundingBox(); v = bracket.val().Volume() / 1000
+    print(f"{p}: {bb.xlen:.1f} x {bb.ylen:.1f} x {bb.zlen:.1f} mm, {v:.1f} cm3 (~{v * 1.27:.0f} g PETG solid), "
+          f"{len(bracket.solids().vals())} solid(s)")
 
 
 if __name__ == "__main__":
