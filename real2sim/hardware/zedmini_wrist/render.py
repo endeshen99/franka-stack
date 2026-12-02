@@ -159,22 +159,24 @@ def oblique_view(tilt, cam_x, cam_z, bracket_tris, hand_tris) -> Image.Image:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--tilt", type=float, default=25.0)
+    ap.add_argument("--tilt", type=float, default=30.0)
     ap.add_argument("--cam-x", type=float, default=-62.0)
     ap.add_argument("--cam-z", type=float, default=38.0)
     ap.add_argument("--compare", type=float, default=None, help="also render the side view at this other cam-z (left panel)")
+    ap.add_argument("--compare-tilt", type=float, default=None, help="tilt of the comparison panel (default: the same tilt)")
     ap.add_argument("--out", default=HERE)
     a = ap.parse_args()
     step = os.path.join(HERE, "Generic_Camera_Mount.step")
     hand_tris = mesh_triangles(hand_envelope())
 
-    def tris_for(cz):
-        br, _ = B.build(a.tilt, a.cam_x, cz, step)
+    def tris_for(cz, tilt):
+        br, _ = B.build(tilt, a.cam_x, cz, step)
         return mesh_triangles(br)
-    new = tris_for(a.cam_z)
-    side = side_view(a.tilt, a.cam_x, a.cam_z, new, hand_tris, f"side view, cam-z {a.cam_z:g}" + (" (current)" if a.compare is not None else ""))
+    new = tris_for(a.cam_z, a.tilt)
+    side = side_view(a.tilt, a.cam_x, a.cam_z, new, hand_tris, f"side view, cam-z {a.cam_z:g}, tilt {a.tilt:g}" + (" (current)" if a.compare is not None else ""))
     if a.compare is not None:
-        old = side_view(a.tilt, a.cam_x, a.compare, tris_for(a.compare), hand_tris, f"side view, cam-z {a.compare:g} (before)")
+        ct = a.compare_tilt if a.compare_tilt is not None else a.tilt
+        old = side_view(ct, a.cam_x, a.compare, tris_for(a.compare, ct), hand_tris, f"side view, cam-z {a.compare:g}, tilt {ct:g} (before)")
         sheet = Image.new("RGB", (side.width * 2 + 20, side.height), (255, 255, 255))
         sheet.paste(old, (0, 0)); sheet.paste(side, (side.width + 20, 0))
         side = sheet

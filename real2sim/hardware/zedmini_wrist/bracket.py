@@ -87,7 +87,9 @@ def report(tilt_deg, cam_x, cam_z):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--tilt", type=float, default=25.0)
+    ap.add_argument("--tilt", type=float, default=30.0,
+                    help="optical axis from the approach axis toward the gripper axis [deg]. 25 until 2026-12-02 (fingertips at "
+                         "row 314 of 360); 30 puts them at row 283 with an object 5 cm beyond them at the image centre")
     ap.add_argument("--cam-x", type=float, default=-62.0)
     ap.add_argument("--cam-z", type=float, default=38.0,
                     help="camera centre along the hand axis, block frame (hand z = this + 10). 18 until 2026-12-02; "
