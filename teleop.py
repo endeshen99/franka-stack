@@ -2549,12 +2549,54 @@ def home_first(robot, tol_rad: float, dynamics: float = HOME_DYN, robot_dyn: Opt
     print("[teleop] homing...")
     t0 = time.time()
     try:
-        robot.home(blocking=True, dynamics=dynamics)
+        home_with_recovery(robot, dynamics, tol_rad)
     except Exception as exc:  # noqa: BLE001  (a reflex / error state must be reported, not raised through main)
         print(f"[teleop] home() FAILED after {time.time() - t0:.1f} s: {exc} -- recover in Desk / robot.recover() and retry")
         return 2
     print(f"[teleop] home() done in {time.time() - t0:.1f} s")
     return 0
+
+
+def wait_still(robot, timeout: float = 2.0, dq_max: float = 0.01) -> None:
+    """Wait until every joint is slower than ``dq_max`` rad/s (a JointMotion must start from standstill, or
+    libfranka's motion generator raises a discontinuity reflex). Same rule as the robot server's homing."""
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        dq = np.asarray(robot.get_state().get("dq", [0.0]), dtype=float)
+        if np.max(np.abs(dq)) < dq_max:
+            return
+        time.sleep(0.05)
+
+
+def home_with_recovery(robot, dynamics: float, tol_rad: float) -> None:
+    """``robot.home()`` the way scripts/robot_server.py does it: recover a robot that is already in error, start
+    from standstill, and when the homing move itself ends in a reflex, recover and either accept (arm within
+    ``tol_rad`` of HOME_Q) or issue the move once more. Any failure of the second move is raised.
+
+    2026-12-02 (teleop --home-first, cold start, arm far from home): libfranka aborted the move at 0.0 s with
+    ``joint_motion_generator_acceleration_discontinuity`` and control_command_success_rate 0.4, i.e. most of the
+    first 100 control packets were late; the same start-of-motion signature as 2026-12-01 (0.6), where the second
+    attempt ran clean. MOVES THE ARM."""
+    if robot.get_state().get("has_errors") and hasattr(robot, "recover"):
+        print("[teleop] home: robot reports errors; recovering before the homing move")
+        robot.recover()
+    wait_still(robot)
+    try:
+        robot.home(blocking=True, dynamics=dynamics)
+    except Exception as exc:  # noqa: BLE001
+        if not hasattr(robot, "recover"):
+            raise
+        recovered = bool(robot.recover())
+        wait_still(robot)
+        q = np.asarray(robot.get_state()["q"], dtype=float).reshape(7)
+        if recovered and bool(np.all(np.abs(q - HOME_Q) <= tol_rad)):
+            print(f"[teleop] home: the homing move ended in a reflex ({str(exc)[:120]}); recovered, arm is at HOME_Q: continuing")
+            return
+        if not recovered:
+            raise
+        print(f"[teleop] home: the homing move ended in a reflex ({str(exc)[:120]}); recovered, arm is not at HOME_Q: "
+              "one more homing move (stand clear)")
+        robot.home(blocking=True, dynamics=dynamics)
 
 
 # --------------------------------------------------------------------------------------

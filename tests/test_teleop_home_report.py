@@ -327,3 +327,72 @@ def test_tracking_report_flag_end_to_end(tmp_path):
     # nothing clutched (B before the grip starts) -> graceful report
     rc, out = _main(["--tracking-report", "--duration", "0.5"], tmp_path, "short.csv")
     assert rc == 0 and "no clutched samples" in out
+
+
+def test_home_first_retries_once_after_a_reflex_at_the_start_of_the_move(monkeypatch, tmp_path):
+    """2026-12-02: libfranka aborted the homing move at 0.0 s (acceleration discontinuity, success rate 0.4);
+    recover, then one more move, like the robot server's homing."""
+    events = []
+    Away = _away_robot(events)
+
+    class ReflexOnce(Away):
+        def home(self, blocking=True, dynamics=1.0):
+            if not any(e[0] == "home" for e in events):
+                events.append(("home", blocking, dynamics))
+                self._errors = True
+                raise RuntimeError("libfranka: Move command aborted: motion aborted by reflex! "
+                                   "[\"joint_motion_generator_acceleration_discontinuity\"]")
+            super().home(blocking=blocking, dynamics=dynamics)
+
+        def recover(self):
+            events.append(("recover",))
+            return super().recover()
+
+    monkeypatch.setattr(T, "FakeRobot", ReflexOnce)
+    rc, out = _main(["--home-first", "--home-countdown-s", "0", "--duration", "0.3"], tmp_path)
+    assert rc == 0, out
+    assert [e[0] for e in events] == ["home", "recover", "home"]
+    assert "ended in a reflex" in out and "one more homing move" in out and "home() done" in out
+    assert "start pose check (tolerance 5.0 deg per joint): OK" in out
+
+
+def test_home_first_accepts_a_reflex_that_ends_with_the_arm_at_home(monkeypatch, tmp_path):
+    events = []
+    Away = _away_robot(events)
+
+    class ReflexAtHome(Away):
+        def home(self, blocking=True, dynamics=1.0):
+            super().home(blocking=blocking, dynamics=dynamics)     # the fake arrives (Away logs the event)...
+            self._errors = True
+            raise RuntimeError("libfranka: reflex at the end of the move")   # ...then libfranka complains
+
+        def recover(self):
+            events.append(("recover",))
+            return super().recover()
+
+    monkeypatch.setattr(T, "FakeRobot", ReflexAtHome)
+    rc, out = _main(["--home-first", "--home-countdown-s", "0", "--duration", "0.3"], tmp_path)
+    assert rc == 0, out
+    assert [e[0] for e in events] == ["home", "recover"], "no second move when the arm is already at HOME_Q"
+    assert "arm is at HOME_Q: continuing" in out
+
+
+def test_home_first_recovers_a_robot_already_in_error_before_moving(monkeypatch, tmp_path):
+    events = []
+    Away = _away_robot(events)
+
+    class InError(Away):
+        def connect(self, *a, **k):
+            r = super().connect(*a, **k)
+            self._errors = True                      # left over from the previous session's reflex
+            return r
+
+        def recover(self):
+            events.append(("recover",))
+            return super().recover()
+
+    monkeypatch.setattr(T, "FakeRobot", InError)
+    rc, out = _main(["--home-first", "--home-countdown-s", "0", "--duration", "0.3"], tmp_path)
+    assert rc == 0, out
+    assert [e[0] for e in events] == ["recover", "home"]
+    assert "recovering before the homing move" in out

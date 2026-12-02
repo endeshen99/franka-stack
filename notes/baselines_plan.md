@@ -510,3 +510,19 @@ Checked end to end on FakeRobot + synthetic cameras and on the MuJoCo server bac
 Next at the station: record 2-3 teleop episodes of the cube pick with `--record`, replay one through the server,
 convert, and validate the dataset with `LeRobotDataset` on the Lambda box before any real collection. Camera
 placement first (the ZED Mini bracket): episodes recorded before the camera move are not reusable.
+
+### 2026-12-02, afternoon: first teleop recording attempt on the arm; homing reflex at the start of the move
+
+Station: D405 back in the yellow bracket after the caliper session, both cameras on USB bus 004, Quest on USB
+(`scripts/quest_awake.sh` OK), nothing else holding the arm. `teleop.py --robot-run --home-first --record` found
+the arm far from home (q2 +57 deg, q4 +37 deg, q6 +119 deg off HOME_Q, i.e. the wound-up wrist of 11-30 was
+never unwound) and the homing JointMotion was aborted by libfranka at 0.0 s:
+`joint_motion_generator_acceleration_discontinuity`, control_command_success_rate 0.4. Nothing moved; the robot
+stayed in the reflex. Same start-of-motion signature as 12-01 (0.6, second attempt clean): most of the first 100
+command packets late, the robot-side generator sees a jump. The server's homing already recovers and retries since
+12-01; teleop's `--home-first` did not, it just reported the error. `teleop.home_with_recovery()` now does what
+`GuardedRobot.home()` does (recover a robot in error first, start from standstill, on a reflex recover and accept
+if at HOME_Q else one more move); three tests. Box load at the time: admin's desktop session active (Firefox
+~1/3 core, gnome-shell, web content), ZeroTier; the control thread is SCHED_FIFO (franky RealtimeConfig.Enforce,
+rtprio 99 available), so that should not reach it. If the retry also starts at a low success rate the timing
+problem is sustained and the control-thread scheduling is the next thing to look at.
