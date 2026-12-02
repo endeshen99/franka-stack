@@ -464,6 +464,7 @@ MEASURED = {
     "Tongue protrusion beyond the hand-side face": "yellow bracket: ~6.0 (fits, so the slot is >= 6.0 deep)",
     "Tongue height": "yellow bracket: 14.45",
     "Ring ceiling plane to tongue underside": "yellow bracket: ~4.0",
+    "Ring arc radius (about the hand axis)": "yellow bracket's curve: chord 38 x sagitta 7.33 -> r ~28, i.e. it does not hug the ring; the ring itself is O63 (hand manual fig. 5.3, mesh 63.0)",
     "M6 bore diameter": "screw thread 5.87 = M6",
     "Current bracket: screw length L": "48 (head included or not: unclear); head does not reach its seat, screw bottoms out",
     "Current bracket: head seat to hand-contact face S": "~13 where the head sits now",

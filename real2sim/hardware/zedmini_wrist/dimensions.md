@@ -38,7 +38,7 @@ Check the cradle rows against the casing the Mini fits in (pocket, lips, window:
 | Ring ceiling plane to tongue underside | 4.0 | STEP, hand contact | yellow bracket: ~4.0 |
 | Tongue top to block top | 31.0 | STEP |  |
 | Lip height below the ring ceiling | 7.5 | STEP, hand contact |  |
-| Ring arc radius (about the hand axis) | 31.6 | STEP, hand contact |  |
+| Ring arc radius (about the hand axis) | 31.6 | STEP, hand contact | yellow bracket's curve: chord 38 x sagitta 7.33 -> r ~28, i.e. it does not hug the ring; the ring itself is O63 (hand manual fig. 5.3, mesh 63.0) |
 | Lip wall at the centre (outboard face to arc) | 8.4 | STEP |  |
 | Ceiling width at the centre (arc to hand-side face) | 11.4 | STEP, hand contact |  |
 | Chord where the arc meets the hand-side face | 48.6 | STEP |  |
