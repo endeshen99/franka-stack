@@ -49,6 +49,14 @@ proven on this hand, so the block is trusted over the mesh. The camera aim there
 degrees of uncertainty; recalibrate the wrist extrinsics (`calibrate.py`) after mounting, and update the hand/TCP
 mass in Desk (+~215 g off-axis) if the controller complains.
 
+Simulated wrist views (`wrist_view_sim.py`, MuJoCo with the Panda hand, 640x360, 60 deg vertical FOV):
+`wrist_view_sim.png`, columns = current D405 then tilts 25 / 30 / 35 / 40, rows = fingertips 15 cm and 3 cm above
+the cube. The D405 column reproduces the station failure (cube leaves the bottom of the frame as the gripper comes
+over it, no fingers). More tilt moves the fingers up toward the centre but pushes a target 15 cm ahead out of the
+TOP of the frame (the target direction approaches the hand axis as it gets farther, the optical axis moves away
+from it): at 35 the cube is at the top edge during the approach, at 40 it is cut off. 30 keeps the cube in the
+upper quarter on approach and centred between the fingers at the grasp. That is why 30 and not more.
+
 Renders (`render.py`, numpy + PIL, rough hand envelope): `bracket_on_hand.png` (side view with the optical axis and
 the 60 deg vertical FOV; `--compare 18` adds the first version beside it), `bracket_oblique.png`.
 Reference: `../droid_hand_camera/` (DROID's 2F-85 bracket: 20 deg tilt, camera ~85 mm outboard, clamp cap).
