@@ -6,55 +6,55 @@ Check the cradle rows against the casing the Mini fits in (pocket, lips, window:
 
 | Dimension | Design (mm) | Source | Measured (mm) |
 |---|---|---|---|
-| **Cradle (bracket.py parameters)** |  |  | |
-| Pocket height (camera body 26.6 direction, image up) | 27.2 | MINI_H + 2 CLEAR | |
-| Pocket depth, back wall to lip underside (camera body 14.45 direction) | 15.05 | MINI_D + 2 CLEAR | |
-| Pocket length, end wall to open end (camera body 125.2 direction) | 125.8 | MINI_L + 2 CLEAR | |
-| Window between the lips | 22.2 | ph - 2 LIP_W | |
-| Lip width (each) | 2.5 | LIP_W | |
-| Lip thickness | 2.0 | LIP_T | |
-| Back wall | 5.0 | BACK | |
-| Long walls (each) | 4.0 | TOP_WALL | |
-| End wall (closed end) | 3.0 | END_WALL | |
-| Outer height | 35.2 | ph + 2 TOP_WALL | |
-| Outer depth | 22.05 | BACK + pd + LIP_T | |
-| Outer length | 128.8 | pl + END_WALL | |
-| Cable notch width (Y) | 13.0 | NOTCH_W | |
-| Cable notch height (Z) | 9.0 | NOTCH_H | |
-| Cable notch, outer back face to notch bottom | 6.0 | BACK + NOTCH_UP | |
-| Clamp hole diameter (M3 self-tapping, both long walls) | 2.5 | CLAMP_D | |
-| Clamp hole axis from the open end | 62.9 | pl / 2 | |
-| Clamp hole axis from the outer back face | 12.52 | BACK + pd / 2 | |
-| ZED Mini body length / height / depth | 125.2 / 26.6 / 14.45 | MINI_L, MINI_H, MINI_D (Stereolabs STEP; calipers 26.65 x 14.45) | |
-| Lens pods: diameter / protrusion beyond the body face | 19 / 15.8 | POD_D, POD_H (STEP); clear of the window by 1.6 per side | |
-| **Franka block (Generic_Camera_Mount.step, not our code)** |  |  | |
-| Overall x (outboard face to tongue tip) | 25.0 | STEP | |
-| Outboard face to hand-side face | 19.8 | STEP | |
-| Overall width (y) | 60.0 | STEP | |
-| Overall height (z) | 57.0 | STEP | |
-| Tongue protrusion beyond the hand-side face | 5.2 | STEP, hand contact | |
-| Tongue height | 14.5 | STEP, hand contact | |
-| Tongue width (tip face, after 1 mm chamfers) | 58.0 | STEP, hand contact | |
-| Ring ceiling plane to tongue underside | 4.0 | STEP, hand contact | |
-| Tongue top to block top | 31.0 | STEP | |
-| Lip height below the ring ceiling | 7.5 | STEP, hand contact | |
-| Ring arc radius (about the hand axis) | 31.6 | STEP, hand contact | |
-| Lip wall at the centre (outboard face to arc) | 8.4 | STEP | |
-| Ceiling width at the centre (arc to hand-side face) | 11.4 | STEP, hand contact | |
-| Chord where the arc meets the hand-side face | 48.6 | STEP | |
-| M6 bore diameter | 7.0 | STEP | |
-| Bore axis from the outboard face | 15.0 | STEP | |
-| Bore axis from the hand-side face | 4.8 | STEP, compare with the current bracket | |
-| Bore axis from the hand axis (bolt circle radius) | 25.0 | STEP (Ø50 bolt circle) | |
-| Bore length, ring ceiling to head seat | 28.0 | STEP, sets the screw length | |
-| Head pocket diameter | 11.5 | STEP | |
-| Head pocket depth | 13.4 | STEP | |
-| 1/4"-20 camera hole diameter (unused) | 6.75 | STEP | |
-| 1/4"-20 hole axis below the top | 6.9 | STEP | |
-| **Screw (Franka guide R02241)** |  |  | |
-| Replacement screw | M6x28 per the guide; arithmetic says 35.5 + engagement | guide R02241 vs hand manual, see the note | |
-| Current bracket: screw length L |  | measure | |
-| Current bracket: head seat to hand-contact face S |  | measure | |
-| Required new screw length = 28.0 + (L - S) |  | derived from the two above | |
+| **Cradle (bracket.py parameters)** |  |  |  |
+| Pocket height (camera body 26.6 direction, image up) | 27.2 | MINI_H + 2 CLEAR |  |
+| Pocket depth, back wall to lip underside (camera body 14.45 direction) | 15.05 | MINI_D + 2 CLEAR |  |
+| Pocket length, end wall to open end (camera body 125.2 direction) | 125.8 | MINI_L + 2 CLEAR |  |
+| Window between the lips | 22.2 | ph - 2 LIP_W |  |
+| Lip width (each) | 2.5 | LIP_W |  |
+| Lip thickness | 2.0 | LIP_T |  |
+| Back wall | 5.0 | BACK |  |
+| Long walls (each) | 4.0 | TOP_WALL |  |
+| End wall (closed end) | 3.0 | END_WALL |  |
+| Outer height | 35.2 | ph + 2 TOP_WALL |  |
+| Outer depth | 22.05 | BACK + pd + LIP_T |  |
+| Outer length | 128.8 | pl + END_WALL |  |
+| Cable notch width (Y) | 13.0 | NOTCH_W |  |
+| Cable notch height (Z) | 9.0 | NOTCH_H |  |
+| Cable notch, outer back face to notch bottom | 6.0 | BACK + NOTCH_UP |  |
+| Clamp hole diameter (M3 self-tapping, both long walls) | 2.5 | CLAMP_D |  |
+| Clamp hole axis from the open end | 62.9 | pl / 2 |  |
+| Clamp hole axis from the outer back face | 12.52 | BACK + pd / 2 |  |
+| ZED Mini body length / height / depth | 125.2 / 26.6 / 14.45 | MINI_L, MINI_H, MINI_D (Stereolabs STEP; calipers 26.65 x 14.45) | casing: ? / 26.65 / 14.45 |
+| Lens pods: diameter / protrusion beyond the body face | 19 / 15.8 | POD_D, POD_H (STEP); clear of the window by 1.6 per side |  |
+| **Franka block (Generic_Camera_Mount.step, not our code)** |  |  |  |
+| Overall x (outboard face to tongue tip) | 25.0 | STEP |  |
+| Outboard face to hand-side face | 19.8 | STEP |  |
+| Overall width (y) | 60.0 | STEP |  |
+| Overall height (z) | 57.0 | STEP |  |
+| Tongue protrusion beyond the hand-side face | 5.2 | STEP, hand contact | yellow bracket: ~6.0 (fits, so the slot is >= 6.0 deep) |
+| Tongue height | 14.5 | STEP, hand contact | yellow bracket: 14.45 |
+| Tongue width (tip face, after 1 mm chamfers) | 58.0 | STEP, hand contact |  |
+| Ring ceiling plane to tongue underside | 4.0 | STEP, hand contact | yellow bracket: ~4.0 |
+| Tongue top to block top | 31.0 | STEP |  |
+| Lip height below the ring ceiling | 7.5 | STEP, hand contact |  |
+| Ring arc radius (about the hand axis) | 31.6 | STEP, hand contact |  |
+| Lip wall at the centre (outboard face to arc) | 8.4 | STEP |  |
+| Ceiling width at the centre (arc to hand-side face) | 11.4 | STEP, hand contact |  |
+| Chord where the arc meets the hand-side face | 48.6 | STEP |  |
+| M6 bore diameter | 7.0 | STEP | screw thread 5.87 = M6 |
+| Bore axis from the outboard face | 15.0 | STEP |  |
+| Bore axis from the hand-side face | 4.8 | STEP, compare with the current bracket |  |
+| Bore axis from the hand axis (bolt circle radius) | 25.0 | STEP (Ø50 bolt circle) |  |
+| Bore length, ring ceiling to head seat | 28.0 | STEP, sets the screw length |  |
+| Head pocket diameter | 11.5 | STEP |  |
+| Head pocket depth | 13.4 | STEP |  |
+| 1/4"-20 camera hole diameter (unused) | 6.75 | STEP |  |
+| 1/4"-20 hole axis below the top | 6.9 | STEP |  |
+| **Screw (Franka guide R02241)** |  |  |  |
+| Replacement screw | M6x28 per the guide; arithmetic says 35.5 + engagement | guide R02241 vs hand manual, see the note |  |
+| Current bracket: screw length L |  | measure | 48 (head included or not: unclear); head does not reach its seat, screw bottoms out |
+| Current bracket: head seat to hand-contact face S |  | measure | ~13 where the head sits now |
+| Screw for the block: 35.5 + engagement, engagement <= 8 | M6x40 (4.5 in) or M6x45 + 1.5 washer (8 in) | hand manual: ring 7.5, max screw-in 8 |  |
 
 **Screw engagement note.** Franka's block puts the screw head seat 28.0 mm above the plane that rests on the hand's base ring; the ring is 7.5 mm tall and the hand's flange holes are plain Ø6.5 through holes (Franka Hand manual 5.2.2), so the thread is in the robot flange 35.5 mm below the head seat, and the manual caps the screw-in depth at 8 mm. An M6x28 cannot reach; M6x40 engages 4.5 mm, M6x45 9.5 mm (1.5 mm washer under the head brings it to 8). Measure the current bracket's screw length L and seat thickness S before buying: today's engagement is L - S and the block needs 35.5 + (L - S).
