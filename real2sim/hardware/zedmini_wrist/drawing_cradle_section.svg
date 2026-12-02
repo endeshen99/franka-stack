@@ -1,0 +1,100 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="880" viewBox="0 0 1280 880">
+<rect width="1280" height="880" fill="white"/>
+<text x="16" y="26" font-size="17" font-weight="bold" fill="#1b1b1b" font-family="Helvetica, Arial, sans-serif">Cradle cross-section, looking down the slide-in axis (local X): camera up = right, lens side = up. Values from bracket.py (mm).</text>
+<polyline points="300.00,244.90 300.00,402.20" fill="none" stroke="#1b1b1b" stroke-width="1.6" stroke-linejoin="round"/>
+<polyline points="300.00,244.90 371.50,244.90" fill="none" stroke="#1b1b1b" stroke-width="1.6" stroke-linejoin="round"/>
+<polyline points="300.00,402.20 344.00,402.20" fill="none" stroke="#1b1b1b" stroke-width="1.6" stroke-linejoin="round"/>
+<polyline points="300.00,429.70 300.00,620.00" fill="none" stroke="#1b1b1b" stroke-width="1.6" stroke-linejoin="round"/>
+<polyline points="300.00,429.70 344.00,429.70" fill="none" stroke="#1b1b1b" stroke-width="1.6" stroke-linejoin="round"/>
+<polyline points="300.00,620.00 730.10,620.00" fill="none" stroke="#1b1b1b" stroke-width="1.6" stroke-linejoin="round"/>
+<polyline points="371.50,244.90 371.50,266.90" fill="none" stroke="#1b1b1b" stroke-width="1.6" stroke-linejoin="round"/>
+<polyline points="658.60,244.90 730.10,244.90" fill="none" stroke="#1b1b1b" stroke-width="1.6" stroke-linejoin="round"/>
+<polyline points="658.60,244.90 658.60,266.90" fill="none" stroke="#1b1b1b" stroke-width="1.6" stroke-linejoin="round"/>
+<polyline points="730.10,244.90 730.10,402.20" fill="none" stroke="#1b1b1b" stroke-width="1.6" stroke-linejoin="round"/>
+<polyline points="730.10,429.70 730.10,620.00" fill="none" stroke="#1b1b1b" stroke-width="1.6" stroke-linejoin="round"/>
+<polyline points="730.10,402.20 686.10,402.20" fill="none" stroke="#1b1b1b" stroke-width="1.6" stroke-linejoin="round"/>
+<polyline points="730.10,429.70 686.10,429.70" fill="none" stroke="#1b1b1b" stroke-width="1.6" stroke-linejoin="round"/>
+<polyline points="344.00,266.90 344.00,402.20" fill="none" stroke="#1b1b1b" stroke-width="1.6" stroke-linejoin="round"/>
+<polyline points="344.00,429.70 344.00,565.00" fill="none" stroke="#1b1b1b" stroke-width="1.6" stroke-linejoin="round"/>
+<polyline points="658.60,266.90 686.10,266.90" fill="none" stroke="#1b1b1b" stroke-width="1.6" stroke-linejoin="round"/>
+<polyline points="344.00,266.90 371.50,266.90" fill="none" stroke="#1b1b1b" stroke-width="1.6" stroke-linejoin="round"/>
+<polyline points="686.10,429.70 686.10,565.00" fill="none" stroke="#1b1b1b" stroke-width="1.6" stroke-linejoin="round"/>
+<polyline points="686.10,266.90 686.10,402.20" fill="none" stroke="#1b1b1b" stroke-width="1.6" stroke-linejoin="round"/>
+<polyline points="344.00,565.00 686.10,565.00" fill="none" stroke="#1b1b1b" stroke-width="1.6" stroke-linejoin="round"/>
+<polygon points="347.30,561.70 682.80,561.70 682.80,270.20 347.30,270.20" fill="none" stroke="#8a8a8a" stroke-width="1.2" stroke-linejoin="round" stroke-dasharray="6,4"/>
+<text x="515.0" y="415.9" font-size="11" fill="#8a8a8a" text-anchor="middle" font-weight="normal" font-family="Helvetica, Arial, sans-serif">ZED Mini 30.5 x 26.5 (nominal)</text>
+<text x="515.0" y="465.4" font-size="10" fill="#8a8a8a" text-anchor="middle" font-weight="normal" font-family="Helvetica, Arial, sans-serif">clearance 0.3 per side</text>
+<polyline points="300.00,626.60 300.00,713.50" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
+<polyline points="730.10,626.60 730.10,713.50" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
+<polyline points="300.00,697.00 730.10,697.00" fill="none" stroke="#1f5fbf" stroke-width="1.0" stroke-linejoin="round"/>
+<polygon points="300.00,697.00 307.00,694.55 307.00,699.45" fill="#1f5fbf"/>
+<polygon points="730.10,697.00 723.10,699.45 723.10,694.55" fill="#1f5fbf"/>
+<text x="515.0" y="682.7" font-size="11" fill="#1f5fbf" text-anchor="middle" font-weight="bold" font-family="Helvetica, Arial, sans-serif">39.1 outer height</text>
+<polyline points="736.70,620.00 878.60,620.00" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
+<polyline points="736.70,244.90 878.60,244.90" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
+<polyline points="862.10,620.00 862.10,244.90" fill="none" stroke="#1f5fbf" stroke-width="1.0" stroke-linejoin="round"/>
+<polygon points="862.10,620.00 859.65,613.00 864.55,613.00" fill="#1f5fbf"/>
+<polygon points="862.10,244.90 864.55,251.90 859.65,251.90" fill="#1f5fbf"/>
+<text x="847.8" y="432.4" font-size="11" fill="#1f5fbf" text-anchor="middle" font-weight="bold" font-family="Helvetica, Arial, sans-serif" transform="rotate(-90.0 847.8 432.4)">34.1 outer depth</text>
+<polyline points="344.00,558.40 344.00,504.50" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
+<polyline points="686.10,558.40 686.10,504.50" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
+<polyline points="344.00,521.00 686.10,521.00" fill="none" stroke="#1f5fbf" stroke-width="1.0" stroke-linejoin="round"/>
+<polygon points="344.00,521.00 351.00,518.55 351.00,523.45" fill="#1f5fbf"/>
+<polygon points="686.10,521.00 679.10,523.45 679.10,518.55" fill="#1f5fbf"/>
+<text x="515.0" y="535.3" font-size="11" fill="#1f5fbf" text-anchor="middle" font-weight="bold" font-family="Helvetica, Arial, sans-serif">31.1 pocket height (= 30.5 + 2 x 0.3)</text>
+<polyline points="679.50,565.00 631.10,565.00" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
+<polyline points="679.50,266.90 631.10,266.90" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
+<polyline points="647.60,565.00 647.60,266.90" fill="none" stroke="#1f5fbf" stroke-width="1.0" stroke-linejoin="round"/>
+<polygon points="647.60,565.00 645.15,558.00 650.05,558.00" fill="#1f5fbf"/>
+<polygon points="647.60,266.90 650.05,273.90 645.15,273.90" fill="#1f5fbf"/>
+<text x="633.3" y="415.9" font-size="11" fill="#1f5fbf" text-anchor="middle" font-weight="bold" font-family="Helvetica, Arial, sans-serif" transform="rotate(-90.0 633.3 415.9)">27.1 pocket depth</text>
+<polyline points="293.40,620.00 151.50,620.00" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
+<polyline points="293.40,565.00 151.50,565.00" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
+<polyline points="168.00,620.00 168.00,565.00" fill="none" stroke="#1f5fbf" stroke-width="1.0" stroke-linejoin="round"/>
+<polygon points="168.00,620.00 165.55,613.00 170.45,613.00" fill="#1f5fbf"/>
+<polygon points="168.00,565.00 170.45,572.00 165.55,572.00" fill="#1f5fbf"/>
+<text x="153.7" y="592.5" font-size="11" fill="#1f5fbf" text-anchor="middle" font-weight="bold" font-family="Helvetica, Arial, sans-serif" transform="rotate(-90.0 153.7 592.5)">5.0 back wall</text>
+<polyline points="300.00,238.30 300.00,151.40" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
+<polyline points="344.00,238.30 344.00,151.40" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
+<polyline points="300.00,167.90 344.00,167.90" fill="none" stroke="#1f5fbf" stroke-width="1.0" stroke-linejoin="round"/>
+<polygon points="300.00,167.90 307.00,165.45 307.00,170.35" fill="#1f5fbf"/>
+<polygon points="344.00,167.90 337.00,170.35 337.00,165.45" fill="#1f5fbf"/>
+<text x="322.0" y="153.6" font-size="11" fill="#1f5fbf" text-anchor="middle" font-weight="bold" font-family="Helvetica, Arial, sans-serif">4.0 wall</text>
+<polyline points="686.10,238.30 686.10,151.40" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
+<polyline points="730.10,238.30 730.10,151.40" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
+<polyline points="686.10,167.90 730.10,167.90" fill="none" stroke="#1f5fbf" stroke-width="1.0" stroke-linejoin="round"/>
+<polygon points="686.10,167.90 693.10,165.45 693.10,170.35" fill="#1f5fbf"/>
+<polygon points="730.10,167.90 723.10,170.35 723.10,165.45" fill="#1f5fbf"/>
+<text x="708.1" y="153.6" font-size="11" fill="#1f5fbf" text-anchor="middle" font-weight="bold" font-family="Helvetica, Arial, sans-serif">4.0 wall</text>
+<polyline points="371.50,238.30 371.50,129.40" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
+<polyline points="658.60,238.30 658.60,129.40" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
+<polyline points="371.50,145.90 658.60,145.90" fill="none" stroke="#1f5fbf" stroke-width="1.0" stroke-linejoin="round"/>
+<polygon points="371.50,145.90 378.50,143.45 378.50,148.35" fill="#1f5fbf"/>
+<polygon points="658.60,145.90 651.60,148.35 651.60,143.45" fill="#1f5fbf"/>
+<text x="515.0" y="131.6" font-size="11" fill="#1f5fbf" text-anchor="middle" font-weight="bold" font-family="Helvetica, Arial, sans-serif">26.1 window between the lips</text>
+<polyline points="344.00,273.50 344.00,349.40" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
+<polyline points="371.50,273.50 371.50,349.40" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
+<polyline points="344.00,332.90 371.50,332.90" fill="none" stroke="#1f5fbf" stroke-width="1.0" stroke-linejoin="round"/>
+<polygon points="344.00,332.90 351.00,330.45 351.00,335.35" fill="#1f5fbf"/>
+<polygon points="371.50,332.90 364.50,335.35 364.50,330.45" fill="#1f5fbf"/>
+<text x="357.8" y="318.6" font-size="11" fill="#1f5fbf" text-anchor="middle" font-weight="bold" font-family="Helvetica, Arial, sans-serif">2.5 lip</text>
+<polyline points="736.70,266.90 801.60,266.90" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
+<polyline points="736.70,244.90 801.60,244.90" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
+<polyline points="785.10,266.90 785.10,244.90" fill="none" stroke="#1f5fbf" stroke-width="1.0" stroke-linejoin="round"/>
+<polygon points="785.10,266.90 787.55,273.90 782.65,273.90" fill="#1f5fbf"/>
+<polygon points="785.10,244.90 782.65,237.90 787.55,237.90" fill="#1f5fbf"/>
+<text x="770.8" y="255.9" font-size="11" fill="#1f5fbf" text-anchor="middle" font-weight="bold" font-family="Helvetica, Arial, sans-serif" transform="rotate(-90.0 770.8 255.9)">2.0 lip thickness</text>
+<polyline points="708.10,402.20 818.10,239.95" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
+<polygon points="708.10,402.20 709.73,396.06 713.21,398.41" fill="#1f5fbf"/>
+<text x="822.1" y="244.0" font-size="11" fill="#1f5fbf" text-anchor="start" font-weight="normal" font-family="Helvetica, Arial, sans-serif">Ø2.5 clamp hole, both long walls (M3 self-tapping)</text>
+<polyline points="736.70,620.00 1032.60,620.00" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
+<polyline points="736.70,415.95 1032.60,415.95" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
+<polyline points="1016.10,620.00 1016.10,415.95" fill="none" stroke="#1f5fbf" stroke-width="1.0" stroke-linejoin="round"/>
+<polygon points="1016.10,620.00 1013.65,613.00 1018.55,613.00" fill="#1f5fbf"/>
+<polygon points="1016.10,415.95 1018.55,422.95 1013.65,422.95" fill="#1f5fbf"/>
+<text x="1001.8" y="518.0" font-size="11" fill="#1f5fbf" text-anchor="middle" font-weight="bold" font-family="Helvetica, Arial, sans-serif" transform="rotate(-90.0 1001.8 518.0)">18.55 to the hole axis</text>
+<text x="16.0" y="760.0" font-size="12" fill="#444444" text-anchor="start" font-weight="normal" font-family="Helvetica, Arial, sans-serif">Section at the cradle's mid-length (local X = 0), so the clamp hole appears as a 2.5 mm gap in each 4.0 mm wall.</text>
+<text x="16.0" y="780.0" font-size="12" fill="#444444" text-anchor="start" font-weight="normal" font-family="Helvetica, Arial, sans-serif">Check against the casing that fits the Mini: pocket height and depth (same clearance class), lip width, window.</text>
+<text x="16.0" y="800.0" font-size="12" fill="#444444" text-anchor="start" font-weight="normal" font-family="Helvetica, Arial, sans-serif">Pocket height/depth and the window come from the camera's nominal size, not from a measured Mini: if your Mini</text>
+<text x="16.0" y="820.0" font-size="12" fill="#444444" text-anchor="start" font-weight="normal" font-family="Helvetica, Arial, sans-serif">measures differently, change MINI_H / MINI_D / CLEAR in bracket.py.</text>
+</svg>

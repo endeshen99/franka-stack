@@ -14,7 +14,7 @@ with its baseline along y, optical axis = +z tilted by ``--tilt`` toward +x... n
     .venv312/bin/python real2sim/hardware/zedmini_wrist/bracket.py [--tilt 25] [--cam-x -58 --cam-z 18]
 
 Writes bracket.stl (block + slide-in cradle, one print) next to this file. The camera slides in from the open end;
-one M3 clamp screw through the bottom wall (2.5 mm hole, self-tapping) holds it against the front lips.
+one M3 clamp screw through a long wall (2.5 mm hole, self-tapping) presses it against the opposite wall.
 """
 import argparse
 import math
@@ -44,25 +44,41 @@ def local_point(tilt_deg, cam_x, cam_z, X, Y, Z):
     return (cam_x - Y * math.cos(t) + Z * math.sin(t), X, cam_z + Y * math.sin(t) + Z * math.cos(t))
 
 
+NOTCH_W, NOTCH_H, NOTCH_UP = 13.0, 9.0, 1.0   # cable notch in the closed end wall: width (Y), height (Z), start above the pocket back
+CLAMP_D = 2.5                                 # clamp screw hole (M3 self-tapping), along Y through both long walls at mid-length
+
+
+def cradle_geometry():
+    """Derived cradle dimensions (local frame: X = camera baseline, Y = camera up, Z = optical axis, origin = camera centre)."""
+    pl, ph, pd = MINI_L + 2 * CLEAR, MINI_H + 2 * CLEAR, MINI_D + 2 * CLEAR
+    return dict(pl=pl, ph=ph, pd=pd, zb=-pd / 2, zf=pd / 2, outer_h=ph + 2 * TOP_WALL, outer_d=BACK + pd + LIP_T,
+                outer_l=pl + END_WALL, window=ph - 2 * LIP_W)
+
+
+def cradle_local():
+    """The cradle alone, in the local camera frame (before tilt and placement)."""
+    g = cradle_geometry()
+    pl, ph, pd, zb, zf = g["pl"], g["ph"], g["pd"], g["zb"], g["zf"]
+    body = cq.Workplane("XY").box(pl + END_WALL, g["outer_h"], g["outer_d"], centered=(False, True, False)).translate((-pl / 2 - END_WALL, 0, zb - BACK))
+    pocket = cq.Workplane("XY").box(pl + 1, ph, pd, centered=(False, True, False)).translate((-pl / 2, 0, zb))
+    # the front opening between the lips (lens span): everything in front of the camera face between |Y| < ph/2 - LIP_W
+    window = cq.Workplane("XY").box(pl + 1, ph - 2 * LIP_W, LIP_T + 1, centered=(False, True, False)).translate((-pl / 2, 0, zf))
+    notch = cq.Workplane("XY").box(END_WALL + 2, NOTCH_W, NOTCH_H, centered=(False, True, False)).translate((-pl / 2 - END_WALL - 1, 0, zb + NOTCH_UP))
+    cradle = body.cut(pocket).cut(window).cut(notch)
+    clamp = cq.Workplane("XZ").center(0, 0).circle(CLAMP_D / 2).extrude(g["outer_h"] + 2, both=True)   # along Y through both long walls
+    return cradle.cut(clamp.translate((0, 0, zb + pd / 2)))
+
+
 def build(tilt_deg, cam_x, cam_z, franka_step):
     """Bracket = Franka block + slide-in C-channel cradle (like the casing the ZED Mini in the lab came in):
     back wall, two long walls, 2 mm lips over the camera's front edges; the camera slides in from the +X end
     (open), the -X end wall has a cable notch so the USB-C plug can face either way. One M3 clamp screw through
-    the bottom wall (2.5 mm hole) holds the camera against the lips."""
+    a long wall (2.5 mm hole at mid-length, camera mid-depth) presses the camera against the opposite long wall."""
     block = cq.importers.importStep(franka_step)
     place = camera_frame(tilt_deg, cam_x, cam_z)
-    pl, ph, pd = MINI_L + 2 * CLEAR, MINI_H + 2 * CLEAR, MINI_D + 2 * CLEAR
-    zb, zf = -pd / 2, pd / 2                                   # pocket back / camera front planes (local Z)
-    outer_h, outer_d = ph + 2 * TOP_WALL, BACK + pd + LIP_T
-    body = cq.Workplane("XY").box(pl + END_WALL, outer_h, outer_d, centered=(False, True, False)).translate((-pl / 2 - END_WALL, 0, zb - BACK))
-    pocket = cq.Workplane("XY").box(pl + 1, ph, pd, centered=(False, True, False)).translate((-pl / 2, 0, zb))
-    # the front opening between the lips (lens span): everything in front of the camera face between |Y| < ph/2 - LIP_W
-    window = cq.Workplane("XY").box(pl + 1, ph - 2 * LIP_W, LIP_T + 1, centered=(False, True, False)).translate((-pl / 2, 0, zf))
-    notch = cq.Workplane("XY").box(END_WALL + 2, 13.0, 9.0, centered=(False, True, False)).translate((-pl / 2 - END_WALL - 1, 0, zb + 1.0))
-    cradle = body.cut(pocket).cut(window).cut(notch)
-    clamp = cq.Workplane("XZ").center(0, 0).circle(1.25).extrude(outer_h + 2, both=True)          # along Y through both long walls
-    cradle = cradle.cut(clamp.translate((0, 0, zb + pd / 2)))
-    cradle_p = place(cradle)
+    g = cradle_geometry()
+    pl, ph, pd, zb, zf = g["pl"], g["ph"], g["pd"], g["zb"], g["zf"]
+    cradle_p = place(cradle_local())
     # gusset between the block's -x face and the cradle, never in front of the lens plane and never in the pocket
     gusset = cq.Workplane("XY").box(30, 60, 60, centered=(False, True, False)).translate((-70, 0, -7.5))
     front_halfspace = place(cq.Workplane("XY").box(400, 400, 200, centered=(True, True, False)).translate((0, 0, zf - 1.0)))
