@@ -89,7 +89,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--tilt", type=float, default=25.0)
     ap.add_argument("--cam-x", type=float, default=-62.0)
-    ap.add_argument("--cam-z", type=float, default=18.0)
+    ap.add_argument("--cam-z", type=float, default=38.0,
+                    help="camera centre along the hand axis, block frame (hand z = this + 10). 18 until 2026-12-02; "
+                         "38 = 20 mm lower, Ende's call from the side view: the cradle sat too high on a downward-pointing hand")
     ap.add_argument("--franka-step", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "Generic_Camera_Mount.step"))
     ap.add_argument("--out", default=os.path.dirname(os.path.abspath(__file__)))
     a = ap.parse_args()
