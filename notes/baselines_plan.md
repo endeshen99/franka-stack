@@ -488,3 +488,25 @@ works on the dongle's USB 3 side. Mats, kettle and mugs removed for the GR00T tr
 **Tally 2026-12-01 (final):** pi05 0/3, GR00T 0/3 on the arm (plus one reflex-aborted attempt each). Nothing
 further without hardware: ZED Mini on the wrist in a bracket that shows the fingertips (software ready:
 `--wrist-camera zedmini`), then one trial per VLA with the table cleared and the exterior camera as it now stands.
+
+### 2026-12-02: teleop recording infrastructure (item 10 prerequisite; fine-tuning data)
+
+Checked the adapter points raised in the side chat against the installed code: inspect-robots-franka clips the
+DROID velocities to [-1, 1] and integrates them at `velocity_action_scale` 0.2 rad per 15 Hz step (DROID's own
+`max_joint_delta`, see the 2026-12-01 adapter check), gripper polarity wire = 1 - droid both ways
+(`policy.py` lines 118 / 145), a 0.1 gripper deadband (`gripper_deadband`), FR3 joint limits inset 0.05 rad
+(`config.py`), no inference timeout on the openpi client. All as described; nothing to change on our side.
+
+Built the recorder (`recorder.py`, commit this entry's): one format for teleop, agent and VLA episodes, at the
+robot-server level AND in teleop (teleop drives `FrankaArm` directly, so it carries its own recorder; both report
+every command to it). 30 Hz samples of state + the last command (Cartesian target, joint target, gripper), both
+cameras as MJPEG, per-episode task / subtask / source / start_state (reset vs continued, set by homing) / success.
+`scripts/replay_episode.py` replays an episode's commands through the server (the open-loop proof, to run on a few
+episodes before collecting many); `scripts/episodes_to_lerobot.py` writes LeRobot v2.1 (openpi pins lerobot at
+0cf8648, v2.1 era; GR00T reads v2 + `meta/modality.json`) at 15 Hz with idle trimming and every action form stored.
+Checked end to end on FakeRobot + synthetic cameras and on the MuJoCo server backend (renders as camera frames,
+26 Hz effective with two renders per tick); tests in `tests/test_recorder.py` (7, the conversion one in `.venv312`).
+
+Next at the station: record 2-3 teleop episodes of the cube pick with `--record`, replay one through the server,
+convert, and validate the dataset with `LeRobotDataset` on the Lambda box before any real collection. Camera
+placement first (the ZED Mini bracket): episodes recorded before the camera move are not reusable.

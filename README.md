@@ -305,6 +305,39 @@ outcome (`gripper_last_result`). `get_state()` and `gripper_width` read the cach
 network connection. Until 2026-10-29 the poll ran inside whichever thread called `get_state()` first, which
 stalled the 30 Hz servo loop by 70-130 ms about once a second (`logs/teleop_dof6_1557.csv`).
 
+### Recording demonstrations (`recorder.py`)
+
+Every way the arm gets driven can record episodes in one format, so teleop demos, LLM-agent runs and VLA rollouts
+are all fine-tuning data (a successful agent trial is a demo). The recorder reads `robot.get_state()` and the
+cameras at `--record-hz` (30) on its own thread and is told every command (`set_command`): it never touches the
+robot. One directory per episode under `data/episodes/` (gitignored): `meta.json` (task, subtask, source,
+`start_state` reset|continued, success, note, rates, cameras, git sha), `steps.npz` (measured `q dq ee_pos ee_quat
+gripper_width f_ext`; commanded `cmd_ee_pos/quat` or `cmd_q`, `cmd_gripper`, `cmd_grasp`, `cmd_age_s`; per-camera
+frame timestamps), `events.jsonl` (gripper commands, robot errors, notes) and one MJPEG `.avi` per camera with one
+frame per step. `.venv/bin/python recorder.py [root]` lists what is recorded.
+
+```bash
+# teleop (robot venv): --record opens the cameras itself (no robot_server running); episodes from the terminal
+.venv/bin/python teleop.py --robot-run --home-first --record --task "pick up the red cube" [--wrist-camera zedmini]
+#   r = start, d = done (success), f = failure, x = discard, t <text> = task, u <stage> = subtask, n <text> = note,
+#   c = the next episode continues from this state; a trigger-home marks the next episode as a clean reset
+# server-side (agents, VLAs): start the server with --record, the harness with -E record=<label>
+.venv/bin/python scripts/robot_server.py --backend real --robot-run --record
+.venv312/bin/inspect-robots run ... --embodiment franka_joint -E backend=real -E record=pi05 ...
+# the proof: replay an episode's commands open-loop through the server (MOVES THE ARM; station only)
+.venv/bin/python scripts/replay_episode.py data/episodes/ep_... --verbose
+# LeRobot v2.1 dataset for openpi / GR00T (harness venv: pyarrow); 15 Hz, idle ends trimmed, successes only
+.venv312/bin/python scripts/episodes_to_lerobot.py data/episodes --out data/lerobot/cube --fps 15 --trim-idle --only-success --gr00t
+```
+
+The conversion resamples to `--fps`, stores `observation.state` = joints + gripper (DROID convention, 1 = closed)
+and `action` = DROID-normalised joint velocity ((q[t+1]-q[t]) / 0.2 rad) + gripper target by default
+(`--action joint_position` for absolute targets); every other action form (joint velocity in rad/s, next joint
+position, the commanded Cartesian target, Cartesian velocity) is stored under its own column, so the action space
+is chosen at training time. Videos are mp4v (OpenCV's only MP4 encoder here); `--ffmpeg` writes H.264 where ffmpeg
+exists. `--gr00t` adds `meta/modality.json` and the annotation column. Validate once with `LeRobotDataset` on the
+training box (lerobot needs torch, not installed here).
+
 ### Camera hand-eye calibration (`real2sim/calibrate.py`)
 
 Cameras: ZED 2i serial 38898172 (shoulder, fixed on the table) and RealSense D405 serial 412622272773 (wrist).

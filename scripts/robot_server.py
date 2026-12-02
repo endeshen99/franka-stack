@@ -52,6 +52,7 @@ from robot import (DEFAULT_COLLISION_FORCE_N, DEFAULT_COLLISION_TORQUE_NM, FR3_Q
                    HOME_Q, ROBOT_IP, FakeRobot, FrankaArm, matrix_to_quat, pos_quat_to_pose, quat_to_matrix,
                    rotvec_to_matrix)
 from real2sim import extrinsics as ext  # noqa: E402
+import recorder as rec_mod  # noqa: E402
 
 BENCH_SCENE = os.path.join(REPO, "sim", "scenes", "table_bench.xml")
 BENCH_ASSETS = [os.path.join(REPO, "sim", "assets", "red_cube", "red_cube.xml"),
@@ -213,6 +214,10 @@ class GuardedRobot:
         self.q_min = FR3_Q_MIN + JOINT_MARGIN_RAD
         self.q_max = FR3_Q_MAX - JOINT_MARGIN_RAD
         self._lock = threading.RLock()
+        self._cam_lock = threading.Lock()     # camera adapter reads: the frames op and the episode recorder share them
+        #: recorder.EpisodeRecorder (``--record``): every command is reported to it; the harness / an operator starts
+        #: and ends episodes through the record_start / record_stop ops
+        self.recorder: Optional[rec_mod.EpisodeRecorder] = None
         self._cmd_pose: Optional[np.ndarray] = None       # last commanded Cartesian target (4x4)
         self._cmd_q: Optional[np.ndarray] = None          # last commanded joint target
         self._last_cmd_t = 0.0
@@ -304,7 +309,8 @@ class GuardedRobot:
                     self._frame_cache[name] = {"ts": ts, "ee_pose": ee_pose, "native": self.robot.camera_resolution(name),
                                                "snap": snap, "served": (w, h)}
             elif self.cameras is not None:
-                raw = self.cameras.get_frames()
+                with self._cam_lock:
+                    raw = self.cameras.get_frames()
                 for name in names:
                     src = self.real_camera_map.get(name)
                     if src is None or src not in raw:
@@ -422,6 +428,8 @@ class GuardedRobot:
             self._cmd_q = None
             if clamped:
                 self.clamp_count += 1
+            if self.recorder is not None:
+                self.recorder.set_command(ee_pose=T)
         self._after_send()
         return {"clamped": clamped, "cmd_pos": p.tolist(), "cmd_quat": matrix_to_quat(R).tolist()}
 
@@ -442,6 +450,8 @@ class GuardedRobot:
             self._cmd_pose = None
             if clamped:
                 self.clamp_count += 1
+            if self.recorder is not None:
+                self.recorder.set_command(q=q_step)
         self._after_send()
         return {"clamped": clamped, "cmd_q": q_step.tolist()}
 
@@ -457,6 +467,8 @@ class GuardedRobot:
             else:
                 self.robot.gripper_move(w, speed=self.gripper_speed)
             self._grip_cmd = w
+            if self.recorder is not None:
+                self.recorder.set_command(gripper=w, grasp=bool(grasp))
             return {"width": w, "grasp": bool(grasp)}
 
     HOME_TOL_RAD = 0.02
@@ -533,7 +545,32 @@ class GuardedRobot:
             self._cmd_pose = None
             self._cmd_q = None
             self._grip_cmd = GRIPPER_MAX_WIDTH
+            if self.recorder is not None:
+                self.recorder.mark_reset()     # the next recorded episode starts from a clean reset
             return self.state()
+
+    # ----- episode recording (--record) -----------------------------------------------------
+    def record_start(self, task: str, subtask: Optional[str] = None, start_state: Optional[str] = None,
+                     source: Optional[str] = None, note: Optional[str] = None, extra: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """Begin recording an episode (robot state, commands, cameras at the recorder's rate) until record_stop."""
+        if self.recorder is None:
+            raise RuntimeError("the server was started without --record")
+        d = self.recorder.start(task, subtask=subtask, start_state=start_state, source=source, note=note, extra=extra)
+        return {"dir": d, **self.recorder.status()}
+
+    def record_stop(self, success: Optional[bool] = None, note: Optional[str] = None, discard: bool = False) -> Dict[str, Any]:
+        if self.recorder is None:
+            raise RuntimeError("the server was started without --record")
+        if discard:
+            return {"discarded": self.recorder.discard()}
+        if not self.recorder.recording:
+            return {"recording": False}
+        return self.recorder.stop(success=success, note=note)
+
+    def record_status(self) -> Dict[str, Any]:
+        if self.recorder is None:
+            return {"enabled": False, "recording": False}
+        return {"enabled": True, **self.recorder.status()}
 
     def stop(self) -> Dict[str, Any]:
         with self._lock:
@@ -598,6 +635,8 @@ class GuardedRobot:
             try:
                 self.robot.stop()
             finally:
+                if self.recorder is not None:
+                    self.recorder.close()
                 if self.cameras is not None:
                     self.cameras.close()
                 self.robot.close()
@@ -607,6 +646,7 @@ class GuardedRobot:
         fn = {"info": self.info, "state": self.state, "frames": self.frames, "servo_pose": self.servo_pose,
               "servo_joints": self.servo_joints, "gripper": self.gripper, "home": self.home, "stop": self.stop,
               "recover": self.recover,
+              "record_start": self.record_start, "record_stop": self.record_stop, "record_status": self.record_status,
               "place": self.place, "bodies": self.bodies, "settle": self.settle, "locate": self.locate,
               "close": self.close}.get(op)
         if fn is None:
@@ -640,6 +680,24 @@ def load_calibration(path: Optional[str]) -> Dict[str, Any]:
     have = [k for k in ("T_base_cam", "T_ee_cam") if out[k] is not None]
     print(f"[robot_server] camera calibration from {os.path.relpath(path, REPO)}: {', '.join(have) or 'nothing usable'}")
     return out
+
+
+def attach_recorder(guarded: GuardedRobot, root: str, hz: float = 30.0, source: str = "harness") -> rec_mod.EpisodeRecorder:
+    """Give the server an episode recorder (``--record``): camera frames come from the simulator's renders or the
+    station cameras (serialised with the frames op), sized like the served images."""
+    sizes = dict(guarded.image_sizes)
+    if guarded.sim:
+        frames = rec_mod.frames_from_sim(guarded.robot, names=guarded.sim_camera_names, sizes=sizes)
+    elif guarded.cameras is not None:
+        inv = {v: k for k, v in guarded.real_camera_map.items()}        # adapter name -> server name
+        frames = rec_mod.frames_from_cameras(guarded.cameras, camera_map=inv, lock=guarded._cam_lock)
+    else:
+        frames = None
+    guarded.recorder = rec_mod.EpisodeRecorder(root, robot=guarded.robot, frame_source=frames, hz=hz, camera_sizes=sizes,
+                                               source=source, backend=guarded.backend,
+                                               extra_meta={"server": {"hz": guarded.hz, "max_step_m": guarded.max_step_m,
+                                                                      "max_joint_step_rad": guarded.max_joint_step_rad}})
+    return guarded.recorder
 
 
 def make_backend(args) -> GuardedRobot:
@@ -798,6 +856,10 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--joint-servo-stiffness-scale", type=float, default=1.0,
                     help="real: multiplies robot.py JOINT_SERVO_STIFFNESS for the joint impedance tracker that "
                          "follows streamed (VLA) joint targets")
+    ap.add_argument("--record", default=None, metavar="DIR", nargs="?", const=rec_mod.DEFAULT_ROOT,
+                    help="enable episode recording (recorder.py) under DIR (default data/episodes); clients start / end "
+                         "episodes with the record_start / record_stop ops (the harness: -E record=<label>)")
+    ap.add_argument("--record-hz", type=float, default=30.0, help="--record: sampling rate")
     ap.add_argument("--shoulder-size", default="640x360", help="WxH served for the shoulder camera (ZED left eye, 16:9)")
     ap.add_argument("--wrist-size", default="640x480", help="WxH served for the wrist camera (D405 colour, 4:3)")
     return ap
@@ -806,6 +868,11 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Optional[List[str]] = None) -> int:
     args = build_parser().parse_args(argv)
     guarded = make_backend(args)
+    if args.record is not None:
+        rec = attach_recorder(guarded, args.record, hz=args.record_hz)
+        print(f"[robot_server] episode recording enabled -> {rec.root} at {args.record_hz:g} Hz, cameras "
+              f"{', '.join(f'{k} {v[0]}x{v[1]}' for k, v in rec.camera_sizes.items()) if rec.frame_source else 'none'} "
+              f"(ops record_start / record_stop / record_status)")
     serve(guarded, args.host, args.port)
     return 0
 

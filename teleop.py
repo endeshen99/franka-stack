@@ -741,9 +741,14 @@ class TeleopState:
 
 class Teleop:
     def __init__(self, robot, controller, cfg: TeleopConfig, verbose: bool = True,
-                 logger: Optional[TeleopLogger] = None) -> None:
+                 logger: Optional[TeleopLogger] = None, recorder=None) -> None:
         self.robot, self.ctrl, self.cfg = robot, controller, cfg
         self.logger = logger
+        #: recorder.EpisodeRecorder (optional): every served Cartesian target and every gripper command is reported to
+        #: it; episodes are started / ended from the terminal (see ``run``) and the trigger-home marks a reset
+        self.recorder = recorder
+        self.task: str = ""                  # language instruction for the next recorded episode
+        self.subtask: Optional[str] = None
         if cfg.dof not in (4, 6):
             raise ValueError(f"dof must be 4 or 6, got {cfg.dof!r}")
         self._had_errors = False         # for the once-per-transition ROBOT ERROR print
@@ -918,9 +923,13 @@ class Teleop:
                 if cmd == "grasp":
                     s.gripper_closed, s.gripper_jog = True, ""
                     self.robot.gripper_grasp(0.0, force=self.cfg.gripper_force, speed=self.cfg.gripper_speed)
+                    if self.recorder is not None:
+                        self.recorder.set_command(gripper=0.0, grasp=True)
                 elif cmd == "open":
                     s.gripper_closed, s.gripper_jog = False, ""
                     self.robot.gripper_move(self.cfg.gripper_open_width, speed=self.cfg.gripper_speed)
+                    if self.recorder is not None:
+                        self.recorder.set_command(gripper=self.cfg.gripper_open_width, grasp=False)
                 else:
                     jog = "closing" if cmd == "jog_close" else "opening"
                     if s.gripper_jog != jog:                # first segment: start from the measured width
@@ -931,6 +940,8 @@ class Teleop:
                     d = self.cfg.gripper_jog_segment_m * (-1.0 if jog == "closing" else 1.0)
                     s.gripper_jog_w = float(min(max(s.gripper_jog_w + d, 0.0), self.cfg.gripper_open_width))
                     self.robot.gripper_move(s.gripper_jog_w, speed=self.cfg.gripper_jog_speed)
+                    if self.recorder is not None:
+                        self.recorder.set_command(gripper=s.gripper_jog_w, grasp=False)
             except Exception as exc:  # gripper errors must not kill teleop
                 print(f"[teleop] gripper command failed: {exc}")
 
@@ -1140,6 +1151,8 @@ class Teleop:
                 return
             s.home_count += 1
             print(f"[teleop] HOME: done in {time.time() - t0:.1f} s (trigger-home #{s.home_count})")
+            if self.recorder is not None:
+                self.recorder.mark_reset()      # the next recorded episode starts from a clean reset
         except Exception as exc:
             s.grip_blocked = True
             print(f"[teleop] HOME failed: {exc} -> release and re-press the grip (it re-latches where the arm is)")
@@ -1392,6 +1405,8 @@ class Teleop:
         t0 = time.perf_counter()
         self.robot.servo(new)
         self._tm["servo_ms"] = (time.perf_counter() - t0) * 1000.0
+        if self.recorder is not None:
+            self.recorder.set_command(ee_pose=new)
         return new
 
     def _joint_limit_guard(self, lead6: np.ndarray, q: np.ndarray) -> Tuple[np.ndarray, int, str]:
@@ -1610,9 +1625,74 @@ class Teleop:
             self.robot.stop()
         finally:
             self.ctrl.close()
+            if self.recorder is not None and self.recorder.recording:
+                self.recorder.stop(success=None, reason="shutdown")
             if self.logger is not None:
                 self.logger.close()
                 print(f"[teleop] log written: {self.logger.path} ({self.logger.rows} rows)")
+
+    # ---- episode recording from the terminal ---------------------------------------------
+    RECORD_HELP = ("[record] commands (type + Enter): r = start an episode (task: --task / 't <text>'), "
+                   "d = end it as a SUCCESS, f = end it as a FAILURE, x = discard it (false start), "
+                   "t <text> = set the task, u <name> = set the subtask ('u -' clears it), n <text> = note on the running "
+                   "episode, c = the next episode CONTINUES from this state (no reset), ? = this help")
+
+    def record_command(self, line: str) -> Optional[str]:
+        """One terminal command for the recorder (see RECORD_HELP); returns a message to print, None for an empty line."""
+        rec = self.recorder
+        line = line.strip()
+        if not line or rec is None:
+            return None
+        cmd, _, arg = line.partition(" ")
+        cmd, arg = cmd.lower(), arg.strip()
+        try:
+            if cmd in ("r", "rec", "start"):
+                if not self.task:
+                    return "[record] no task set: 't <text>' first (or --task on the command line)"
+                d = rec.start(self.task, subtask=self.subtask, start_state="continued" if getattr(self, "_continue_next", False) else None)
+                self._continue_next = False
+                return f"[record] recording -> {d}"
+            if cmd in ("d", "done", "s", "success"):
+                return "[record] " + _summary_line(rec.stop(success=True))
+            if cmd in ("f", "fail", "failure"):
+                return "[record] " + _summary_line(rec.stop(success=False))
+            if cmd in ("x", "discard"):
+                eid = rec.discard()
+                return f"[record] discarded {eid}" if eid else "[record] not recording"
+            if cmd in ("t", "task"):
+                if not arg:
+                    return f"[record] task: {self.task!r}"
+                self.task = arg
+                return f"[record] task set: {self.task!r}"
+            if cmd in ("u", "subtask"):
+                self.subtask = None if arg in ("", "-") else arg
+                return f"[record] subtask: {self.subtask!r}"
+            if cmd in ("n", "note"):
+                if not rec.recording:
+                    return "[record] not recording"
+                rec.event("note", text=arg)
+                return f"[record] noted: {arg!r}"
+            if cmd in ("c", "continue"):
+                self._continue_next = True
+                return "[record] the next episode starts as 'continued' (no reset between the subtasks)"
+            if cmd in ("?", "h", "help"):
+                return self.RECORD_HELP
+            return f"[record] unknown command {line!r}; ? for help"
+        except Exception as exc:  # noqa: BLE001 - a recorder problem must never stop teleop
+            return f"[record] {type(exc).__name__}: {exc}"
+
+    def _stdin_loop(self) -> None:
+        """Terminal commands for the recorder while teleop runs (a thread blocked on stdin; ends with the process)."""
+        while self._running:
+            try:
+                line = sys.stdin.readline()
+            except (ValueError, OSError):
+                return
+            if not line:          # EOF: no terminal
+                return
+            msg = self.record_command(line)
+            if msg:
+                print(msg)
 
     def run(self, duration: Optional[float] = None) -> None:
         """Normal teleop: run until A/B, Ctrl-C or ``duration``; print a status line each second."""
@@ -1620,11 +1700,18 @@ class Teleop:
         t_start = time.time()
         last_print = t_start
         in0 = servo0 = 0
+        if self.recorder is not None:
+            print(self.RECORD_HELP)
+            print(f"[record] task: {self.task!r}" + (f", subtask {self.subtask!r}" if self.subtask else "") +
+                  f"; episodes -> {self.recorder.root}")
+            threading.Thread(target=self._stdin_loop, daemon=True, name="teleop-stdin").start()
         try:
             while True:
                 now = time.time()
                 if self.s.stop_requested:
                     print("[teleop] joystick click -> stopping")
+                    if self.recorder is not None and self.recorder.recording:
+                        print("[record] " + _summary_line(self.recorder.stop(success=None, reason="stop")))
                     break
                 if duration is not None and now - t_start >= duration:
                     print(f"[teleop] duration {duration}s reached -> stopping")
@@ -1634,7 +1721,11 @@ class Teleop:
                     hz_in = (self.s.input_count - in0) / el
                     hz_sv = (self.s.servo_count - servo0) / el
                     in0, servo0 = self.s.input_count, self.s.servo_count
-                    print(self._status(now - t_start, hz_in, hz_sv))
+                    line = self._status(now - t_start, hz_in, hz_sv)
+                    if self.recorder is not None and self.recorder.recording:
+                        r = self.recorder.status()
+                        line += f" REC {r['seconds']:.0f}s n={r['steps']}" + (f" late={r['late_ticks']}" if r["late_ticks"] else "")
+                    print(line)
                     last_print = now
                 time.sleep(0.02)
         except KeyboardInterrupt:
@@ -1647,6 +1738,11 @@ class Teleop:
                 except Exception as exc:  # noqa: BLE001
                     print(f"[teleop] final log row failed: {exc}")
             self.shutdown()
+
+
+def _summary_line(s: Dict) -> str:
+    return (f"saved {s['episode_id']}: {s['n_steps']} steps / {s['seconds']:.1f} s, success={s['success']}, "
+            f"{s['start_state']}" + (f", {s['late_ticks']} late ticks" if s.get("late_ticks") else ""))
 
 
 # --------------------------------------------------------------------------------------
@@ -2818,6 +2914,32 @@ class TrackingReport:
 # --------------------------------------------------------------------------------------
 # CLI
 # --------------------------------------------------------------------------------------
+def make_recorder(robot, args, sim: bool, real: bool):
+    """recorder.EpisodeRecorder for --record: cameras on the arm (robot venv: ZED SDK / RealSense), MuJoCo renders in
+    --sim, synthetic frames in --dry-run; 'none' records state only."""
+    import recorder as R
+
+    root = R.DEFAULT_ROOT if args.record == "default" else args.record
+    sizes = dict(R.DEFAULT_RECORD_SIZES)
+    if args.wrist_camera == "zedmini":
+        sizes["wrist"] = (640, 360)
+    source = None
+    if args.record_cameras == "auto":
+        if sim:
+            source = R.frames_from_sim(robot, sizes=sizes)
+        else:
+            from cameras import Cameras
+            cams = Cameras(dry_run=not real, wrist=args.wrist_camera)
+            source = R.frames_from_cameras(cams)
+    rec = R.EpisodeRecorder(root, robot=robot, frame_source=source, hz=args.record_hz, camera_sizes=sizes, source="teleop",
+                            backend="sim" if sim else ("real" if real else "fake"),
+                            extra_meta={"teleop": {"dof": args.dof, "pos_scale": args.pos_scale, "servo_hz": args.servo_hz,
+                                                   "wrist_camera": args.wrist_camera}})
+    print(f"[teleop] recording episodes -> {rec.root} at {args.record_hz:g} Hz, cameras "
+          f"{'none' if source is None else ', '.join(f'{k} {v[0]}x{v[1]}' for k, v in sizes.items())}")
+    return rec
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--dry-run", action="store_true", help="FakeRobot (no network to the arm)")
@@ -2978,6 +3100,18 @@ def main(argv=None) -> int:
     ap.add_argument("--input-hz", type=float, default=60.0)
     ap.add_argument("--servo-hz", type=float, default=30.0)
     ap.add_argument("--duration", type=float, default=None, help="stop after N seconds (fake controller presses B)")
+    ap.add_argument("--record", default=None, metavar="DIR", nargs="?", const="default",
+                    help="record demonstration episodes (recorder.py) under DIR (default data/episodes): robot state, "
+                         "the served targets, gripper commands and both cameras at --record-hz; episodes are started / "
+                         "ended from the terminal (r / d / f, '?' for help)")
+    ap.add_argument("--task", default="", help="--record: language instruction of the episodes (change with 't <text>')")
+    ap.add_argument("--subtask", default=None, help="--record: subtask label (pour-over stage), optional")
+    ap.add_argument("--record-hz", type=float, default=30.0, help="--record: sampling rate (record >= 30 Hz; downsample later)")
+    ap.add_argument("--record-cameras", choices=("auto", "none"), default="auto",
+                    help="--record: 'auto' opens the station cameras on the arm (sim: renders; dry-run: synthetic), "
+                         "'none' records state only")
+    ap.add_argument("--wrist-camera", choices=("realsense", "zedmini"), default="realsense",
+                    help="--record on the arm: which wrist camera to open (D405 or the ZED Mini)")
     args = ap.parse_args(argv)
 
     # -- speed caps: user-facing m/s and deg/s, applied per servo tick (the aliases set the tick step directly)
@@ -3098,7 +3232,12 @@ def main(argv=None) -> int:
     logger = TeleopLogger(args.log or default_log_path())
     print(f"[teleop] logging servo ticks -> {logger.path}")
 
-    tp = Teleop(robot, ctrl, cfg, logger=logger)
+    recorder = None
+    if args.record is not None and not args.check:
+        recorder = make_recorder(robot, args, sim=args.sim, real=args.robot_run and not args.dry_run)
+
+    tp = Teleop(robot, ctrl, cfg, logger=logger, recorder=recorder)
+    tp.task, tp.subtask = args.task, args.subtask
 
     if args.check:
         checker = CheckMode(tp, timeout=args.step_timeout)

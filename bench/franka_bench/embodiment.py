@@ -133,7 +133,7 @@ class FrankaEmbodiment(EmbodimentBase):
                  step_rad: float = 0.05, joint_step_rad: float = 0.05, shoulder_size: str = "640x360",
                  wrist_size: str = "640x480", images_every: int = 1, attended: bool = True,
                  pointing: bool = False, camera_names: str = "shoulder,wrist", wall_seconds: float = 0.0,
-                 rotate: str = "", link: Optional[RobotLink] = None) -> None:
+                 rotate: str = "", record: str = "", link: Optional[RobotLink] = None) -> None:
         if mode not in ("eef", "joint"):
             raise ValueError(f"mode must be 'eef' or 'joint', got {mode!r}")
         if backend not in ("sim", "real", "fake"):
@@ -178,6 +178,11 @@ class FrankaEmbodiment(EmbodimentBase):
         #: manages ~5 steps/s of wall time while it waits for inference, so "300 s" ran 14 min. 0 = off.
         self.wall_seconds = float(wall_seconds or 0.0)
         self._trial_t0 = time.monotonic()
+        #: ``-E record=<label>``: every trial is recorded as an episode by the robot server (started with --record):
+        #: record_start at reset (task = the scene instruction, source "harness:<label>"), record_stop when the trial
+        #: ends. Privileged sim success is written; on the arm the operator's score lives in the harness log.
+        self.record = str(record or "").strip()
+        self._recording = False
         sim = backend != "real"
         cameras = tuple(CameraSpec(self.alias[name], *((wh[0], wh[1]) if self.rotate.get(name, 0) in (90, 270) else (wh[1], wh[0])), 3)
                         for name, wh in self.image_sizes.items())
@@ -366,7 +371,27 @@ class FrankaEmbodiment(EmbodimentBase):
 
     def park(self) -> None:
         """Hold where the trial ended; the next trial's home() moves the arm, after the operator's gate."""
+        self._record_stop(None)
         return None
+
+    def _record_start(self, scene: Scene) -> None:
+        if not self.record:
+            return
+        try:
+            self._link.call("record_start", task=scene.instruction, source=f"harness:{self.record}", start_state="reset",
+                            extra={"scene": scene.id, "embodiment": self.info.name})
+            self._recording = True
+        except RobotLinkError as exc:
+            self._say(f"episode recording not started: {exc}")
+
+    def _record_stop(self, success: Optional[bool], note: Optional[str] = None) -> None:
+        if not self._recording:
+            return
+        self._recording = False
+        try:
+            self._link.call("record_stop", success=success, note=note)
+        except RobotLinkError as exc:
+            self._say(f"episode recording not stopped cleanly: {exc}")
 
     # ----- the policy interface -----------------------------------------------------------
     def reset(self, scene: Scene, *, seed: Optional[int] = None) -> Observation:
@@ -392,6 +417,8 @@ class FrankaEmbodiment(EmbodimentBase):
         self._steps = 0
         self._trial_t0 = time.monotonic()            # after the gates: the budget starts when the policy does
         self._last_images, self._last_image_times = {}, {}
+        self._record_stop(None)                      # a trial that never ended through step()/park()
+        self._record_start(scene)
         return self._observe(st, scene.instruction, force_images=True)
 
     def step(self, action: Action) -> StepResult:
@@ -433,7 +460,10 @@ class FrankaEmbodiment(EmbodimentBase):
         if self.wall_seconds and not terminated and elapsed >= self.wall_seconds:
             self._say(f"wall-clock budget of {self.wall_seconds:g} s reached after {self._steps} steps; ending the trial")
             self._link.call("stop")
+            self._record_stop(None, note="max_wall_seconds")
             return StepResult(observation=obs, truncated=True, termination_reason="max_wall_seconds", info=info)
+        if terminated:
+            self._record_stop(True if reason == "success" else (False if reason == "fault" else None), note=reason)
         return StepResult(observation=obs, terminated=terminated, termination_reason=reason, info=info)
 
     def _end_on_reflex(self, exc: Exception) -> StepResult:
@@ -442,6 +472,7 @@ class FrankaEmbodiment(EmbodimentBase):
         (2026-12-01: a finger came down on the cube; the fault aborted the whole run and cost the next trial.)"""
         detail = str(exc)
         self._say(f"robot reflex during the trial: {detail[:160]} -> trial ends (collision); recovering")
+        self._record_stop(False, note="collision: " + detail[:120])
         try:
             self._link.call("recover")
         except RobotLinkError as rexc:

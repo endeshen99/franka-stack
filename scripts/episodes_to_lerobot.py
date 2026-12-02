@@ -1,0 +1,418 @@
+"""Convert recorded episodes (recorder.py layout) into a LeRobot v2.1 dataset for openpi / GR00T fine-tuning.
+
+    .venv312/bin/python scripts/episodes_to_lerobot.py data/episodes --out data/lerobot/pour_over \
+        [--fps 15] [--trim-idle] [--only-success] [--action droid_velocity|joint_position] [--gr00t]
+
+Output (LeRobot ``codebase_version`` v2.1, the format openpi's pinned lerobot and Isaac-GR00T read)::
+
+    OUT/meta/info.json  episodes.jsonl  tasks.jsonl  episodes_stats.jsonl  [modality.json with --gr00t]
+    OUT/data/chunk-000/episode_000000.parquet
+    OUT/videos/chunk-000/observation.images.<camera>/episode_000000.mp4
+
+Per frame (all float32 unless noted):
+
+* ``observation.state`` [8]: joint positions (rad) + gripper position in DROID's convention (0 = open, 1 = closed);
+  also split out as ``observation.joint_position`` [7], ``observation.joint_velocity`` [7] (measured, rad/s),
+  ``observation.gripper_position`` [1], ``observation.gripper_width`` [1] (m), ``observation.cartesian_position`` [6]
+  (xyz + rotation vector, base frame), ``observation.ee_quat`` [4] (xyzw), ``observation.f_ext`` [3] (N).
+* ``action`` [8]: ``--action droid_velocity`` (default): DROID-normalised joint velocity, (q[t+1] - q[t]) / 0.2 rad
+  per step, clipped to [-1, 1] (what pi05_droid was trained on; inspect-robots-franka's velocity_action_scale is the
+  inverse), + the gripper target (DROID convention). ``--action joint_position``: q[t+1] + gripper target. Both kinds
+  are also stored under their own names, plus ``action.joint_velocity`` [7] (rad/s), ``action.cartesian_position`` [6]
+  (the commanded Cartesian target, teleop / LLM episodes; the measured next pose when the episode was joint-driven),
+  ``action.cartesian_velocity`` [6] (per second), ``action.gripper_position`` [1]; pick the action space when training.
+* ``timestamp`` (s, from 0), ``frame_index``, ``episode_index``, ``index``, ``task_index`` (int64), ``next.done`` (bool),
+  ``next.reward`` (0.0), and with ``--gr00t`` ``annotation.human.action.task_description`` (= task_index).
+
+Resampling: the recorder runs at 30 Hz; frames are picked nearest to a ``--fps`` grid. ``--trim-idle`` drops the
+leading frames before the arm moves or the gripper is commanded (minus a 0.3 s margin) and the trailing still
+frames: idle frames pair a ready scene with a zero action and teach the policy to stand still.
+
+Videos are re-encoded with OpenCV (mp4v, the only MP4 encoder available on nt-box); transcode to H.264 / AV1 with
+ffmpeg on the training box if the loader wants it (``--ffmpeg`` does that here when ffmpeg is on the PATH).
+Validate the result once with ``LeRobotDataset(repo_id, root=OUT)`` on the training box: lerobot is not installed
+here (it needs torch).
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import shutil
+import subprocess
+import sys
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from recorder import list_episodes, load_episode, read_video  # noqa: E402
+
+CODEBASE_VERSION = "v2.1"
+CHUNK_SIZE = 1000
+GRIPPER_MAX_WIDTH = 0.08
+DROID_VELOCITY_SCALE = 0.2          # rad per 15 Hz step for a normalised velocity of 1 (DROID robot_ik_solver.max_joint_delta)
+DEFAULT_CAMERAS = "shoulder=exterior_image_1_left,wrist=wrist_image_left"   # recorder name -> DROID name
+IDLE_DQ = 0.02                       # rad/s: below this on every joint the arm counts as still
+IDLE_MARGIN_S = 0.3
+JOINT_NAMES = [f"joint_{i}" for i in range(1, 8)]
+CART_NAMES = ["x", "y", "z", "rx", "ry", "rz"]
+
+
+# ------------------------------------------------------------------------------------------
+# maths
+# ------------------------------------------------------------------------------------------
+def quat_to_matrix(q: Sequence[float]) -> np.ndarray:
+    x, y, z, w = q
+    return np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+                     [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+                     [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]])
+
+
+def matrix_to_rotvec(R: np.ndarray) -> np.ndarray:
+    c = max(-1.0, min(1.0, (float(np.trace(R)) - 1.0) / 2.0))
+    a = math.acos(c)
+    if a < 1e-9:
+        return np.zeros(3)
+    if abs(a - math.pi) < 1e-6:
+        w, v = np.linalg.eigh(R)
+        axis = v[:, np.argmin(np.abs(w - 1.0))]
+        return axis / np.linalg.norm(axis) * a
+    return np.array([R[2, 1] - R[1, 2], R[0, 2] - R[2, 0], R[1, 0] - R[0, 1]]) * a / (2.0 * math.sin(a))
+
+
+def quat_to_rotvec(q: Sequence[float]) -> np.ndarray:
+    return matrix_to_rotvec(quat_to_matrix(q))
+
+
+def rot_delta(q_from: Sequence[float], q_to: Sequence[float]) -> np.ndarray:
+    return matrix_to_rotvec(quat_to_matrix(q_to) @ quat_to_matrix(q_from).T)
+
+
+# ------------------------------------------------------------------------------------------
+# per-episode frame selection
+# ------------------------------------------------------------------------------------------
+def select_frames(steps: Dict[str, np.ndarray], fps: float, trim_idle: bool, cameras: Sequence[str]) -> np.ndarray:
+    """Indices into the recorded steps: resampled to ``fps`` (nearest step), idle ends trimmed on request, and only
+    steps where every requested camera had delivered a frame."""
+    t = steps["t"] - steps["t"][0]
+    n = len(t)
+    valid = np.ones(n, dtype=bool)
+    for cam in cameras:
+        key = f"frame_ts_{cam}"
+        if key in steps:
+            valid &= ~np.isnan(steps[key])
+    lo, hi = 0, n - 1
+    if trim_idle and n > 1:
+        speed = np.nanmax(np.abs(steps["dq"]), axis=1)
+        moving = speed > IDLE_DQ
+        grip = steps["cmd_gripper"]
+        grip_change = np.zeros(n, dtype=bool)
+        grip_change[1:] = ~np.isnan(grip[1:]) & (np.isnan(grip[:-1]) | (np.abs(np.diff(grip)) > 1e-6))
+        active = np.flatnonzero(moving | grip_change)
+        if active.size:
+            hz = n / max(t[-1], 1e-9)
+            margin = int(round(IDLE_MARGIN_S * hz))
+            lo, hi = max(0, int(active[0]) - margin), min(n - 1, int(active[-1]) + margin)
+    grid = np.arange(t[lo], t[hi] + 1e-9, 1.0 / fps)
+    idx = np.searchsorted(t, grid)
+    idx = np.clip(idx, 0, n - 1)
+    prev = np.clip(idx - 1, 0, n - 1)
+    nearer_prev = np.abs(t[prev] - grid) < np.abs(t[idx] - grid)
+    idx = np.where(nearer_prev, prev, idx)
+    idx = np.unique(idx)
+    idx = idx[valid[idx]]
+    return idx
+
+
+def episode_frames(ep: Dict[str, Any], idx: np.ndarray, fps: float, action_kind: str) -> Dict[str, np.ndarray]:
+    """Per-frame feature arrays (N x dim) for the selected steps."""
+    s = ep["steps"]
+    q = s["q"][idx]
+    dq = s["dq"][idx]
+    n = len(idx)
+    width = np.nan_to_num(s["gripper_width"][idx], nan=GRIPPER_MAX_WIDTH)
+    grip_pos = np.clip(1.0 - width / GRIPPER_MAX_WIDTH, 0.0, 1.0)
+    ee_pos, ee_quat = s["ee_pos"][idx], s["ee_quat"][idx]
+    cart = np.concatenate([ee_pos, np.stack([quat_to_rotvec(qq) for qq in ee_quat])], axis=1)
+    f_ext = np.nan_to_num(s["f_ext"][idx], nan=0.0)
+    # actions: the next selected frame's joints as the target (the last frame repeats itself: zero velocity)
+    nxt = np.minimum(np.arange(n) + 1, n - 1)
+    q_next = q[nxt]
+    dt = np.full(n, 1.0 / fps)
+    joint_vel = (q_next - q) / dt[:, None]
+    droid_vel = np.clip((q_next - q) / DROID_VELOCITY_SCALE, -1.0, 1.0)
+    # gripper target: the last commanded width (DROID convention), else the measured one
+    cmd_w = s["cmd_gripper"][idx]
+    grip_target = np.where(np.isnan(cmd_w), grip_pos, np.clip(1.0 - np.nan_to_num(cmd_w, nan=GRIPPER_MAX_WIDTH) / GRIPPER_MAX_WIDTH, 0.0, 1.0))
+    grasp = s["cmd_grasp"][idx]
+    grip_target = np.where(grasp == 1, 1.0, grip_target)      # a grasp-with-force command means "closed"
+    # Cartesian action: the commanded target where one exists, else the measured next pose
+    cmd_pos, cmd_quat = s["cmd_ee_pos"][idx], s["cmd_ee_quat"][idx]
+    have_cmd = ~np.isnan(cmd_pos).any(axis=1)
+    tgt_pos = np.where(have_cmd[:, None], np.nan_to_num(cmd_pos), ee_pos[nxt])
+    tgt_quat = np.where(have_cmd[:, None], np.nan_to_num(cmd_quat), ee_quat[nxt])
+    cart_action = np.concatenate([tgt_pos, np.stack([quat_to_rotvec(qq) for qq in tgt_quat])], axis=1)
+    cart_vel = np.concatenate([(ee_pos[nxt] - ee_pos) / dt[:, None],
+                               np.stack([rot_delta(a, b) for a, b in zip(ee_quat, ee_quat[nxt])]) / dt[:, None]], axis=1)
+    main_action = np.concatenate([droid_vel if action_kind == "droid_velocity" else q_next, grip_target[:, None]], axis=1)
+    f32 = lambda a: np.asarray(a, dtype=np.float32)  # noqa: E731
+    return {
+        "observation.state": f32(np.concatenate([q, grip_pos[:, None]], axis=1)),
+        "observation.joint_position": f32(q), "observation.joint_velocity": f32(dq),
+        "observation.gripper_position": f32(grip_pos[:, None]), "observation.gripper_width": f32(width[:, None]),
+        "observation.cartesian_position": f32(cart), "observation.ee_quat": f32(ee_quat), "observation.f_ext": f32(f_ext),
+        "action": f32(main_action),
+        "action.joint_position": f32(q_next), "action.joint_velocity": f32(joint_vel), "action.droid_velocity": f32(droid_vel),
+        "action.cartesian_position": f32(cart_action), "action.cartesian_velocity": f32(cart_vel),
+        "action.gripper_position": f32(grip_target[:, None]),
+        "timestamp": f32(np.arange(n) / fps),
+    }
+
+
+# ------------------------------------------------------------------------------------------
+# video
+# ------------------------------------------------------------------------------------------
+def write_video(src_avi: str, idx: np.ndarray, dst_mp4: str, fps: float, use_ffmpeg: bool) -> Tuple[int, int, int]:
+    """Pick frames ``idx`` of the recorded AVI into an MP4 at ``fps``; returns (n_frames, width, height)."""
+    import cv2
+    wanted = set(int(i) for i in idx)
+    frames = [f for i, f in enumerate(read_video(src_avi)) if i in wanted]
+    if len(frames) != len(wanted):
+        raise RuntimeError(f"{src_avi}: wanted {len(wanted)} frames, the video has only {len(frames)} of them")
+    h, w = frames[0].shape[:2]
+    os.makedirs(os.path.dirname(dst_mp4), exist_ok=True)
+    if use_ffmpeg and shutil.which("ffmpeg"):
+        cmd = ["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}", "-r", f"{fps}",
+               "-i", "-", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-g", "2", "-crf", "18", dst_mp4]
+        p = subprocess.Popen(cmd, stdin=subprocess.PIPE)
+        for f in frames:
+            p.stdin.write(np.ascontiguousarray(f).tobytes())
+        p.stdin.close()
+        if p.wait() != 0:
+            raise RuntimeError("ffmpeg failed")
+        codec = "h264"
+    else:
+        vw = cv2.VideoWriter(dst_mp4, cv2.VideoWriter_fourcc(*"mp4v"), float(fps), (w, h))
+        if not vw.isOpened():
+            raise RuntimeError(f"cannot open {dst_mp4} for writing")
+        for f in frames:
+            vw.write(cv2.cvtColor(np.ascontiguousarray(f), cv2.COLOR_RGB2BGR))
+        vw.release()
+        codec = "mpeg4"
+    return len(frames), w, h, codec   # type: ignore[return-value]
+
+
+def image_stats(src_avi: str, idx: np.ndarray, max_frames: int = 20) -> Dict[str, Any]:
+    """Per-channel mean/std/min/max over a sample of frames, in [0, 1], shaped [3, 1, 1] like LeRobot's."""
+    pick = set(int(i) for i in np.linspace(idx[0], idx[-1], num=min(max_frames, len(idx))).astype(int))
+    acc = []
+    for i, f in enumerate(read_video(src_avi)):
+        if i in pick:
+            acc.append(f.reshape(-1, 3).astype(np.float64) / 255.0)
+        if i > idx[-1]:
+            break
+    px = np.concatenate(acc, axis=0) if acc else np.zeros((1, 3))
+    shape = lambda v: np.asarray(v, dtype=float).reshape(3, 1, 1).tolist()  # noqa: E731
+    return {"min": shape(px.min(0)), "max": shape(px.max(0)), "mean": shape(px.mean(0)), "std": shape(px.std(0)), "count": [len(acc)]}
+
+
+def array_stats(a: np.ndarray) -> Dict[str, Any]:
+    a = np.asarray(a, dtype=np.float64)
+    if a.ndim == 1:
+        a = a[:, None]
+    return {"min": a.min(0).tolist(), "max": a.max(0).tolist(), "mean": a.mean(0).tolist(), "std": a.std(0).tolist(), "count": [int(a.shape[0])]}
+
+
+# ------------------------------------------------------------------------------------------
+# dataset writer
+# ------------------------------------------------------------------------------------------
+def feature_spec(cams: Dict[str, str], sizes: Dict[str, Tuple[int, int]], fps: float, codec: str, gr00t: bool) -> Dict[str, Any]:
+    def vec(dim: int, names: List[str]) -> Dict[str, Any]:
+        return {"dtype": "float32", "shape": [dim], "names": names}
+    f: Dict[str, Any] = {}
+    for rec_name, out_name in cams.items():
+        w, h = sizes[rec_name]
+        f[f"observation.images.{out_name}"] = {"dtype": "video", "shape": [h, w, 3], "names": ["height", "width", "channel"],
+                                               "info": {"video.fps": fps, "video.height": h, "video.width": w, "video.channels": 3,
+                                                        "video.codec": codec, "video.pix_fmt": "yuv420p", "video.is_depth_map": False,
+                                                        "has_audio": False}}
+    f["observation.state"] = vec(8, JOINT_NAMES + ["gripper_position"])
+    f["observation.joint_position"] = vec(7, JOINT_NAMES)
+    f["observation.joint_velocity"] = vec(7, JOINT_NAMES)
+    f["observation.gripper_position"] = vec(1, ["gripper_position"])
+    f["observation.gripper_width"] = vec(1, ["gripper_width_m"])
+    f["observation.cartesian_position"] = vec(6, CART_NAMES)
+    f["observation.ee_quat"] = vec(4, ["qx", "qy", "qz", "qw"])
+    f["observation.f_ext"] = vec(3, ["fx", "fy", "fz"])
+    f["action"] = vec(8, JOINT_NAMES + ["gripper_position"])
+    f["action.joint_position"] = vec(7, JOINT_NAMES)
+    f["action.joint_velocity"] = vec(7, JOINT_NAMES)
+    f["action.droid_velocity"] = vec(7, JOINT_NAMES)
+    f["action.cartesian_position"] = vec(6, CART_NAMES)
+    f["action.cartesian_velocity"] = vec(6, CART_NAMES)
+    f["action.gripper_position"] = vec(1, ["gripper_position"])
+    f["timestamp"] = {"dtype": "float32", "shape": [1], "names": None}
+    f["frame_index"] = {"dtype": "int64", "shape": [1], "names": None}
+    f["episode_index"] = {"dtype": "int64", "shape": [1], "names": None}
+    f["index"] = {"dtype": "int64", "shape": [1], "names": None}
+    f["task_index"] = {"dtype": "int64", "shape": [1], "names": None}
+    f["next.done"] = {"dtype": "bool", "shape": [1], "names": None}
+    f["next.reward"] = {"dtype": "float32", "shape": [1], "names": None}
+    if gr00t:
+        f["annotation.human.action.task_description"] = {"dtype": "int64", "shape": [1], "names": None}
+    return f
+
+
+def write_parquet(path: str, frames: Dict[str, np.ndarray], ints: Dict[str, np.ndarray], bools: Dict[str, np.ndarray]) -> None:
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    cols: Dict[str, Any] = {}
+    for k, v in frames.items():
+        v = np.asarray(v, dtype=np.float32)
+        if v.ndim == 1:
+            cols[k] = pa.array(v, type=pa.float32())
+        else:
+            cols[k] = pa.array([row.tolist() for row in v], type=pa.list_(pa.float32()))
+    for k, v in ints.items():
+        cols[k] = pa.array(np.asarray(v, dtype=np.int64), type=pa.int64())
+    for k, v in bools.items():
+        cols[k] = pa.array(np.asarray(v, dtype=bool), type=pa.bool_())
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    pq.write_table(pa.table(cols), path)
+
+
+def convert(root: str, out: str, fps: float = 15.0, trim_idle: bool = False, only_success: bool = False,
+            cameras: str = DEFAULT_CAMERAS, action_kind: str = "droid_velocity", gr00t: bool = False,
+            robot_type: str = "franka_fr3_hand", use_ffmpeg: bool = False, task_override: Optional[str] = None,
+            episodes: Optional[Sequence[str]] = None, verbose: bool = True) -> Dict[str, Any]:
+    if action_kind not in ("droid_velocity", "joint_position"):
+        raise ValueError("action must be droid_velocity or joint_position")
+    cams = dict(p.split("=", 1) for p in cameras.split(",") if p.strip())
+    paths = list(episodes) if episodes else list_episodes(root)
+    if os.path.exists(out) and os.listdir(out):
+        raise FileExistsError(f"{out} exists and is not empty")
+    os.makedirs(os.path.join(out, "meta"), exist_ok=True)
+    tasks: Dict[str, int] = {}
+    ep_rows, stats_rows = [], []
+    total_frames = 0
+    ep_i = 0
+    sizes: Dict[str, Tuple[int, int]] = {}
+    codec = "mpeg4"
+    skipped = []
+    for p in paths:
+        ep = load_episode(p)
+        m = ep["meta"]
+        if only_success and m.get("success") is not True:
+            skipped.append((m["episode_id"], f"success={m.get('success')}"))
+            continue
+        missing = [c for c in cams if c not in m.get("cameras", {})]
+        if missing:
+            skipped.append((m["episode_id"], f"no camera(s) {missing}"))
+            continue
+        idx = select_frames(ep["steps"], fps, trim_idle, list(cams))
+        if len(idx) < 2:
+            skipped.append((m["episode_id"], "fewer than 2 usable frames"))
+            continue
+        task = task_override or m["task"]
+        if task not in tasks:
+            tasks[task] = len(tasks)
+        frames = episode_frames(ep, idx, fps, action_kind)
+        n = len(idx)
+        chunk = ep_i // CHUNK_SIZE
+        for rec_name, out_name in cams.items():
+            src = os.path.join(p, m["cameras"][rec_name]["file"])
+            dst = os.path.join(out, "videos", f"chunk-{chunk:03d}", f"observation.images.{out_name}", f"episode_{ep_i:06d}.mp4")
+            nf, w, h, codec = write_video(src, idx, dst, fps, use_ffmpeg)
+            sizes.setdefault(rec_name, (w, h))
+        ints = {"frame_index": np.arange(n), "episode_index": np.full(n, ep_i), "index": np.arange(total_frames, total_frames + n),
+                "task_index": np.full(n, tasks[task])}
+        if gr00t:
+            ints["annotation.human.action.task_description"] = np.full(n, tasks[task])
+        bools = {"next.done": np.arange(n) == n - 1}
+        frames["next.reward"] = np.zeros(n, dtype=np.float32)
+        write_parquet(os.path.join(out, "data", f"chunk-{chunk:03d}", f"episode_{ep_i:06d}.parquet"), frames, ints, bools)
+        st: Dict[str, Any] = {k: array_stats(v) for k, v in frames.items()}
+        for k, v in ints.items():
+            st[k] = array_stats(v)
+        st["next.done"] = array_stats(bools["next.done"].astype(float))
+        for rec_name, out_name in cams.items():
+            st[f"observation.images.{out_name}"] = image_stats(os.path.join(p, m["cameras"][rec_name]["file"]), idx)
+        ep_rows.append({"episode_index": ep_i, "tasks": [task], "length": n,
+                        "source_episode": m["episode_id"], "source": m.get("source"), "subtask": m.get("subtask"),
+                        "start_state": m.get("start_state"), "success": m.get("success")})
+        stats_rows.append({"episode_index": ep_i, "stats": st})
+        if verbose:
+            print(f"[lerobot] episode {ep_i:06d} <- {m['episode_id']}: {n} frames at {fps:g} Hz from {m['n_steps']} steps"
+                  f"{' (idle trimmed)' if trim_idle else ''}; task {task!r}")
+        total_frames += n
+        ep_i += 1
+    if ep_i == 0:
+        shutil.rmtree(out, ignore_errors=True)
+        raise RuntimeError("no episodes converted" + (f"; skipped: {skipped}" if skipped else ""))
+    features = feature_spec(cams, sizes, fps, codec, gr00t)
+    info = {"codebase_version": CODEBASE_VERSION, "robot_type": robot_type, "total_episodes": ep_i, "total_frames": total_frames,
+            "total_tasks": len(tasks), "total_videos": ep_i * len(cams), "total_chunks": (ep_i - 1) // CHUNK_SIZE + 1,
+            "chunks_size": CHUNK_SIZE, "fps": fps, "splits": {"train": f"0:{ep_i}"},
+            "data_path": "data/chunk-{episode_chunk:03d}/episode_{episode_index:06d}.parquet",
+            "video_path": "videos/chunk-{episode_chunk:03d}/{video_key}/episode_{episode_index:06d}.mp4",
+            "features": features,
+            "franka_stack": {"action": action_kind, "droid_velocity_scale_rad_per_step": DROID_VELOCITY_SCALE,
+                             "gripper_convention": "1 = closed (DROID); width_m = (1 - g) * 0.08", "cameras": cams,
+                             "trim_idle": trim_idle, "source_root": os.path.abspath(root)}}
+    with open(os.path.join(out, "meta", "info.json"), "w") as f:
+        json.dump(info, f, indent=1)
+    with open(os.path.join(out, "meta", "episodes.jsonl"), "w") as f:
+        for r in ep_rows:
+            f.write(json.dumps(r) + "\n")
+    with open(os.path.join(out, "meta", "tasks.jsonl"), "w") as f:
+        for task, i in sorted(tasks.items(), key=lambda kv: kv[1]):
+            f.write(json.dumps({"task_index": i, "task": task}) + "\n")
+    with open(os.path.join(out, "meta", "episodes_stats.jsonl"), "w") as f:
+        for r in stats_rows:
+            f.write(json.dumps(r) + "\n")
+    if gr00t:
+        modality = {"state": {"joint_position": {"start": 0, "end": 7}, "gripper_position": {"start": 7, "end": 8}},
+                    "action": {("joint_velocity" if action_kind == "droid_velocity" else "joint_position"): {"start": 0, "end": 7},
+                               "gripper_position": {"start": 7, "end": 8}},
+                    "video": {out_name: {"original_key": f"observation.images.{out_name}"} for out_name in cams.values()},
+                    "annotation": {"human.action.task_description": {}}}
+        with open(os.path.join(out, "meta", "modality.json"), "w") as f:
+            json.dump(modality, f, indent=1)
+    summary = {"out": os.path.abspath(out), "episodes": ep_i, "frames": total_frames, "fps": fps, "tasks": list(tasks),
+               "cameras": {k: list(v) for k, v in sizes.items()}, "codec": codec, "skipped": skipped}
+    if verbose:
+        print(f"[lerobot] wrote {ep_i} episodes / {total_frames} frames at {fps:g} Hz -> {out} (videos {codec})"
+              + (f"; skipped {len(skipped)}: {skipped}" if skipped else ""))
+    return summary
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("root", help="directory of recorded episodes (recorder.py)")
+    ap.add_argument("--out", required=True, help="output dataset directory (must not exist or be empty)")
+    ap.add_argument("--fps", type=float, default=15.0, help="frame rate of the dataset (DROID checkpoints: 15)")
+    ap.add_argument("--trim-idle", action="store_true", help="drop still frames at both ends of each episode")
+    ap.add_argument("--only-success", action="store_true", help="skip episodes not marked success=true")
+    ap.add_argument("--cameras", default=DEFAULT_CAMERAS, help="recorder camera -> dataset image name map")
+    ap.add_argument("--action", choices=("droid_velocity", "joint_position"), default="droid_velocity",
+                    help="what the main 'action' column holds (all kinds are stored under their own names too)")
+    ap.add_argument("--gr00t", action="store_true", help="also write meta/modality.json and the annotation column")
+    ap.add_argument("--robot-type", default="franka_fr3_hand")
+    ap.add_argument("--ffmpeg", action="store_true", help="encode H.264 with ffmpeg when it is on the PATH")
+    ap.add_argument("--task", default=None, help="override every episode's task text")
+    ap.add_argument("--episode", action="append", default=None, help="convert only these episode directories (repeatable)")
+    args = ap.parse_args(argv)
+    try:
+        convert(args.root, args.out, fps=args.fps, trim_idle=args.trim_idle, only_success=args.only_success, cameras=args.cameras,
+                action_kind=args.action, gr00t=args.gr00t, robot_type=args.robot_type, use_ffmpeg=args.ffmpeg,
+                task_override=args.task, episodes=args.episode)
+    except (RuntimeError, FileExistsError, ValueError) as exc:
+        print(f"[lerobot] {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
