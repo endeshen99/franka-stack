@@ -526,3 +526,20 @@ if at HOME_Q else one more move); three tests. Box load at the time: admin's des
 ~1/3 core, gnome-shell, web content), ZeroTier; the control thread is SCHED_FIFO (franky RealtimeConfig.Enforce,
 rtprio 99 available), so that should not reach it. If the retry also starts at a low success rate the timing
 problem is sustained and the control-thread scheduling is the next thing to look at.
+
+**Same afternoon, outcome:** second attempt homed (the retry), tracking + alignment checks passed, one 33.5 s teleop
+cube pick recorded as `ep_20261202_143539_e95f` (1003 steps at 29.96 Hz; shoulder 98 % / wrist 100 % fresh frames,
+longest repeat 2 frames; 1 late tick; Cartesian command on 86 % of steps, age 1-12 ms; gripper close / grasp /
+open events; success). Wrist stills at the grasp show table only, no fingers, no cube: the D405 problem, as
+expected, so this is a pipeline proof, not training data. Open-loop replay through the server
+(`replay_episode.py --speed 0.5`): 502 commands at 15 Hz, tracking vs the recorded pose mean 5.1 mm, max 17.2,
+final 5.0; the gripper read 34 mm after the replayed close, i.e. it closed on the cube again. Conversion
+(`episodes_to_lerobot.py --only-success`): 1 episode / 502 frames at 15 Hz, both videos (mpeg4), parquet without
+NaNs, the empty false-start episode skipped. Left to do on the data path: `LeRobotDataset` load on the Lambda box.
+
+The start-of-motion reflex happened again in the server's own homing (first JointMotion after connect, recovered,
+second move clean): three connections today, the first move of each aborted at 0.0 s with a low
+control_command_success_rate, the retry always fine. Box: governor `powersave`, intel_idle with no C-state cap on
+the kernel line. Franka's RT-setup guidance is performance governor / no deep C-states; a control thread waking
+idle cores is the textbook cause of a packet burst lost in the first cycles. That is admin's config (sysfs/GRUB),
+not ours; raised with Ende. The retry covers it meanwhile.
