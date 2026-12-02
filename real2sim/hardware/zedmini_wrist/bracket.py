@@ -5,11 +5,12 @@ Attachment = Franka's own ``Generic_Camera_Mount`` block, unchanged (franka.de 3
 the hand's base ring, one of the hand's M6x12 flange screws is replaced by an M6x28 through the block's 28 mm bore
 (head pocket reached from the finger side). The block's camera face (1/4"-20) is covered by our cradle instead.
 
-Frames: the block's frame has +z toward the fingers and the hand's base-ring underside at z = 0, i.e. z_block =
-z_hand - 10 mm (hand frame: flange face z = 0, fingertips z = 103.4). x points away from the hand across its
+Frames: the block's frame has +z toward the fingers and z = 0 at the plane that sits on the hand's base ring,
+i.e. z_block = z_hand - RING_TOP (hand frame: flange face z = 0, fingertips z = 103.4; the ring is 7.5 tall in
+Franka's hand mesh and the block's lip is 7.5 tall, hand_fit.py; 10 was assumed until 2026-12-02). x points away from the hand across its
 broad face (the block sits at x = -40..-15), y along the finger axis. The ZED Mini (124.5 x 30.5 x 26.5 mm) lies
 with its baseline along y, optical axis = +z tilted by ``--tilt`` toward +x... no: toward the hand axis, which is
-+x from the camera, so the fingertips at (0, 0, 93) in block coordinates sit ~12 deg below the image centre.
++x from the camera, so the fingertips at (0, 0, 95.9) in block coordinates sit 17 deg below the image centre.
 
     .venv312/bin/python real2sim/hardware/zedmini_wrist/bracket.py [--tilt 25] [--cam-x -58 --cam-z 18]
 
@@ -31,6 +32,8 @@ POD_D, POD_H, POD_X = 19.0, 15.8, (-22.75, 40.25)   # lens pods on the front fac
 CLEAR = 0.3                                   # pocket clearance per side
 BACK, END_WALL, TOP_WALL = 5.0, 3.0, 4.0      # cradle walls: behind the camera, at its closed end, along its long edges
 LIP_W, LIP_T = 2.5, 2.0                       # front lips over the camera's long edges (width across Y, thickness along Z)
+RING_TOP = 7.5                                # hand z of the base ring's top = block z 0 (hand_fit.py)
+FINGERTIP_Z = 103.4 - RING_TOP                # fingertips (TCP) in the block frame
 
 
 def camera_frame(tilt_deg, cam_x, cam_z):
@@ -104,25 +107,25 @@ def build(tilt_deg, cam_x, cam_z, franka_step):
 def report(tilt_deg, cam_x, cam_z):
     t = math.radians(tilt_deg)
     ax = (math.sin(t), math.cos(t))
-    tip = (0.0 - cam_x, 93.4 - cam_z)                       # fingertips (hand z 103.4) in block coords
+    tip = (0.0 - cam_x, FINGERTIP_Z - cam_z)                # fingertips (hand z 103.4) in block coords
     d = math.hypot(*tip); off = math.degrees(math.acos((tip[0] * ax[0] + tip[1] * ax[1]) / d))
-    print(f"camera centre block=({cam_x:.0f}, 0, {cam_z:.0f}) = hand z {cam_z + 10:.0f}; tilt {tilt_deg:.0f} deg; "
+    print(f"camera centre block=({cam_x:.0f}, 0, {cam_z:.0f}) = hand z {cam_z + RING_TOP:.1f}; tilt {tilt_deg:.0f} deg; "
           f"fingertips {d:.0f} mm away, {off:.1f} deg below the image centre (vertical half-FOV 30 deg)")
     for name, (X, Y, Z) in {"front-top": (0, MINI_H / 2 + TOP_WALL, MINI_D / 2 + LIP_T), "front-bottom": (0, -MINI_H / 2 - TOP_WALL, MINI_D / 2 + LIP_T),
                             "back-top": (0, MINI_H / 2 + TOP_WALL, -MINI_D / 2 - BACK), "back-bottom": (0, -MINI_H / 2 - TOP_WALL, -MINI_D / 2 - BACK),
                             "pod front-bot": (0, -POD_D / 2, MINI_D / 2 + POD_H)}.items():
         x, y, z = local_point(tilt_deg, cam_x, cam_z, X, Y, Z)
-        print(f"  cradle {name:12s}: block x {x:6.1f} z {z:6.1f}  (hand z {z + 10:6.1f})")
+        print(f"  cradle {name:12s}: block x {x:6.1f} z {z:6.1f}  (hand z {z + RING_TOP:6.1f})")
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--tilt", type=float, default=30.0,
                     help="optical axis from the approach axis toward the gripper axis [deg]. 25 until 2026-12-02 (fingertips at "
-                         "row 314 of 360); 30 puts them at row 283 with an object 5 cm beyond them at the image centre")
+                         "row 306 of 360); 30 puts them at row 275 with an object 5 cm beyond them at the image centre")
     ap.add_argument("--cam-x", type=float, default=-62.0)
     ap.add_argument("--cam-z", type=float, default=38.0,
-                    help="camera centre along the hand axis, block frame (hand z = this + 10). 18 until 2026-12-02; "
+                    help="camera centre along the hand axis, block frame (hand z = this + 7.5). 18 until 2026-12-02; "
                          "38 = 20 mm lower, Ende's call from the side view: the cradle sat too high on a downward-pointing hand")
     ap.add_argument("--franka-step", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "Generic_Camera_Mount.step"))
     ap.add_argument("--out", default=os.path.dirname(os.path.abspath(__file__)))
@@ -137,7 +140,7 @@ def main():
     hit = bracket.intersect(cam).val().Volume() / 1000
     low = max(bracket.val().BoundingBox().zmax, cam.val().BoundingBox().zmax)
     print(f"camera/bracket intersection {hit:.2f} cm3 (0 = the camera sits in the pocket with clearance); lowest point of bracket+camera "
-          f"{93.4 - low:.0f} mm above the fingertips")
+          f"{FINGERTIP_Z - low:.0f} mm above the fingertips")
 
 
 if __name__ == "__main__":

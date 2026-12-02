@@ -5,7 +5,7 @@
 
 Writes, next to this file: ``drawing_cradle_section.svg`` (cross-section looking down the slide-in axis),
 ``drawing_cradle_side.svg`` (section along the length through the notch, plus the closed end), ``drawing_block.svg``
-(four sections of Franka's mount block) and ``dimensions.md`` (every dimension with its design value, its source and
+(four sections of Franka's mount block), ``drawing_block_hand.svg`` (only the faces that touch the hand, as numbers to measure on the hand) and ``dimensions.md`` (every dimension with its design value, its source and
 an empty "measured" column). A PNG of each SVG too when cairosvg is installed.
 
 Outlines are exact B-rep sections (CadQuery/OCC), never the STL mesh. Cradle values are the parameters in
@@ -353,13 +353,75 @@ def block_sheet(out: str) -> dict:
     fd.dim((hw, F["ceiling_z"]), (hw, F["bore_z1"]), -8, text=f"{F['bore_z1']:.1f}", text_side=1)
     fd.dim((hw, F["bore_z1"]), (hw, tz), -8, text=f"{tz - F['bore_z1']:.1f}", text_side=1)
     fd.dim((-hw, F["bot_z"]), (0, F["bot_z"]), -8, text=f"{hw:.1f} bore on the centreline", text_side=-1)
-    for i, t in enumerate(["The M6 screw: the head seat is 28.0 above the ceiling plane that rests on the base ring, so an",
-                           "M6x28 (Franka guide R02241) ends AT that plane; the engagement below it depends on the hand,",
-                           "which the STEP cannot tell. Measure the current bracket: screw length L and head seat to",
-                           "hand-contact face S. Today's engagement is L - S; the new screw needs 28.0 + (L - S)."]):
+    for i, t in enumerate(["The M6 screw: the head seat is 28.0 above the ceiling plane that rests on the base ring. The ring is",
+                           "7.5 tall and its holes are plain O6.5 (hand manual 5.2.2), so the robot flange's thread starts 35.5 below",
+                           "the head seat; max screw-in depth 8 (manual). M6x28 (guide R02241) cannot reach; M6x40 engages 4.5.",
+                           "Measure the yellow bracket's screw L and seat S: today's engagement is L - S, the block needs 35.5 + (L - S)."]):
         sh.text(130, 1000 + 18 * i, t, 12, HAND)
     write(sh, os.path.join(out, "drawing_block.svg"))
     return F
+
+
+def block_hand_sheet(out: str, F: dict) -> None:
+    """Only the features of Franka's block that touch the hand, written as what to measure on the hand / the current bracket."""
+    blk = cq.importers.importStep(STEP).val()
+
+    def hand_face(xyz):
+        x, y, z = xyz.mean(axis=0)
+        x_all, z_all = xyz[:, 0], xyz[:, 2]
+        r = np.hypot(xyz[:, 0], xyz[:, 1])
+        return (np.allclose(x_all, F["face_x"], atol=0.05) or np.allclose(x_all, F["tongue_x"], atol=0.05)
+                or (np.allclose(z_all, F["tongue_z0"], atol=0.05) and x > F["face_x"] - 0.1)
+                or (np.allclose(z_all, F["tongue_z1"], atol=0.05) and x > F["face_x"] - 0.1)
+                or (np.allclose(z_all, F["ceiling_z"], atol=0.05) and F["arc_x"] - 0.1 < x < F["face_x"] + 0.1)
+                or (np.allclose(r, F["arc_r"], atol=0.05) and z <= 0.01))
+
+    sh = Sheet(1500, 900, "Mount block, hand-contact features only (Franka's Generic_Camera_Mount.step). Orange = touches the hand; "
+               "each number is what the block assumes about the hand.")
+    ox, fx, tx, bz, tz = F["out_x"], F["face_x"], F["tongue_x"], F["bot_z"], F["top_z"]
+    k = 8.0
+    fa = sh.frame(560, 640, k, ox, bz)
+    fa.curves(section_curves(blk, (0, 0, 0), (0, 1, 0), (1, 0, 0), (0, 0, 1)), color="#9a9a9a", highlight=hand_face)
+    sh.text(130, 70, "A: side section at the hand's centre plane (y = 0). Hand on the right, fingers up. Grey = rest of the block.", 13, INK, weight="bold")
+    # the hand, schematic: broad face at x = -20.2, ring top at z = 0, ring outer at x = -31.5
+    hx = fx
+    fa.poly([(hx, bz - 12), (hx, F["tongue_z0"])], HAND, 1.0, dash="5,3")
+    fa.poly([(hx, F["tongue_z1"]), (hx, tz + 12)], HAND, 1.0, dash="5,3")
+    fa.poly([(hx, F["tongue_z0"]), (tx + 2, F["tongue_z0"])], HAND, 1.0, dash="5,3")
+    fa.poly([(hx, F["tongue_z1"]), (tx + 2, F["tongue_z1"])], HAND, 1.0, dash="5,3")
+    fa.poly([(F["arc_x"], F["ceiling_z"]), (tx + 14, F["ceiling_z"])], HAND, 1.0, dash="5,3")
+    fa.label(tx + 3, tz + 6, "hand's broad face", 10, HAND, "start")
+    fa.label(tx + 16, (F["tongue_z0"] + F["tongue_z1"]) / 2 - 1.5, "recess in the broad face", 10, HAND, "start")
+    fa.label(tx + 3, F["ceiling_z"] - 4, "top of the hand's base ring", 10, HAND, "start")
+    # dims = what to measure on the hand
+    fa.dim((tx, F["tongue_z0"]), (tx, F["tongue_z1"]), -9, text=f"{F['tongue_z1'] - F['tongue_z0']:.1f} recess height", text_side=1)
+    fa.dim((fx, F["tongue_z1"] + 2), (tx, F["tongue_z1"] + 2), 0, text=f"{tx - fx:.1f} recess depth", text_side=1, ext=False)
+    fa.dim((fx, F["ceiling_z"]), (fx, F["tongue_z0"]), -20, text=f"{F['tongue_z0']:.1f} ring top to recess bottom", text_side=1)
+    fa.dim((ox, F["ceiling_z"]), (ox, bz), 10, text=f"{-bz:.1f} lip down the ring", text_side=1)
+    fa.dim((F["arc_x"], F["ceiling_z"]), (fx, F["ceiling_z"]), -5, text=f"{fx - F['arc_x']:.1f} on the ring top", text_side=-1)
+    bx, bd = F["bore_x"], F["bore_d"]
+    fa.dim((bx, tz), (fx, tz), 8, text=f"{fx - bx:.1f} screw axis to broad face", text_side=1)
+    fa.dim((bx - bd / 2, 10), (bx + bd / 2, 10), 0, text=f"Ø{bd:.1f} (M6)", text_side=1, ext=False)
+    fa.dim((bx - bd / 2, F["ceiling_z"]), (bx - bd / 2, F["bore_z1"]), 2.5, text=f"{F['bore_z1']:.1f} ring top to head seat", text_side=1)
+    fa.leader((F["arc_x"] - 2, -4), (ox - 4, bz - 16), f"R{F['arc_r']:.1f} = ring Ø{2 * F['arc_r']:.1f} (hand's base ring, measure its diameter)", anchor="end")
+    fa.leader((tx - 0.5, F["tongue_z1"] - 1), (tx + 16, F["tongue_z1"] + 14), "1 mm chamfers on the tongue", anchor="start")
+
+    # B: the lip from below
+    fb = sh.frame(1000, 520, 7.0, -F["half_w"], ox)
+    fb.curves(section_curves(blk, (0, 0, -3.75), (0, 0, 1), (0, 1, 0), (1, 0, 0)), color="#9a9a9a", highlight=hand_face)
+    sh.text(1000, 70, "B: the lip from below (section z = -3.75), hand side up.", 13, INK, weight="bold")
+    hw, ch = F["half_w"], math.sqrt(F["arc_r"] ** 2 - F["face_x"] ** 2)
+    fb.dim((-hw, ox), (hw, ox), -8, text=f"{2 * hw:.1f} block width = recess width needed")
+    fb.dim((-ch, fx), (ch, fx), 8, text=f"{2 * ch:.1f} where the arc meets the broad face", text_side=1)
+    fb.leader((0, F["arc_x"] + 0.3), (-26, F["arc_x"] - 7), f"R{F['arc_r']:.1f} about the hand axis; axis to broad face {-fx:.1f} (hand {-2 * fx:.1f} wide)")
+    fb.label(0, ox - 20, "hand axis is 40.0 below the outboard face in this view (off the panel)", 10, NOTE)
+    notes = ["Measure on the hand (no robot power needed): width across the broad faces (block assumes 40.4), recess depth, height and",
+             "its distance above the base ring, base ring diameter (63.2 assumed), and the M6 hole's distance from the broad face (4.8) and",
+             "from the hand axis (25.0, the O50 bolt circle). On the yellow bracket: head seat to hand-contact face, and the screw's length.",
+             "The hand-contact faces are Franka's own design and proven on this hand; the orange numbers are to confirm, not to re-derive."]
+    for i, t in enumerate(notes):
+        sh.text(130, 800 + 20 * i, t, 12, NOTE)
+    write(sh, os.path.join(out, "drawing_block_hand.svg"))
 
 
 def check_block(blk: cq.Shape, F: dict) -> None:
@@ -444,7 +506,7 @@ def table(out: str, F: dict) -> None:
             ("1/4\"-20 camera hole diameter (unused)", F["quarter_d"], "STEP"),
             ("1/4\"-20 hole axis below the top", F["top_z"] - F["quarter_z"], "STEP"),
             ("**Screw (Franka guide R02241)**", "", ""),
-            ("Replacement screw", "M6x28 ST 8.8", "guide; see the engagement note"),
+            ("Replacement screw", "M6x28 per the guide; arithmetic says 35.5 + engagement", "guide R02241 vs hand manual, see the note"),
             ("Current bracket: screw length L", "", "measure"),
             ("Current bracket: head seat to hand-contact face S", "", "measure"),
             ("Required new screw length = 28.0 + (L - S)", "", "derived from the two above")]
@@ -460,10 +522,11 @@ def table(out: str, F: dict) -> None:
         if isinstance(val, float) and "." not in v:
             v += ".0"
         lines.append(f"| {name} | {v} | {src} | |")
-    lines += ["", "**Screw engagement note.** Franka's block puts the screw head seat 28.0 mm above the plane that rests on the hand's base ring, so an "
-              "M6x28 ends exactly at that plane. How much thread engages below it depends on the hand, which the STEP does not describe. "
-              "Measure the current bracket's screw and its seat thickness before buying or reusing a screw: today's engagement is L - S and the "
-              "new screw needs 28.0 + (L - S) of length (next longer standard size up).", ""]
+    lines += ["", "**Screw engagement note.** Franka's block puts the screw head seat 28.0 mm above the plane that rests on the hand's base ring; "
+              "the ring is 7.5 mm tall and the hand's flange holes are plain Ø6.5 through holes (Franka Hand manual 5.2.2), so the thread is in the "
+              "robot flange 35.5 mm below the head seat, and the manual caps the screw-in depth at 8 mm. An M6x28 cannot reach; M6x40 engages "
+              "4.5 mm, M6x45 9.5 mm (1.5 mm washer under the head brings it to 8). Measure the current bracket's screw length L and seat thickness S "
+              "before buying: today's engagement is L - S and the block needs 35.5 + (L - S).", ""]
     p = os.path.join(out, "dimensions.md")
     with open(p, "w") as f:
         f.write("\n".join(lines))
@@ -477,6 +540,7 @@ def main() -> None:
     cradle_section(a.out)
     cradle_side(a.out)
     F = block_sheet(a.out)
+    block_hand_sheet(a.out, F)
     table(a.out, F)
 
 

@@ -50,7 +50,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--tilts", default="25,30,35,40")
     ap.add_argument("--cam-x", type=float, default=-62.0, help="block frame mm (outboard of the hand axis)")
-    ap.add_argument("--cam-z", type=float, default=38.0, help="block frame mm (hand z = this + 10)")
+    ap.add_argument("--cam-z", type=float, default=38.0, help="block frame mm (hand z = this + 7.5, the base ring's height)")
     ap.add_argument("--side", choices=("-x", "+x"), default="-x", help="which broad face of the hand the bracket is on")
     ap.add_argument("--out", default=os.path.join(HERE, "wrist_view_sim.png"))
     a = ap.parse_args()
@@ -96,7 +96,7 @@ def main() -> None:
                 img = np.asarray(Image.fromarray(img).resize((W, H)))             # squeezed to the sheet's cell; reference only
             else:
                 t = tilts[c - 1]
-                robot.model.cam_pos[cid] = [sx * abs(a.cam_x) / 1000.0, 0.0, (a.cam_z + 10.0) / 1000.0]
+                robot.model.cam_pos[cid] = [sx * abs(a.cam_x) / 1000.0, 0.0, (a.cam_z + 7.5) / 1000.0]
                 qw = camera_quat_wxyz(t)
                 if sx > 0:          # mirror the bracket to the other face: optical axis toward -x, up toward +x
                     tt = math.radians(t)

@@ -21,7 +21,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import bracket as B  # noqa: E402
 
-FINGERTIP_Z = 93.4            # block frame (hand z 103.4)
+FINGERTIP_Z = B.FINGERTIP_Z   # block frame (hand z 103.4, ring top at hand z 7.5)
 
 
 def stl_triangles(path: str) -> np.ndarray:
@@ -44,8 +44,8 @@ def mesh_triangles(wp) -> np.ndarray:
 def hand_envelope():
     """Rough Franka Hand in the block frame: base ring, body, finger carriages, fingers (open)."""
     import cadquery as cq
-    ring = cq.Workplane("XY").circle(31.5).extrude(10).translate((0, 0, -10))
-    body = cq.Workplane("XY").box(40, 200, 50, centered=(True, True, False)).edges("|Z").fillet(8)
+    ring = cq.Workplane("XY").circle(31.5).extrude(B.RING_TOP).translate((0, 0, -B.RING_TOP))
+    body = cq.Workplane("XY").box(35.5, 200, 50, centered=(True, True, False)).edges("|Z").fillet(8)
     parts = ring.union(body)
     for s in (-1, 1):
         parts = parts.union(cq.Workplane("XY").box(24, 22, 22, centered=(True, True, False)).translate((0, s * 33, 50)))
@@ -128,12 +128,12 @@ def side_view(tilt, cam_x, cam_z, bracket_tris, hand_tris, title, scale=4.0) -> 
     for s in (-1, 1):
         v.line(c, lp(0, s * 220 * math.tan(math.radians(30)), 220), (200, 40, 200), 2, dash=8)
     v.dot((0, 0, FINGERTIP_Z), (20, 150, 70), 6)
-    v.line((-120, 0, -10), (60, 0, -10), (220, 60, 60), 1)                                  # flange face
+    v.line((-120, 0, -B.RING_TOP), (60, 0, -B.RING_TOP), (220, 60, 60), 1)                  # flange face
     v.line((-120, 0, FINGERTIP_Z), (60, 0, FINGERTIP_Z), (120, 120, 120), 1, dash=6)      # fingertip level
     tip = np.array([0 - cam_x, FINGERTIP_Z - cam_z]); t = math.radians(tilt)
     off = math.degrees(math.acos((tip[0] * math.sin(t) + tip[1] * math.cos(t)) / np.linalg.norm(tip)))
     v.text((14, 10), title)
-    v.text((14, 32), f"camera centre {abs(cam_x):.0f} mm outboard, hand z {cam_z + 10:.0f} mm; tilt {tilt:.0f} deg; "
+    v.text((14, 32), f"camera centre {abs(cam_x):.0f} mm outboard, hand z {cam_z + B.RING_TOP:.1f} mm; tilt {tilt:.0f} deg; "
                      f"fingertips (green) {np.linalg.norm(tip):.0f} mm away, {off:.0f} deg below the image centre")
     v.text((14, 54), "red = optical axis, magenta = 60 deg vertical FOV, thin red = flange face, dashed grey = fingertip level")
     return v.img

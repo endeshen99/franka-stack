@@ -275,8 +275,8 @@
 <polygon points="900.00,1202.00 907.00,1199.55 907.00,1204.45" fill="#1f5fbf"/>
 <polygon points="1095.00,1202.00 1088.00,1204.45 1088.00,1199.55" fill="#1f5fbf"/>
 <text x="997.5" y="1210.5" font-size="11" fill="#1f5fbf" text-anchor="middle" font-weight="bold" font-family="Helvetica, Arial, sans-serif">30.0 bore on the centreline</text>
-<text x="130.0" y="1000.0" font-size="12" fill="#e07b00" text-anchor="start" font-weight="normal" font-family="Helvetica, Arial, sans-serif">The M6 screw: the head seat is 28.0 above the ceiling plane that rests on the base ring, so an</text>
-<text x="130.0" y="1018.0" font-size="12" fill="#e07b00" text-anchor="start" font-weight="normal" font-family="Helvetica, Arial, sans-serif">M6x28 (Franka guide R02241) ends AT that plane; the engagement below it depends on the hand,</text>
-<text x="130.0" y="1036.0" font-size="12" fill="#e07b00" text-anchor="start" font-weight="normal" font-family="Helvetica, Arial, sans-serif">which the STEP cannot tell. Measure the current bracket: screw length L and head seat to</text>
-<text x="130.0" y="1054.0" font-size="12" fill="#e07b00" text-anchor="start" font-weight="normal" font-family="Helvetica, Arial, sans-serif">hand-contact face S. Today's engagement is L - S; the new screw needs 28.0 + (L - S).</text>
+<text x="130.0" y="1000.0" font-size="12" fill="#e07b00" text-anchor="start" font-weight="normal" font-family="Helvetica, Arial, sans-serif">The M6 screw: the head seat is 28.0 above the ceiling plane that rests on the base ring. The ring is</text>
+<text x="130.0" y="1018.0" font-size="12" fill="#e07b00" text-anchor="start" font-weight="normal" font-family="Helvetica, Arial, sans-serif">7.5 tall and its holes are plain O6.5 (hand manual 5.2.2), so the robot flange's thread starts 35.5 below</text>
+<text x="130.0" y="1036.0" font-size="12" fill="#e07b00" text-anchor="start" font-weight="normal" font-family="Helvetica, Arial, sans-serif">the head seat; max screw-in depth 8 (manual). M6x28 (guide R02241) cannot reach; M6x40 engages 4.5.</text>
+<text x="130.0" y="1054.0" font-size="12" fill="#e07b00" text-anchor="start" font-weight="normal" font-family="Helvetica, Arial, sans-serif">Measure the yellow bracket's screw L and seat S: today's engagement is L - S, the block needs 35.5 + (L - S).</text>
 </svg>

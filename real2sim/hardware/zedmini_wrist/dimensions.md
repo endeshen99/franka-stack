@@ -52,9 +52,9 @@ Check the cradle rows against the casing the Mini fits in (pocket, lips, window:
 | 1/4"-20 camera hole diameter (unused) | 6.75 | STEP | |
 | 1/4"-20 hole axis below the top | 6.9 | STEP | |
 | **Screw (Franka guide R02241)** |  |  | |
-| Replacement screw | M6x28 ST 8.8 | guide; see the engagement note | |
+| Replacement screw | M6x28 per the guide; arithmetic says 35.5 + engagement | guide R02241 vs hand manual, see the note | |
 | Current bracket: screw length L |  | measure | |
 | Current bracket: head seat to hand-contact face S |  | measure | |
 | Required new screw length = 28.0 + (L - S) |  | derived from the two above | |
 
-**Screw engagement note.** Franka's block puts the screw head seat 28.0 mm above the plane that rests on the hand's base ring, so an M6x28 ends exactly at that plane. How much thread engages below it depends on the hand, which the STEP does not describe. Measure the current bracket's screw and its seat thickness before buying or reusing a screw: today's engagement is L - S and the new screw needs 28.0 + (L - S) of length (next longer standard size up).
+**Screw engagement note.** Franka's block puts the screw head seat 28.0 mm above the plane that rests on the hand's base ring; the ring is 7.5 mm tall and the hand's flange holes are plain Ø6.5 through holes (Franka Hand manual 5.2.2), so the thread is in the robot flange 35.5 mm below the head seat, and the manual caps the screw-in depth at 8 mm. An M6x28 cannot reach; M6x40 engages 4.5 mm, M6x45 9.5 mm (1.5 mm washer under the head brings it to 8). Measure the current bracket's screw length L and seat thickness S before buying: today's engagement is L - S and the block needs 35.5 + (L - S).
