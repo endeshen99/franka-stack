@@ -599,3 +599,9 @@ the lower lens pod clipped Franka's block by 1 mm at cam-x -62, so the camera si
 rev-5 file: left eye on the finger plane, tilt 45, cam-x -65, tongue 5.6, closed end wall; 71.7 x 128.8 x 64.7 mm,
 160 cm3, lowest point 35 mm above the fingertips. `scripts/cam_stream.py --no-wrist --zed-serial 15750990` streams the
 Mini's left eye | depth to a browser (new --zed-serial flag) so Ende can judge the live view before printing.
+Decision (Ende, 2026-12-03 afternoon): keep the pair-centred rev-5 print on the hand (tilt 30, left eye 31.5 off; the
+grasp point sits in the bottom third, 17 % right of centre) because the shallower tilt shows more ahead on approach.
+The left-eye/45-deg build stays in the repo as the candidate. USB: the Mini's own cable is the fault (five USB-2-only
+enumerations in two sockets; on the 2i's cable it came up at 5 Gb/s at once). Needs a USB 3 USB-C cable, 1.5-2 m; until
+then the 2i's cable is on the Mini and the shoulder camera is offline. Sanity frame on the borrowed cable: upright, both
+open fingers in the bottom corners, scene sharp beyond ~15 cm (`stills/zedmini_sanity_pair.jpg`).
