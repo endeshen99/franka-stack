@@ -647,3 +647,13 @@ two = 1.4 deg apparent board tilt, possibly a shallow touch); caliper on the pri
 the short edges. Shoulder refresh: `--shoulder-from-board --robot-run --ruler-mm 99.5`. Wrist:
 `--wrist --wrist-camera zedmini --robot-run --ruler-mm 99.5` (20 poses, 20-30 min, E-stop in hand, Desk closed).
 Not needed for the pi05 / GR00T fine-tunes (those learn from images); needed for the LLM/scripted track and the sim.
+
+Evening: training prep (Ende: "we will use LoRA"; rent the A100 only when everything is ready). 13 successes converted
+to `data/lerobot/cube_v1` (openpi layout) and `cube_v1_gr00t` (GR00T-DROID 17-D layout with eef_9d in NVIDIA's DROID
+frame; new `--layout gr00t-droid` in the converter), 4550 frames each, validated here (schema, NaNs, video frame
+counts). `training/`: openpi TrainConfigs `pi05_franka_cube_lora` / `_full` + installer, GR00T fine-tune script
+(Isaac-GR00T has no LoRA; its default trains the projector + diffusion head only), Lambda setup, upload (rsync to the
+filesystem or HF with a token), dataset validator, and the session runbook (`training/README.md`): baselines on the
+new mount, pi05 LoRA ~1 h, GR00T ~1 h, evaluation; 4-5 h on an A100 40 GB in us-east-1. Full pytest: the sim-scene
+tests (test_agent_loop, test_cube_on_target, test_calibrate*) fail at HEAD and also at the 12-01 commit, unrelated to
+today's teleop change; to be looked at separately.

@@ -30,6 +30,18 @@ frames: idle frames pair a ready scene with a zero action and teach the policy t
 
 Videos are re-encoded with OpenCV (mp4v, the only MP4 encoder available on nt-box); transcode to H.264 / AV1 with
 ffmpeg on the training box if the loader wants it (``--ffmpeg`` does that here when ffmpeg is on the PATH).
+Layouts (``--layout``): ``openpi`` (default, the above: state 8 = joints + gripper, action 8 = DROID joint velocity +
+gripper, what pi05-DROID's ``DroidInputs`` consume) and ``gr00t-droid`` (what GR00T-N1.7-DROID's embodiment
+``oxe_droid_relative_eef_relative_joint`` consumes: ``observation.state`` [17] = eef_9d (9) + gripper_position (1) +
+joint_position (7) and ``action`` [17] in the same order with the next frame's absolute targets; GR00T's processor
+turns the absolute eef / joint targets into relative ones itself). ``eef_9d`` = flange xyz + the first two rows of a
+rotation matrix, built the way NVIDIA built it from DROID: the pose of the flange (our O_T_EE with the Hand's F_T_EE
+removed, DROID's Polymetis EE link being the flange), DROID's ``cartesian_position`` euler angles (scipy ``as_euler("xyz")``,
+``droid/misc/transformations.py``), then Isaac-GR00T's ``compute_eef_9d`` (``from_euler("XYZ")`` and the
+``DROID_EEF_ROTATION_CORRECT`` post-multiplication, ``gr00t/data/state_action/droid_frame.py``). Both layouts keep every
+other column; ``meta/modality.json`` follows the layout (video keys are the model's names, annotation key
+``language.language_instruction`` with ``original_key`` ``task_index`` as in NVIDIA's ``download_droid_sample.py``).
+GR00T also needs ``meta/stats.json`` (``gr00t.data.stats.generate_stats``) - made on the training box, see training/.
 Validate the result once with ``LeRobotDataset(repo_id, root=OUT)`` on the training box: lerobot is not installed
 here (it needs torch).
 """
@@ -68,6 +80,26 @@ def quat_to_matrix(q: Sequence[float]) -> np.ndarray:
     return np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
                      [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
                      [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]])
+
+
+# DROID / Isaac-GR00T end-effector convention (see the module docstring, "gr00t-droid")
+HAND_F_T_EE = np.array([[math.cos(-math.pi / 4), -math.sin(-math.pi / 4), 0.0, 0.0],
+                        [math.sin(-math.pi / 4), math.cos(-math.pi / 4), 0.0, 0.0],
+                        [0.0, 0.0, 1.0, 0.1034], [0.0, 0.0, 0.0, 1.0]])      # the standard Hand's EE frame on the flange
+DROID_EEF_ROTATION_CORRECT = np.array([[0, 0, -1], [-1, 0, 0], [0, 1, 0]], dtype=np.float64)   # gr00t droid_frame.py
+
+
+def droid_eef_9d(pos: np.ndarray, quat: np.ndarray) -> np.ndarray:
+    """(N, 3) EE positions + (N, 4) xyzw quaternions of O_T_EE (Hand frame) -> (N, 9) GR00T-DROID ``eef_9d``."""
+    from scipy.spatial.transform import Rotation  # the harness venv has scipy; the robot venv does not need this path
+    n = len(pos)
+    T = np.tile(np.eye(4), (n, 1, 1))
+    T[:, :3, :3] = Rotation.from_quat(np.asarray(quat, dtype=float)).as_matrix()
+    T[:, :3, 3] = np.asarray(pos, dtype=float)
+    Tf = T @ np.linalg.inv(HAND_F_T_EE)                                   # flange pose, DROID's EE link
+    euler = Rotation.from_matrix(Tf[:, :3, :3]).as_euler("xyz")           # DROID quat_to_euler
+    Rm = Rotation.from_euler("XYZ", euler).as_matrix() @ DROID_EEF_ROTATION_CORRECT   # GR00T compute_eef_9d
+    return np.concatenate([Tf[:, :3, 3], Rm[:, :2, :].reshape(n, 6)], axis=1)
 
 
 def matrix_to_rotvec(R: np.ndarray) -> np.ndarray:
@@ -126,7 +158,7 @@ def select_frames(steps: Dict[str, np.ndarray], fps: float, trim_idle: bool, cam
     return idx
 
 
-def episode_frames(ep: Dict[str, Any], idx: np.ndarray, fps: float, action_kind: str) -> Dict[str, np.ndarray]:
+def episode_frames(ep: Dict[str, Any], idx: np.ndarray, fps: float, action_kind: str, layout: str = "openpi") -> Dict[str, np.ndarray]:
     """Per-frame feature arrays (N x dim) for the selected steps."""
     s = ep["steps"]
     q = s["q"][idx]
@@ -157,9 +189,15 @@ def episode_frames(ep: Dict[str, Any], idx: np.ndarray, fps: float, action_kind:
     cart_vel = np.concatenate([(ee_pos[nxt] - ee_pos) / dt[:, None],
                                np.stack([rot_delta(a, b) for a, b in zip(ee_quat, ee_quat[nxt])]) / dt[:, None]], axis=1)
     main_action = np.concatenate([droid_vel if action_kind == "droid_velocity" else q_next, grip_target[:, None]], axis=1)
+    eef_state, eef_action = droid_eef_9d(ee_pos, ee_quat), droid_eef_9d(tgt_pos, tgt_quat)
+    main_state = np.concatenate([q, grip_pos[:, None]], axis=1)
+    if layout == "gr00t-droid":
+        main_state = np.concatenate([eef_state, grip_pos[:, None], q], axis=1)
+        main_action = np.concatenate([eef_action, grip_target[:, None], q_next], axis=1)
     f32 = lambda a: np.asarray(a, dtype=np.float32)  # noqa: E731
     return {
-        "observation.state": f32(np.concatenate([q, grip_pos[:, None]], axis=1)),
+        "observation.state": f32(main_state),
+        "observation.eef_9d": f32(eef_state), "action.eef_9d": f32(eef_action),
         "observation.joint_position": f32(q), "observation.joint_velocity": f32(dq),
         "observation.gripper_position": f32(grip_pos[:, None]), "observation.gripper_width": f32(width[:, None]),
         "observation.cartesian_position": f32(cart), "observation.ee_quat": f32(ee_quat), "observation.f_ext": f32(f_ext),
@@ -228,7 +266,12 @@ def array_stats(a: np.ndarray) -> Dict[str, Any]:
 # ------------------------------------------------------------------------------------------
 # dataset writer
 # ------------------------------------------------------------------------------------------
-def feature_spec(cams: Dict[str, str], sizes: Dict[str, Tuple[int, int]], fps: float, codec: str, gr00t: bool) -> Dict[str, Any]:
+EEF9D_NAMES = ["x", "y", "z", "r00", "r01", "r02", "r10", "r11", "r12"]
+GR00T_LANG_KEY = "annotation.language.language_instruction"
+
+
+def feature_spec(cams: Dict[str, str], sizes: Dict[str, Tuple[int, int]], fps: float, codec: str, gr00t: bool,
+                 layout: str = "openpi") -> Dict[str, Any]:
     def vec(dim: int, names: List[str]) -> Dict[str, Any]:
         return {"dtype": "float32", "shape": [dim], "names": names}
     f: Dict[str, Any] = {}
@@ -238,7 +281,11 @@ def feature_spec(cams: Dict[str, str], sizes: Dict[str, Tuple[int, int]], fps: f
                                                "info": {"video.fps": fps, "video.height": h, "video.width": w, "video.channels": 3,
                                                         "video.codec": codec, "video.pix_fmt": "yuv420p", "video.is_depth_map": False,
                                                         "has_audio": False}}
-    f["observation.state"] = vec(8, JOINT_NAMES + ["gripper_position"])
+    if layout == "gr00t-droid":
+        f["observation.state"] = vec(17, EEF9D_NAMES + ["gripper_position"] + JOINT_NAMES)
+    else:
+        f["observation.state"] = vec(8, JOINT_NAMES + ["gripper_position"])
+    f["observation.eef_9d"] = vec(9, EEF9D_NAMES)
     f["observation.joint_position"] = vec(7, JOINT_NAMES)
     f["observation.joint_velocity"] = vec(7, JOINT_NAMES)
     f["observation.gripper_position"] = vec(1, ["gripper_position"])
@@ -246,7 +293,11 @@ def feature_spec(cams: Dict[str, str], sizes: Dict[str, Tuple[int, int]], fps: f
     f["observation.cartesian_position"] = vec(6, CART_NAMES)
     f["observation.ee_quat"] = vec(4, ["qx", "qy", "qz", "qw"])
     f["observation.f_ext"] = vec(3, ["fx", "fy", "fz"])
-    f["action"] = vec(8, JOINT_NAMES + ["gripper_position"])
+    if layout == "gr00t-droid":
+        f["action"] = vec(17, EEF9D_NAMES + ["gripper_position"] + JOINT_NAMES)
+    else:
+        f["action"] = vec(8, JOINT_NAMES + ["gripper_position"])
+    f["action.eef_9d"] = vec(9, EEF9D_NAMES)
     f["action.joint_position"] = vec(7, JOINT_NAMES)
     f["action.joint_velocity"] = vec(7, JOINT_NAMES)
     f["action.droid_velocity"] = vec(7, JOINT_NAMES)
@@ -260,7 +311,9 @@ def feature_spec(cams: Dict[str, str], sizes: Dict[str, Tuple[int, int]], fps: f
     f["task_index"] = {"dtype": "int64", "shape": [1], "names": None}
     f["next.done"] = {"dtype": "bool", "shape": [1], "names": None}
     f["next.reward"] = {"dtype": "float32", "shape": [1], "names": None}
-    if gr00t:
+    if layout == "gr00t-droid":
+        f[GR00T_LANG_KEY] = {"dtype": "int64", "shape": [1], "names": None}
+    elif gr00t:
         f["annotation.human.action.task_description"] = {"dtype": "int64", "shape": [1], "names": None}
     return f
 
@@ -286,9 +339,12 @@ def write_parquet(path: str, frames: Dict[str, np.ndarray], ints: Dict[str, np.n
 def convert(root: str, out: str, fps: float = 15.0, trim_idle: bool = False, only_success: bool = False,
             cameras: str = DEFAULT_CAMERAS, action_kind: str = "droid_velocity", gr00t: bool = False,
             robot_type: str = "franka_fr3_hand", use_ffmpeg: bool = False, task_override: Optional[str] = None,
-            episodes: Optional[Sequence[str]] = None, verbose: bool = True) -> Dict[str, Any]:
+            episodes: Optional[Sequence[str]] = None, verbose: bool = True, layout: str = "openpi") -> Dict[str, Any]:
     if action_kind not in ("droid_velocity", "joint_position"):
         raise ValueError("action must be droid_velocity or joint_position")
+    if layout not in ("openpi", "gr00t-droid"):
+        raise ValueError("layout must be openpi or gr00t-droid")
+    gr00t = gr00t or layout == "gr00t-droid"
     cams = dict(p.split("=", 1) for p in cameras.split(",") if p.strip())
     paths = list(episodes) if episodes else list_episodes(root)
     if os.path.exists(out) and os.listdir(out):
@@ -318,7 +374,7 @@ def convert(root: str, out: str, fps: float = 15.0, trim_idle: bool = False, onl
         task = task_override or m["task"]
         if task not in tasks:
             tasks[task] = len(tasks)
-        frames = episode_frames(ep, idx, fps, action_kind)
+        frames = episode_frames(ep, idx, fps, action_kind, layout)
         n = len(idx)
         chunk = ep_i // CHUNK_SIZE
         for rec_name, out_name in cams.items():
@@ -328,7 +384,9 @@ def convert(root: str, out: str, fps: float = 15.0, trim_idle: bool = False, onl
             sizes.setdefault(rec_name, (w, h))
         ints = {"frame_index": np.arange(n), "episode_index": np.full(n, ep_i), "index": np.arange(total_frames, total_frames + n),
                 "task_index": np.full(n, tasks[task])}
-        if gr00t:
+        if layout == "gr00t-droid":
+            ints[GR00T_LANG_KEY] = np.full(n, tasks[task])
+        elif gr00t:
             ints["annotation.human.action.task_description"] = np.full(n, tasks[task])
         bools = {"next.done": np.arange(n) == n - 1}
         frames["next.reward"] = np.zeros(n, dtype=np.float32)
@@ -351,14 +409,14 @@ def convert(root: str, out: str, fps: float = 15.0, trim_idle: bool = False, onl
     if ep_i == 0:
         shutil.rmtree(out, ignore_errors=True)
         raise RuntimeError("no episodes converted" + (f"; skipped: {skipped}" if skipped else ""))
-    features = feature_spec(cams, sizes, fps, codec, gr00t)
+    features = feature_spec(cams, sizes, fps, codec, gr00t, layout)
     info = {"codebase_version": CODEBASE_VERSION, "robot_type": robot_type, "total_episodes": ep_i, "total_frames": total_frames,
             "total_tasks": len(tasks), "total_videos": ep_i * len(cams), "total_chunks": (ep_i - 1) // CHUNK_SIZE + 1,
             "chunks_size": CHUNK_SIZE, "fps": fps, "splits": {"train": f"0:{ep_i}"},
             "data_path": "data/chunk-{episode_chunk:03d}/episode_{episode_index:06d}.parquet",
             "video_path": "videos/chunk-{episode_chunk:03d}/{video_key}/episode_{episode_index:06d}.mp4",
             "features": features,
-            "franka_stack": {"action": action_kind, "droid_velocity_scale_rad_per_step": DROID_VELOCITY_SCALE,
+            "franka_stack": {"layout": layout, "action": action_kind, "droid_velocity_scale_rad_per_step": DROID_VELOCITY_SCALE,
                              "gripper_convention": "1 = closed (DROID); width_m = (1 - g) * 0.08", "cameras": cams,
                              "trim_idle": trim_idle, "source_root": os.path.abspath(root)}}
     with open(os.path.join(out, "meta", "info.json"), "w") as f:
@@ -372,12 +430,18 @@ def convert(root: str, out: str, fps: float = 15.0, trim_idle: bool = False, onl
     with open(os.path.join(out, "meta", "episodes_stats.jsonl"), "w") as f:
         for r in stats_rows:
             f.write(json.dumps(r) + "\n")
-    if gr00t:
+    if layout == "gr00t-droid":
+        slices = {"eef_9d": {"start": 0, "end": 9}, "gripper_position": {"start": 9, "end": 10}, "joint_position": {"start": 10, "end": 17}}
+        modality = {"state": dict(slices), "action": dict(slices),
+                    "video": {out_name: {"original_key": f"observation.images.{out_name}"} for out_name in cams.values()},
+                    "annotation": {"language.language_instruction": {"original_key": "task_index"}}}
+    elif gr00t:
         modality = {"state": {"joint_position": {"start": 0, "end": 7}, "gripper_position": {"start": 7, "end": 8}},
                     "action": {("joint_velocity" if action_kind == "droid_velocity" else "joint_position"): {"start": 0, "end": 7},
                                "gripper_position": {"start": 7, "end": 8}},
                     "video": {out_name: {"original_key": f"observation.images.{out_name}"} for out_name in cams.values()},
                     "annotation": {"human.action.task_description": {}}}
+    if gr00t:
         with open(os.path.join(out, "meta", "modality.json"), "w") as f:
             json.dump(modality, f, indent=1)
     summary = {"out": os.path.abspath(out), "episodes": ep_i, "frames": total_frames, "fps": fps, "tasks": list(tasks),
@@ -399,6 +463,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--action", choices=("droid_velocity", "joint_position"), default="droid_velocity",
                     help="what the main 'action' column holds (all kinds are stored under their own names too)")
     ap.add_argument("--gr00t", action="store_true", help="also write meta/modality.json and the annotation column")
+    ap.add_argument("--layout", choices=("openpi", "gr00t-droid"), default="openpi",
+                    help="openpi: state/action 8 (pi05-DROID); gr00t-droid: state/action 17 with eef_9d (GR00T-N1.7-DROID)")
     ap.add_argument("--robot-type", default="franka_fr3_hand")
     ap.add_argument("--ffmpeg", action="store_true", help="encode H.264 with ffmpeg when it is on the PATH")
     ap.add_argument("--task", default=None, help="override every episode's task text")
@@ -407,7 +473,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     try:
         convert(args.root, args.out, fps=args.fps, trim_idle=args.trim_idle, only_success=args.only_success, cameras=args.cameras,
                 action_kind=args.action, gr00t=args.gr00t, robot_type=args.robot_type, use_ffmpeg=args.ffmpeg,
-                task_override=args.task, episodes=args.episode)
+                task_override=args.task, episodes=args.episode, layout=args.layout)
     except (RuntimeError, FileExistsError, ValueError) as exc:
         print(f"[lerobot] {exc}", file=sys.stderr)
         return 1
