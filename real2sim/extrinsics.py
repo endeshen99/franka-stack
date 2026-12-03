@@ -20,7 +20,9 @@ import numpy as np
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CALIBRATION_JSON = os.path.join(REPO, "real2sim", "calibration.json")
 SHOULDER_SERIAL = "38898172"        # ZED 2i
-WRIST_SERIAL = "412622272773"       # RealSense D405
+WRIST_SERIAL = "412622272773"       # RealSense D405 (the default wrist camera)
+ZEDMINI_SERIAL = "15750990"         # ZED Mini on the DROID-style wrist bracket (calibrated 2026-12-03)
+WRIST_SERIALS = {"realsense": WRIST_SERIAL, "zedmini": ZEDMINI_SERIAL}   # robot_server --wrist-camera -> serial
 #: ZED 2i left eye at HD720 (rectified, zero distortion), from the SDK (real2sim/cameras.md)
 ZED_HD720_K = np.array([[534.636, 0.0, 636.004], [0.0, 534.636, 365.374], [0.0, 0.0, 1.0]])
 ZED_HD720_SIZE = (1280, 720)
@@ -41,9 +43,10 @@ def shoulder_T_base_cam(calib: Optional[Dict] = None) -> Optional[np.ndarray]:
     return None if e is None else np.asarray(e["T"], dtype=float).reshape(4, 4)
 
 
-def wrist_T_ee_cam(calib: Optional[Dict] = None) -> Optional[np.ndarray]:
-    """4x4 cam->gripper (EE frame) of the D405, or None when uncalibrated."""
-    e = _entry(calib if calib is not None else load_calibration(), WRIST_SERIAL)
+def wrist_T_ee_cam(calib: Optional[Dict] = None, serial: str = WRIST_SERIAL) -> Optional[np.ndarray]:
+    """4x4 cam->gripper (EE frame) of the wrist camera with ``serial`` (D405 by default, ``ZEDMINI_SERIAL`` for
+    the Mini), or None when that camera is uncalibrated."""
+    e = _entry(calib if calib is not None else load_calibration(), serial)
     return None if e is None else np.asarray(e["T"], dtype=float).reshape(4, 4)
 
 
@@ -59,10 +62,10 @@ def shoulder_K(size=ZED_HD720_SIZE) -> np.ndarray:
     return scale_K(ZED_HD720_K, ZED_HD720_SIZE, size)
 
 
-def wrist_K(size, calib: Optional[Dict] = None) -> Optional[np.ndarray]:
-    """D405 colour intrinsics scaled from the calibration's (1280x720) to ``size``; at run time the server
-    prefers the intrinsics pyrealsense2 reports for the active profile."""
-    e = _entry(calib if calib is not None else load_calibration(), WRIST_SERIAL)
+def wrist_K(size, calib: Optional[Dict] = None, serial: str = WRIST_SERIAL) -> Optional[np.ndarray]:
+    """Wrist camera intrinsics scaled from the calibration's size to ``size``; at run time the server prefers
+    the intrinsics the camera SDK reports for the active profile."""
+    e = _entry(calib if calib is not None else load_calibration(), serial)
     if e is None or "intrinsics" not in e:
         return None
     K, sz = np.asarray(e["intrinsics"]["K"], dtype=float), e["intrinsics"]["size"]
