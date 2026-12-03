@@ -107,17 +107,46 @@ def ladder_text(name: str) -> str:
     return "Stage ladder: " + "; ".join(spec["ladder"]) + ". " + _LADDER_RULE
 
 
+# sim layout of place_dripper: the dripper on the cube's mark, the mug on the target mark (28 cm apart), the cube
+# task's objects parked under the table. The sim mug is YCB 025 (93 mm rim, 81.3 mm tall, sim/assets/ycb_mug);
+# the dripper is the parametric V60-02 (sim/assets/v60_dripper, 100 mm foot ring).
+UNDER_TABLE = [0.85, 0.55, -0.6]
+PLACE_DRIPPER_LAYOUT = {"v60_dripper": [CUBE_MARK[0], CUBE_MARK[1], None], "ycb_mug": [TARGET_MARK[0], TARGET_MARK[1], None],
+                        "red_cube": UNDER_TABLE, "target_marker": UNDER_TABLE}
+PLACE_DRIPPER_TARGET = Target(kind="dripper_on_mug",
+                              spec={"dripper": "v60_dripper/v60_dripper", "mug": "ycb_mug/ycb_mug", "mug_height_m": 0.0813,
+                                    "xy_tol_m": 0.02, "z_tol_m": 0.012, "tilt_max_deg": 10.0, "release_width": 0.05,
+                                    "hold_steps": 15})
+
+
 @task("pour_over")
-def pour_over(subtask: str = "place_dripper", trials: int = 5, seconds: float | None = None) -> Task:
-    """One pour-over subtask (``-T subtask=NAME``), operator-scored with its stage ladder; ``trials`` epochs."""
+def pour_over(subtask: str = "place_dripper", trials: int = 5, seconds: float | None = None, scorer: str = "operator",
+              jitter_m: float = 0.0) -> Task:
+    """One pour-over subtask (``-T subtask=NAME``); ``trials`` epochs.
+
+    ``scorer="operator"`` (the arm): the operator judges with the stage ladder. ``scorer="auto"`` (simulation,
+    ``place_dripper`` only so far): the sim places the dripper and the mug on the station marks (``jitter_m`` of
+    xy noise per seed) and the embodiment's privileged check scores "rests on the mug rim and stays there":
+    foot within 2 cm of the mug axis, base within 12 mm of the rim height, tilt under 10 deg, released, for 1 s."""
     if subtask not in POUR_OVER:
         raise ValueError(f"subtask must be one of {sorted(POUR_OVER)}, got {subtask!r}")
     spec = POUR_OVER[subtask]
     text = ladder_text(subtask)
-    scene = Scene(id=subtask, instruction=spec["instruction"], init_seed=0,
-                  metadata={"rubric": text, "kettle": "unplugged, cold water" if subtask in ("kettle_switch", "pour") else None})
-    return Task(name=f"pour_over_{subtask}", scenes=[scene],
-                rubrics=[Rubric("stage", operator_scorer(), text=text)],
-                max_seconds=float(seconds if seconds is not None else spec["seconds"]),
-                epochs=Epochs(count=int(trials), reducer="mean"),
-                metadata={"benchmark": "pour_over", "subtask": subtask, "ladder": list(spec["ladder"])})
+    metadata = {"rubric": text, "kettle": "unplugged, cold water" if subtask in ("kettle_switch", "pour") else None}
+    target = None
+    if scorer == "auto":
+        if subtask != "place_dripper":
+            raise ValueError(f"scorer='auto' has a sim scene for place_dripper only, not {subtask!r}")
+        metadata.update(layout=dict(PLACE_DRIPPER_LAYOUT), jitter_m=jitter_m)
+        target = PLACE_DRIPPER_TARGET
+    elif scorer != "operator":
+        raise ValueError(f"scorer must be 'operator' or 'auto', got {scorer!r}")
+    scene = Scene(id=subtask, instruction=spec["instruction"], init_seed=0, target=target, metadata=metadata)
+    common = dict(name=f"pour_over_{subtask}", scenes=[scene],
+                  max_seconds=float(seconds if seconds is not None else spec["seconds"]),
+                  epochs=Epochs(count=int(trials), reducer="mean"),
+                  metadata={"benchmark": "pour_over", "subtask": subtask, "ladder": list(spec["ladder"]),
+                            "layout_frame": "robot base, metres"})
+    if scorer == "auto":
+        return Task(scorer=success_at_end(), **common)
+    return Task(rubrics=[Rubric("stage", operator_scorer(), text=text)], **common)

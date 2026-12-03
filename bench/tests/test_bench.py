@@ -1,6 +1,7 @@
 """franka_bench: declaration conformance (no hardware) and an end-to-end run against the sim robot server."""
 from __future__ import annotations
 
+import math
 import os
 import re
 import subprocess
@@ -168,6 +169,93 @@ def test_privileged_success_means_the_cube_covers_the_mark():
     emb._link = _L([0.572, -0.081, 0.001])       # 2.2 cm: not any more
     assert not emb._privileged_success(target, st)[0]
     assert not emb._privileged_success(target, {"gripper_width": 0.028})[0]   # still held
+
+
+def test_privileged_success_dripper_on_mug_means_seated_upright_released_and_held_for_a_second():
+    from franka_bench.tasks import pour_over
+    emb = franka_eef(backend="sim")
+    emb._success_hold = 0
+    target = pour_over(subtask="place_dripper", scorer="auto").scenes[0].target
+    mug = {"pos": [0.4188, 0.1914, 0.0], "quat_wxyz": [1, 0, 0, 0]}
+
+    class _L:
+        def __init__(self, pos, quat=(1, 0, 0, 0)): self.d = {"pos": pos, "quat_wxyz": list(quat)}
+        def call(self, op, **kw):
+            assert op == "body_poses"
+            return {"v60_dripper/v60_dripper": self.d, "ycb_mug/ycb_mug": mug}
+
+    open_ = {"gripper_width": 0.08}
+    emb._link = _L([0.428, 0.185, 0.0813 + 0.004])        # 1.1 cm off the mug axis, foot 4 mm above the rim height
+    for _ in range(14):
+        ok, info = emb._privileged_success(target, open_)
+        assert not ok and info["seated"] and info["released"]      # right place, not held for 1 s yet
+    assert emb._privileged_success(target, open_)[0]               # 15th consecutive step
+    emb._link = _L([0.428, 0.185, 0.0813 + 0.004], quat=(0.9659, 0.2588, 0, 0))   # 30 deg over: toppling
+    ok, info = emb._privileged_success(target, open_)
+    assert not ok and info["dripper_tilt_deg"] == pytest.approx(30.0, abs=0.1) and emb._success_hold == 0
+    emb._link = _L([0.445, 0.185, 0.0813])                 # 2.7 cm off: past the foot ring, not seated
+    assert not emb._privileged_success(target, open_)[1]["seated"]
+    emb._link = _L([0.4188, 0.1914, 0.0])                   # on the table next to the mug, not on it
+    assert not emb._privileged_success(target, open_)[1]["seated"]
+    emb._link = _L([0.4188, 0.1914, 0.0813])
+    for _ in range(20):
+        assert not emb._privileged_success(target, {"gripper_width": 0.01})[0]   # seated but still in the hand
+
+
+class _DripperOracle:
+    """Scripted place_dripper in the eef space with privileged poses: pinch the rim wall on the dripper's -y side
+    with the gripper rolled 30 deg about base x so the pads lie flush on the 30-deg cone wall (fingers close along
+    base y at the start orientation; a vertical pinch wedges the dripper out, a pinch on the handle tab lets it
+    swing 27 deg), lift, carry over the mug, set the foot ring down on the rim, release."""
+
+    RIM_R, HEIGHT, MUG_H = 0.0586, 0.102, 0.0813
+    GRASP_BELOW_RIM = 0.012                       # EE point (between the pad centres) this far below the rim
+    ROLL = (math.radians(30.0), 0.0, 0.0)         # rotvec applied on the left of the start orientation
+
+    def __init__(self, link: RobotLink, info):
+        self.link = link
+        self.info = PolicyInfo(name="dripper_oracle", action_space=info.action_space,
+                               observation_space=info.observation_space, control_hz=15.0,
+                               terminal_actions=frozenset({"done"}))
+        self.config = PolicyConfig(action_horizon=30)
+        self.phase = 0
+
+    def reset(self, scene):
+        self.phase = 0
+
+    def act(self, observation):
+        b = self.link.call("bodies", names=["v60_dripper/v60_dripper", "ycb_mug/ycb_mug"])
+        d, mug = np.array(b["v60_dripper/v60_dripper"]), np.array(b["ycb_mug/ycb_mug"])
+        grasp = d + [0.0, -self.RIM_R, self.HEIGHT - self.GRASP_BELOW_RIM]
+        ee_over_mug = mug + [0.0, -self.RIM_R, 0.0]        # same offset from the dripper axis while held
+        base_to_ee = self.HEIGHT - self.GRASP_BELOW_RIM      # dripper base = EE z - this
+        if self.phase == 0:
+            self.plan = [(grasp + [0, 0, 0.08], 1.0), (grasp, 1.0), (grasp, 0.0), (grasp + [0, 0, 0.12], 0.0),
+                         (ee_over_mug + [0, 0, self.MUG_H + 0.03 + base_to_ee], 0.0),
+                         (ee_over_mug + [0, 0, self.MUG_H + 0.003 + base_to_ee], 0.0),
+                         (ee_over_mug + [0, 0, self.MUG_H + 0.003 + base_to_ee], 1.0),
+                         (ee_over_mug + [0, 0, self.MUG_H + 0.10 + base_to_ee], 1.0)]
+        if self.phase >= len(self.plan):
+            return ActionChunk(actions=[], terminal=Termination("done", "placed"))
+        xyz, grip = self.plan[self.phase]
+        self.phase += 1
+        steps = 45 if self.phase in (3, 7) else 30
+        return ActionChunk(actions=[Action(data=np.array([*xyz, *self.ROLL, grip])) for _ in range(steps)],
+                           control_hz=15.0)
+
+
+def test_oracle_places_the_dripper_on_the_mug_through_the_full_stack(sim_server, tmp_path):
+    from franka_bench.tasks import pour_over
+    emb = franka_eef(backend="sim", port=sim_server, attended=False)
+    link = RobotLink(port=sim_server)
+    policy = _DripperOracle(link, emb.info)
+    task = pour_over(subtask="place_dripper", trials=1, seconds=60.0, scorer="auto")
+    logs = ir_eval(task, policy, emb, log_dir=str(tmp_path), guard=["clamp", "delta-limit"], grader=None)
+    emb.close(); link.close()
+    log = logs[0]
+    assert log.status == "success", log.error
+    assert log.results.metrics["success_at_end"] == 1.0, log.results
+    assert log.results.errored_trials == 0
 
 
 @pytest.fixture(scope="module")

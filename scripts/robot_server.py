@@ -55,8 +55,12 @@ from real2sim import extrinsics as ext  # noqa: E402
 import recorder as rec_mod  # noqa: E402
 
 BENCH_SCENE = os.path.join(REPO, "sim", "scenes", "table_bench.xml")
+#: the cube task's objects and the pour-over ones (YCB mug, parametric V60 dripper); each task's layout puts its
+#: own objects on the table and leaves the others where their XML has them, under the table
 BENCH_ASSETS = [os.path.join(REPO, "sim", "assets", "red_cube", "red_cube.xml"),
-                os.path.join(REPO, "sim", "assets", "target_marker", "target_marker.xml")]
+                os.path.join(REPO, "sim", "assets", "target_marker", "target_marker.xml"),
+                os.path.join(REPO, "sim", "assets", "ycb_mug", "ycb_mug.xml"),
+                os.path.join(REPO, "sim", "assets", "v60_dripper", "v60_dripper.xml")]
 GRIPPER_MAX_WIDTH = 0.08
 #: lowest commandable EE z [m]: the EE point is between the fingertips and the finger pads reach ~8 mm below it
 #: (measured on the sim hand; the real pads are similar), so 12 mm keeps the pads off the table top at z = 0
@@ -620,6 +624,15 @@ class GuardedRobot:
         with self._lock:
             return {n: np.asarray(self.robot.body_pos(n), dtype=float).tolist() for n in names}
 
+    def body_poses(self, names: Sequence[str]) -> Dict[str, Dict[str, List[float]]]:
+        """Sim only: world position and orientation (quaternion w x y z) of named bodies (privileged; the
+        dripper-on-mug success check needs the tilt)."""
+        if not self.sim:
+            raise RuntimeError("body_poses() is simulation-only")
+        with self._lock:
+            return {n: {"pos": np.asarray(self.robot.body_pos(n), dtype=float).tolist(),
+                        "quat_wxyz": np.asarray(self.robot.body_quat(n), dtype=float).tolist()} for n in names}
+
     def settle(self, seconds: float) -> Dict[str, Any]:
         """Sim only: let physics run without a new command (objects settle after placement)."""
         if not self.sim:
@@ -648,7 +661,7 @@ class GuardedRobot:
               "servo_joints": self.servo_joints, "gripper": self.gripper, "home": self.home, "stop": self.stop,
               "recover": self.recover,
               "record_start": self.record_start, "record_stop": self.record_stop, "record_status": self.record_status,
-              "place": self.place, "bodies": self.bodies, "settle": self.settle, "locate": self.locate,
+              "place": self.place, "bodies": self.bodies, "body_poses": self.body_poses, "settle": self.settle, "locate": self.locate,
               "close": self.close}.get(op)
         if fn is None:
             raise ValueError(f"unknown op {op!r}")

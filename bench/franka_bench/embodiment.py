@@ -220,7 +220,7 @@ class FrankaEmbodiment(EmbodimentBase):
             name=f"franka_{mode}_{backend}", action_space=space,
             observation_space=ObservationSpace(cameras=cameras, state=state),
             control_hz=self.hz, is_simulated=sim, capabilities=frozenset(caps),
-            supported_target_kinds=frozenset({"cube_on_target"}) if self.sim_scene else frozenset(),
+            supported_target_kinds=frozenset({"cube_on_target", "dripper_on_mug"}) if self.sim_scene else frozenset(),
             docs=docs, environment_id=f"nt-box/{backend}", morphology=MORPHOLOGY)
 
     # ----- optional framework hooks -------------------------------------------------------
@@ -415,6 +415,7 @@ class FrankaEmbodiment(EmbodimentBase):
         self._R0 = quat_to_matrix(st["ee_quat"])
         self._grip_sent = None
         self._steps = 0
+        self._success_hold = 0
         self._trial_t0 = time.monotonic()            # after the gates: the budget starts when the policy does
         self._last_images, self._last_image_times = {}, {}
         self._record_stop(None)                      # a trial that never ended through step()/park()
@@ -528,6 +529,8 @@ class FrankaEmbodiment(EmbodimentBase):
         return v, width - 1 - u, height, width   # 270
 
     def _privileged_success(self, target, st: Mapping[str, Any]) -> tuple[bool, Dict[str, Any]]:
+        if target.kind == "dripper_on_mug":
+            return self._dripper_on_mug(target, st)
         if target.kind != "cube_on_target":
             return False, {}
         spec = dict(target.spec)
@@ -546,6 +549,31 @@ class FrankaEmbodiment(EmbodimentBase):
         ok = bool(np.all(d <= half)) and -0.005 <= dz <= float(spec.get("z_tol", 0.02)) and released
         return ok, {"cube_dx": float(d[0]), "cube_dy": float(d[1]), "cube_dz": dz, "inside_tol": half,
                     "released": released, "success": ok}
+
+    def _dripper_on_mug(self, target, st: Mapping[str, Any]) -> tuple[bool, Dict[str, Any]]:
+        """The place_dripper ladder's last stage: the dripper rests on the mug rim, upright, released, and stays
+        there (the condition must hold for ``hold_steps`` consecutive control steps, 1 s by default, so a dripper
+        that is still toppling or sliding off does not score)."""
+        spec = dict(target.spec)
+        dripper = spec.get("dripper", "v60_dripper/v60_dripper")
+        mug = spec.get("mug", "ycb_mug/ycb_mug")
+        try:
+            b = self._link.call("body_poses", names=[dripper, mug])
+        except RobotLinkError:
+            return False, {}
+        dp, mp = np.asarray(b[dripper]["pos"], dtype=float), np.asarray(b[mug]["pos"], dtype=float)
+        w, x, y, z = (float(v) for v in b[dripper]["quat_wxyz"])
+        tilt = math.degrees(math.acos(max(-1.0, min(1.0, 1.0 - 2.0 * (x * x + y * y)))))   # angle of the body z axis
+        dxy = float(np.linalg.norm(dp[:2] - mp[:2]))
+        dz = float(dp[2] - (mp[2] + float(spec.get("mug_height_m", 0.0813))))               # dripper base above the rim
+        released = float(st["gripper_width"]) >= float(spec.get("release_width", 0.05))
+        seated = (dxy <= float(spec.get("xy_tol_m", 0.02)) and abs(dz) <= float(spec.get("z_tol_m", 0.012))
+                  and tilt <= float(spec.get("tilt_max_deg", 10.0)))
+        now = seated and released
+        self._success_hold = self._success_hold + 1 if now else 0
+        ok = self._success_hold >= int(spec.get("hold_steps", 15))
+        return ok, {"dripper_dxy": dxy, "dripper_dz": dz, "dripper_tilt_deg": tilt, "released": released,
+                    "seated": seated, "hold_steps": self._success_hold, "success": ok}
 
 
 def _parse_wh(spec: str) -> tuple:

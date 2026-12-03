@@ -412,6 +412,11 @@ class SimRobot:
         with self._lock:
             return self.data.xpos[self.model.body(name).id].copy()
 
+    def body_quat(self, name: str) -> np.ndarray:
+        """World orientation of a body as a unit quaternion (w, x, y, z)."""
+        with self._lock:
+            return self.data.xquat[self.model.body(name).id].copy()
+
     def _fk(self, q: np.ndarray):
         """Pose and 6x7 EE-site Jacobian at arm configuration ``q`` (scratch MjData)."""
         d = self._ik_data

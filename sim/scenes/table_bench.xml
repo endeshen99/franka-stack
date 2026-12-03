@@ -20,7 +20,11 @@
 <mujoco model="fr3 bench table">
   <include file="../../third_party/mujoco_menagerie/franka_fr3/fr3.xml"/>
   <compiler meshdir="../../third_party/mujoco_menagerie/franka_fr3/assets"/>
-  <option timestep="0.002" integrator="implicitfast" impratio="10" noslip_iterations="5"/>
+  <!-- multiccd: several contact points per convex pair, so a flat pinch (finger pad on the dripper's handle tab or
+       a cup wall) resists the torque of an off-centre load instead of pivoting on a single point -->
+  <option timestep="0.002" integrator="implicitfast" impratio="10" noslip_iterations="5">
+    <flag multiccd="enable"/>
+  </option>
 
   <visual>
     <headlight diffuse="0.6 0.6 0.6" ambient="0.3 0.3 0.3" specular="0 0 0"/>

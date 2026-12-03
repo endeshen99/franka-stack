@@ -1,0 +1,309 @@
+{
+ "name": "ycb_mug",
+ "source": "/home/ende/.claude/jobs/9cd3ba5f/tmp/ycb_mug/025_mug/google_16k/textured.obj",
+ "texture_name": "texture_map.png",
+ "args": {
+  "name": "ycb_mug",
+  "height_mm": 81.3,
+  "mass_g": 118.0,
+  "width_mm": null,
+  "up_axis": "z",
+  "remove_floor": false,
+  "floor_margin_mm": null,
+  "crop": null,
+  "pick_near": null,
+  "mass_source": "estimated",
+  "visual_faces": 15000,
+  "upright": false,
+  "yaw_deg": null,
+  "coacd_threshold": 0.02,
+  "max_hulls": null,
+  "hollow": true,
+  "collision": null,
+  "shell": false,
+  "material": "ceramic",
+  "friction": null,
+  "grasp_width": null,
+  "body_pos": [
+   0.85,
+   0.55,
+   -0.6
+  ],
+  "texture_max": 2048,
+  "out": "sim/assets",
+  "log_dir": "/home/ende/.claude/jobs/9cd3ba5f/tmp/logs/scan_ycb_mug",
+  "no_validate": true,
+  "dry_run": false
+ },
+ "measurements": {
+  "height_mm": 81.3,
+  "width_mm": null,
+  "mass_g": 118.0,
+  "mass_source": "estimated"
+ },
+ "ingest": {
+  "faces": 16384,
+  "vertices": 10690,
+  "up_axis": "z",
+  "extents": [
+   0.116984,
+   0.093131,
+   0.081303
+  ],
+  "has_uv": true,
+  "watertight": false
+ },
+ "clean": {
+  "faces_in": 16384,
+  "component": {
+   "components": 1,
+   "rule": "largest",
+   "faces": 16375
+  },
+  "faces_largest_component": 16375,
+  "decimation": "quadric_with_texture",
+  "watertight_rounds": 1,
+  "watertight": true,
+  "faces_solid": 16372,
+  "faces_visual": 15000,
+  "visual_has_uv": true
+ },
+ "canonical": {
+  "upright": false,
+  "yaw_source": "handle",
+  "handle_yaw_detected_deg": -2.5040465693501743,
+  "yaw_applied_deg": 2.5040465693501743
+ },
+ "canonical_transform": [
+  [
+   0.9990451384291761,
+   -0.043689945994797724,
+   0.0,
+   0.01956467093392953
+  ],
+  [
+   0.043689945994797724,
+   0.9990451384291761,
+   0.0,
+   -0.015733205928868576
+  ],
+  [
+   0.0,
+   0.0,
+   1.0,
+   0.000532
+  ],
+  [
+   0.0,
+   0.0,
+   0.0,
+   1.0
+  ]
+ ],
+ "scale": {
+  "scale_factor": 0.9999631009925832,
+  "scan_height_units": 0.081303,
+  "height_m": 0.0813,
+  "width_x_m": 0.11700695659233393,
+  "width_y_m": 0.09310963316946738,
+  "bbox_size": [
+   0.11700695659233393,
+   0.09310963316946738,
+   0.0813
+  ],
+  "bbox_min": [
+   -0.04855738110157863,
+   -0.046001053924311724,
+   0.0
+  ],
+  "bbox_max": [
+   0.0684495754907553,
+   0.04710857924515566,
+   0.0813
+  ],
+  "bbox_center": [
+   0.009946097194588333,
+   0.0005537626604219664,
+   0.04065
+  ],
+  "volume_m3": 0.00013810565943458237,
+  "volume_to_bbox": 0.15592459741006634
+ },
+ "collision": {
+  "method": "coacd",
+  "threshold": 0.02,
+  "max_hulls": 48,
+  "hollow": true,
+  "volume_ratio": 0.2631963239241685,
+  "coacd_attempts": [
+   {
+    "preprocess_mode": "auto",
+    "ok": true,
+    "n": 48
+   }
+  ],
+  "n_hulls": 48,
+  "hull_faces": [
+   1012,
+   396,
+   606,
+   556,
+   392,
+   266,
+   260,
+   534,
+   616,
+   426,
+   402,
+   276,
+   330,
+   248,
+   982,
+   750,
+   210,
+   2902,
+   272,
+   328,
+   258,
+   284,
+   612,
+   278,
+   548,
+   418,
+   362,
+   342,
+   288,
+   386,
+   344,
+   272,
+   486,
+   316,
+   600,
+   514,
+   382,
+   402,
+   216,
+   228,
+   300,
+   392,
+   374,
+   474,
+   200,
+   534,
+   212,
+   236
+  ],
+  "hull_vertices_max": 1453
+ },
+ "texture_size": [
+  2048,
+  2048
+ ],
+ "collision_min_z": -0.0005848085103893272,
+ "physics": {
+  "mass_kg": 0.118,
+  "mass_source": "estimated",
+  "volume_m3": 0.00013810565943458237,
+  "density_kg_m3": 854.4182800553081,
+  "com": [
+   0.0010788008400567236,
+   0.0006416041697997418,
+   0.036542341024478335
+  ],
+  "com_minus_bbox_center": [
+   -0.00886729635453161,
+   8.784150937777538e-05,
+   -0.004107658975521664
+  ],
+  "inertia_full": [
+   [
+    0.0001587358080794959,
+    1.2742880372099828e-07,
+    -2.335657406162322e-06
+   ],
+   [
+    1.2742880372099828e-07,
+    0.00017893211054199868,
+    1.7366954927046172e-07
+   ],
+   [
+    -2.335657406162322e-06,
+    1.7366954927046172e-07,
+    0.00017098053214828528
+   ]
+  ],
+  "diaginertia": [
+   0.00015830422216481243,
+   0.00017140802747916782,
+   0.00017893620112579973
+  ],
+  "inertia_quat_wxyz": [
+   0.7112832621604311,
+   -0.6969759263742535,
+   -0.06234601690921404,
+   -0.06643533096720912
+  ],
+  "inertia_source": "thin_shell",
+  "friction": [
+   0.8,
+   0.005,
+   0.0001
+  ],
+  "friction_source": "material:ceramic"
+ },
+ "files": [
+  "collision_00.obj",
+  "collision_01.obj",
+  "collision_02.obj",
+  "collision_03.obj",
+  "collision_04.obj",
+  "collision_05.obj",
+  "collision_06.obj",
+  "collision_07.obj",
+  "collision_08.obj",
+  "collision_09.obj",
+  "collision_10.obj",
+  "collision_11.obj",
+  "collision_12.obj",
+  "collision_13.obj",
+  "collision_14.obj",
+  "collision_15.obj",
+  "collision_16.obj",
+  "collision_17.obj",
+  "collision_18.obj",
+  "collision_19.obj",
+  "collision_20.obj",
+  "collision_21.obj",
+  "collision_22.obj",
+  "collision_23.obj",
+  "collision_24.obj",
+  "collision_25.obj",
+  "collision_26.obj",
+  "collision_27.obj",
+  "collision_28.obj",
+  "collision_29.obj",
+  "collision_30.obj",
+  "collision_31.obj",
+  "collision_32.obj",
+  "collision_33.obj",
+  "collision_34.obj",
+  "collision_35.obj",
+  "collision_36.obj",
+  "collision_37.obj",
+  "collision_38.obj",
+  "collision_39.obj",
+  "collision_40.obj",
+  "collision_41.obj",
+  "collision_42.obj",
+  "collision_43.obj",
+  "collision_44.obj",
+  "collision_45.obj",
+  "collision_46.obj",
+  "collision_47.obj",
+  "material.mtl",
+  "texture_map.png",
+  "visual.obj",
+  "ycb_mug.xml"
+ ],
+ "generated": "2026-12-03T15:07:40"
+}

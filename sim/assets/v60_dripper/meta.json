@@ -1,0 +1,312 @@
+{
+ "name": "v60_dripper",
+ "source": "/home/ende/.claude/jobs/9cd3ba5f/tmp/v60/v60.obj",
+ "texture_name": "v60.png",
+ "args": {
+  "name": "v60_dripper",
+  "height_mm": 102.0,
+  "mass_g": 150.0,
+  "width_mm": null,
+  "up_axis": "z",
+  "remove_floor": false,
+  "floor_margin_mm": null,
+  "crop": null,
+  "pick_near": null,
+  "mass_source": "estimated",
+  "visual_faces": 15000,
+  "upright": false,
+  "yaw_deg": null,
+  "coacd_threshold": 0.02,
+  "max_hulls": null,
+  "hollow": true,
+  "collision": null,
+  "shell": false,
+  "material": null,
+  "friction": [
+   0.9,
+   0.005,
+   0.0001
+  ],
+  "grasp_width": null,
+  "body_pos": [
+   0.85,
+   -0.55,
+   -0.6
+  ],
+  "texture_max": 2048,
+  "out": "sim/assets",
+  "log_dir": "/home/ende/.claude/jobs/9cd3ba5f/tmp/logs/scan_v60",
+  "no_validate": true,
+  "dry_run": false
+ },
+ "measurements": {
+  "height_mm": 102.0,
+  "width_mm": null,
+  "mass_g": 150.0,
+  "mass_source": "estimated"
+ },
+ "ingest": {
+  "faces": 1326,
+  "vertices": 663,
+  "up_axis": "z",
+  "extents": [
+   0.137,
+   0.117238,
+   0.102
+  ],
+  "has_uv": true,
+  "watertight": true
+ },
+ "clean": {
+  "faces_in": 1326,
+  "component": {
+   "components": 1,
+   "rule": "largest",
+   "faces": 1326
+  },
+  "faces_largest_component": 1326,
+  "watertight_rounds": 1,
+  "watertight": true,
+  "faces_solid": 1326,
+  "faces_visual": 1326,
+  "visual_has_uv": true
+ },
+ "canonical": {
+  "upright": false,
+  "yaw_source": "handle",
+  "handle_yaw_detected_deg": -0.002634088503445111,
+  "yaw_applied_deg": 0.002634088503445111
+ },
+ "canonical_transform": [
+  [
+   0.9999999989432179,
+   -4.5973517157852514e-05,
+   0.0,
+   -0.0006037276577376527
+  ],
+  [
+   4.5973517157852514e-05,
+   0.9999999989432179,
+   0.0,
+   -2.6900208012769574e-08
+  ],
+  [
+   0.0,
+   0.0,
+   1.0,
+   0.0
+  ],
+  [
+   0.0,
+   0.0,
+   0.0,
+   1.0
+  ]
+ ],
+ "scale": {
+  "scale_factor": 1.0,
+  "scan_height_units": 0.102,
+  "height_m": 0.102,
+  "width_x_m": 0.13700057452418532,
+  "width_y_m": 0.11723799987610498,
+  "bbox_size": [
+   0.13700057452418532,
+   0.11723799987610498,
+   0.102
+  ],
+  "bbox_min": [
+   -0.05922272759579014,
+   -0.0586190268382605,
+   0.0
+  ],
+  "bbox_max": [
+   0.07777784692839518,
+   0.058618973037844475,
+   0.102
+  ],
+  "bbox_center": [
+   0.009277559666302518,
+   -2.6900208012492488e-08,
+   0.051
+  ],
+  "volume_m3": 0.00035401670935053493,
+  "volume_to_bbox": 0.2160890698734801
+ },
+ "collision": {
+  "method": "coacd",
+  "threshold": 0.02,
+  "max_hulls": 48,
+  "hollow": true,
+  "volume_ratio": 0.3509516253637562,
+  "coacd_attempts": [
+   {
+    "preprocess_mode": "auto",
+    "ok": true,
+    "n": 48
+   }
+  ],
+  "n_hulls": 48,
+  "hull_faces": [
+   56,
+   62,
+   18,
+   24,
+   56,
+   54,
+   108,
+   54,
+   26,
+   44,
+   18,
+   32,
+   98,
+   68,
+   78,
+   72,
+   36,
+   28,
+   34,
+   98,
+   36,
+   52,
+   72,
+   72,
+   56,
+   56,
+   76,
+   58,
+   42,
+   74,
+   84,
+   28,
+   82,
+   32,
+   84,
+   32,
+   38,
+   42,
+   56,
+   38,
+   28,
+   52,
+   12,
+   34,
+   40,
+   36,
+   74,
+   60
+  ],
+  "hull_vertices_max": 56
+ },
+ "texture_size": [
+  256,
+  256
+ ],
+ "collision_min_z": 1.851457390178446e-10,
+ "physics": {
+  "mass_kg": 0.15,
+  "mass_source": "estimated",
+  "volume_m3": 0.00035401670935053493,
+  "density_kg_m3": 423.70881384436365,
+  "com": [
+   0.0006029594695635321,
+   2.851202246557633e-08,
+   0.04970368061324965
+  ],
+  "com_minus_bbox_center": [
+   -0.008674600196738986,
+   5.541223047806882e-08,
+   -0.0012963193867503442
+  ],
+  "inertia_full": [
+   [
+    0.00030348064845514685,
+    -6.641966200052635e-09,
+    -8.593278379615663e-06
+   ],
+   [
+    -6.641966200052635e-09,
+    0.00031585226929042734,
+    -4.1452786503387325e-08
+   ],
+   [
+    -8.593278379615663e-06,
+    -4.1452786503387325e-08,
+    0.0003395499818225376
+   ]
+  ],
+  "diaginertia": [
+   0.00030153797005418097,
+   0.00031585222711020573,
+   0.00034149270240372475
+  ],
+  "inertia_quat_wxyz": [
+   0.9938270663618355,
+   0.0006946769418480432,
+   -0.11093641008176136,
+   0.000626505184169028
+  ],
+  "inertia_source": "thin_shell",
+  "friction": [
+   0.9,
+   0.005,
+   0.0001
+  ],
+  "friction_source": "explicit"
+ },
+ "files": [
+  "collision_00.obj",
+  "collision_01.obj",
+  "collision_02.obj",
+  "collision_03.obj",
+  "collision_04.obj",
+  "collision_05.obj",
+  "collision_06.obj",
+  "collision_07.obj",
+  "collision_08.obj",
+  "collision_09.obj",
+  "collision_10.obj",
+  "collision_11.obj",
+  "collision_12.obj",
+  "collision_13.obj",
+  "collision_14.obj",
+  "collision_15.obj",
+  "collision_16.obj",
+  "collision_17.obj",
+  "collision_18.obj",
+  "collision_19.obj",
+  "collision_20.obj",
+  "collision_21.obj",
+  "collision_22.obj",
+  "collision_23.obj",
+  "collision_24.obj",
+  "collision_25.obj",
+  "collision_26.obj",
+  "collision_27.obj",
+  "collision_28.obj",
+  "collision_29.obj",
+  "collision_30.obj",
+  "collision_31.obj",
+  "collision_32.obj",
+  "collision_33.obj",
+  "collision_34.obj",
+  "collision_35.obj",
+  "collision_36.obj",
+  "collision_37.obj",
+  "collision_38.obj",
+  "collision_39.obj",
+  "collision_40.obj",
+  "collision_41.obj",
+  "collision_42.obj",
+  "collision_43.obj",
+  "collision_44.obj",
+  "collision_45.obj",
+  "collision_46.obj",
+  "collision_47.obj",
+  "material.mtl",
+  "v60.png",
+  "v60_dripper.xml",
+  "visual.obj"
+ ],
+ "generated": "2026-12-03T15:28:14"
+}
