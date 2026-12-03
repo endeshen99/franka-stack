@@ -35,8 +35,11 @@ The ZED Mini's stereo depth starts at 0.1 m, so the fingertips have RGB but no d
 cradle is a slide-in C-channel like the casing one of the lab's Minis came in (snug fit there; pocket 125.8 x 27.2 x 15.05,
 the pods pass through the 22.2 mm window between the lips with 1.6 mm to spare; until 2026-12-02 the pocket was cut for
 the spec-sheet box, 4 mm too tall and 12 mm too deep, caught by Ende's calipers): back wall,
-two 4 mm long walls, 2 mm lips over the camera's front edges, open at one end, a 13 x 9 mm cable notch in the other
-end wall so the USB-C plug can face either way. Pocket clearance 0.3 mm per side. One **M3** clamp screw through the
+two 4 mm long walls, 2 mm lips over the camera's front edges, open at one end where the USB-C plug is; the other end wall
+is closed since rev 5 (it had a 13 x 9 mm cable notch so the plug could face either way, which let the camera go in
+upside down on 2026-12-03; with the left eye centred the camera must go in one way round: lens 40 mm from its end
+toward the closed end, lens 22 mm from its end and the cable at the open end, image upright with the fingers at the
+bottom). Pocket clearance 0.3 mm per side. One **M3** clamp screw through the
 2.5 mm hole in a long wall at mid-length (self-tapping, camera mid-depth) presses the camera against the opposite wall.
 
 **Print:** PETG, 0.2 mm layers, 4 walls, >= 50% infill (Franka's recommendation for the block). Orientation

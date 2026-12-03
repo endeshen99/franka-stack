@@ -80,6 +80,8 @@ def local_point(tilt_deg, cam_x, cam_z, X, Y, Z, lens_centre=None):
 
 
 NOTCH_W, NOTCH_H, NOTCH_UP = 13.0, 9.0, 1.0   # cable notch in the closed end wall: width (Y), height (Z), start above the pocket back
+CABLE_NOTCH = False                           # rev 5 (2026-12-03): no notch. It let the camera go in either way round; with the left
+                                              # eye centred the camera must go in cable-at-the-open-end (image upright, Ende's check)
 CLAMP_D = 2.5                                 # clamp screw hole (M3 self-tapping), along Y through both long walls at mid-length
 
 
@@ -99,7 +101,9 @@ def cradle_local():
     # the front opening between the lips (lens span): everything in front of the camera face between |Y| < ph/2 - LIP_W
     window = cq.Workplane("XY").box(pl + 1, ph - 2 * LIP_W, LIP_T + 1, centered=(False, True, False)).translate((-pl / 2, 0, zf))
     notch = cq.Workplane("XY").box(END_WALL + 2, NOTCH_W, NOTCH_H, centered=(False, True, False)).translate((-pl / 2 - END_WALL - 1, 0, zb + NOTCH_UP))
-    cradle = body.cut(pocket).cut(window).cut(notch)
+    cradle = body.cut(pocket).cut(window)
+    if CABLE_NOTCH:
+        cradle = cradle.cut(notch)
     clamp = cq.Workplane("XZ").center(0, 0).circle(CLAMP_D / 2).extrude(g["outer_h"] + 2, both=True)   # along Y through both long walls
     return cradle.cut(clamp.translate((0, 0, zb + pd / 2)))
 
@@ -123,7 +127,8 @@ def franka_block(franka_step, tongue_extra=None):
 def build(tilt_deg, cam_x, cam_z, franka_step, lens_centre=None):
     """Bracket = Franka block + slide-in C-channel cradle (like the casing the ZED Mini in the lab came in):
     back wall, two long walls, 2 mm lips over the camera's front edges; the camera slides in from the +X end
-    (open), the -X end wall has a cable notch so the USB-C plug can face either way. One M3 clamp screw through
+    (open), where the USB-C plug is; the -X end wall is closed (rev 5: no notch, so the camera only fits with the
+    left eye toward the closed end, which puts it on the finger plane and the image upright). One M3 clamp screw through
     a long wall (2.5 mm hole at mid-length, camera mid-depth) presses the camera against the opposite long wall."""
     block = franka_block(franka_step)
     place = camera_frame(tilt_deg, cam_x, cam_z, lens_centre)

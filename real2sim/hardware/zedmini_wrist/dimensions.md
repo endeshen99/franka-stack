@@ -19,9 +19,7 @@ Check the cradle rows against the casing the Mini fits in (pocket, lips, window:
 | Outer height | 35.2 | ph + 2 TOP_WALL |  |
 | Outer depth | 22.05 | BACK + pd + LIP_T |  |
 | Outer length | 128.8 | pl + END_WALL |  |
-| Cable notch width (Y) | 13.0 | NOTCH_W |  |
-| Cable notch height (Z) | 9.0 | NOTCH_H |  |
-| Cable notch, outer back face to notch bottom | 6.0 | BACK + NOTCH_UP |  |
+| Cable notch in the closed end wall | none (rev 5: closed, camera fits one way round only) | CABLE_NOTCH |  |
 | Clamp hole diameter (M3 self-tapping, both long walls) | 2.5 | CLAMP_D |  |
 | Clamp hole axis from the open end | 62.9 | pl / 2 |  |
 | Clamp hole axis from the outer back face | 12.52 | BACK + pd / 2 |  |

@@ -252,10 +252,14 @@ def cradle_side(out: str) -> None:
     fr.dim((-pl / 2, g["zb"]), (0, g["zb"]), 4, text=f"{pl / 2:.2f} to the hole axis", text_side=-1)
     # notch: gap in the end wall from zb + NOTCH_UP to zb + NOTCH_UP + NOTCH_H
     nz0, nz1 = g["zb"] + B.NOTCH_UP, g["zb"] + B.NOTCH_UP + B.NOTCH_H
-    fr.dim((x_end, nz0), (x_end, nz1), 10, text=f"{B.NOTCH_H:.1f} notch", text_side=-1)
-    fr.dim((x_end, yb), (x_end, nz0), 24, text=f"{B.BACK + B.NOTCH_UP:.1f} from the back face", text_side=-1)
-    fr.leader((x_end + B.END_WALL / 2, (nz0 + nz1) / 2), (x_end + 12, nz1 + 22),
-              f"cable notch through the end wall: {B.NOTCH_W:g} wide (Y) x {B.NOTCH_H:g} tall (Z), {B.NOTCH_UP:g} above the pocket back")
+    if B.CABLE_NOTCH:
+        fr.dim((x_end, nz0), (x_end, nz1), 10, text=f"{B.NOTCH_H:.1f} notch", text_side=-1)
+        fr.dim((x_end, yb), (x_end, nz0), 24, text=f"{B.BACK + B.NOTCH_UP:.1f} from the back face", text_side=-1)
+        fr.leader((x_end + B.END_WALL / 2, (nz0 + nz1) / 2), (x_end + 12, nz1 + 22),
+                  f"cable notch through the end wall: {B.NOTCH_W:g} wide (Y) x {B.NOTCH_H:g} tall (Z), {B.NOTCH_UP:g} above the pocket back")
+    else:
+        fr.leader((x_end + B.END_WALL / 2, (nz0 + nz1) / 2), (x_end + 12, nz1 + 22),
+                  "end wall closed (rev 5): the cable leaves at the open end, so the camera only fits one way round")
     sh.text(16, 560, "Local Z (optical axis) is up: lips at the top, back wall at the bottom.", 12, NOTE)
 
     # closed end, section through the end wall (X = x_end + END_WALL/2), looking from outside (-X): u = -Y, v = Z
@@ -266,10 +270,12 @@ def cradle_side(out: str) -> None:
     fe.curves(cur)
     fe.label(0, yt + 4, "closed end, from outside", 11, INK)
     fe.dim((-H / 2, yb), (H / 2, yb), -8, text=f"{H:.1f}")
-    fe.dim((-B.NOTCH_W / 2, nz0), (B.NOTCH_W / 2, nz0), 4, text=f"{B.NOTCH_W:.1f} notch", text_side=-1)
-    fe.dim((B.NOTCH_W / 2, nz0), (B.NOTCH_W / 2, nz1), -4, text=f"{B.NOTCH_H:.1f}", text_side=1)
+    if B.CABLE_NOTCH:
+        fe.dim((-B.NOTCH_W / 2, nz0), (B.NOTCH_W / 2, nz0), 4, text=f"{B.NOTCH_W:.1f} notch", text_side=-1)
+        fe.dim((B.NOTCH_W / 2, nz0), (B.NOTCH_W / 2, nz1), -4, text=f"{B.NOTCH_H:.1f}", text_side=1)
     fe.dim((H / 2, yb), (H / 2, yt), -8, text=f"{g['outer_d']:.1f}", text_side=1)
-    fe.dim((H / 2, yb), (H / 2, nz0), -22, text=f"{B.BACK + B.NOTCH_UP:.1f}", text_side=1)
+    if B.CABLE_NOTCH:
+        fe.dim((H / 2, yb), (H / 2, nz0), -22, text=f"{B.BACK + B.NOTCH_UP:.1f}", text_side=1)
     write(sh, os.path.join(out, "drawing_cradle_side.svg"))
 
 
@@ -487,9 +493,7 @@ def table(out: str, F: dict) -> None:
             ("Outer height", g["outer_h"], "ph + 2 TOP_WALL"),
             ("Outer depth", g["outer_d"], "BACK + pd + LIP_T"),
             ("Outer length", g["outer_l"], "pl + END_WALL"),
-            ("Cable notch width (Y)", B.NOTCH_W, "NOTCH_W"),
-            ("Cable notch height (Z)", B.NOTCH_H, "NOTCH_H"),
-            ("Cable notch, outer back face to notch bottom", B.BACK + B.NOTCH_UP, "BACK + NOTCH_UP"),
+            ("Cable notch in the closed end wall", "none (rev 5: closed, camera fits one way round only)" if not B.CABLE_NOTCH else f"{B.NOTCH_W:g} x {B.NOTCH_H:g}", "CABLE_NOTCH"),
             ("Clamp hole diameter (M3 self-tapping, both long walls)", B.CLAMP_D, "CLAMP_D"),
             ("Clamp hole axis from the open end", g["pl"] / 2, "pl / 2"),
             ("Clamp hole axis from the outer back face", B.BACK + g["pd"] / 2, "BACK + pd / 2"),
