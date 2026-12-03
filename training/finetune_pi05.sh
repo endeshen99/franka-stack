@@ -36,8 +36,8 @@ ds = dl.create_torch_dataset(cfg.data.create(cfg.assets_dirs, cfg.model), cfg.mo
 x = ds[0]; print("dataset ok:", len(ds), "frames; keys:", sorted(k for k in x if not k.startswith("observation.images")))
 PY
 mkdir -p checkpoints
-LOG="checkpoints/${CONFIG}_${EXP}.log"           # NOT inside the checkpoint dir: --overwrite rmtree's it (an open file there breaks that on NFS)
+LOG="checkpoints/${CONFIG}_${EXP}.log"           # PYTHONUNBUFFERED: the "Step N: loss=..." lines go to stdout through a pipe. NOT inside the checkpoint dir: --overwrite rmtree's it (an open file there breaks that on NFS)
 echo "=== training $CONFIG / $EXP (log: $OPENPI/$LOG)"
-XLA_PYTHON_CLIENT_MEM_FRACTION=${XLA_PYTHON_CLIENT_MEM_FRACTION:-0.9} \
+PYTHONUNBUFFERED=1 XLA_PYTHON_CLIENT_MEM_FRACTION=${XLA_PYTHON_CLIENT_MEM_FRACTION:-0.9} \
   uv run scripts/train.py "$CONFIG" --exp-name="$EXP" --overwrite 2>&1 | tee "$LOG"
 echo "=== done. serve with: $HERE/openpi/serve_finetuned.sh $CONFIG $EXP [step]"
