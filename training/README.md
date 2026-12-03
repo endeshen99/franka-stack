@@ -38,22 +38,23 @@ cd openpi && uv run python ~/franka-pour-over/$T/validate_lerobot_dataset.py ~/f
 
 ## 3. pi05-DROID, LoRA (`finetune_pi05.sh`)
 
-Config `pi05_droid_franka_cube_lora` (`openpi_franka_cube_config.py`, inserted by `install_openpi_config.py`):
-upstream `pi05_droid_finetune` (pi05_droid weights, DROID norm stats reused, action_dim 32, horizon 16) with the
-LoRA variants `gemma_2b_lora` / `gemma_300m_lora`, the matching freeze filter, no EMA, batch 32, cosine 1.25e-5 ->
-1.25e-6 over 3000 steps (the schedule of the user's earlier `pi05_libero_lora_moka` run on ~10 trajectories),
-checkpoints every 500. The installer also rewrites `LeRobotDROIDDataConfig`'s repack to our column names
-(`observation.images.*`, `observation.joint_position`, `observation.gripper_position`, `action`) and drops the
-unrecorded exterior camera 2, which `DroidInputs` never reads. LoRA pi05 fits in 24 GB per the openpi README.
+`openpi/franka_cube_configs.py` (appended to openpi's `config.py` by `openpi/install_config.py`, idempotent) adds a
+`FrankaCubeDataConfig` (the DROID transforms `DroidInputs` / `DroidOutputs` behind a repack of our column names
+`observation.images.*`, `observation.joint_position`, `observation.gripper_position`, `action`; no exterior camera 2,
+which `DroidInputs` never reads) and two TrainConfigs: `pi05_franka_cube_lora` (pi05_droid weights and DROID norm
+stats reused, action_dim 32, horizon 15 as served, LoRA variants `gemma_2b_lora` / `gemma_300m_lora` with the
+matching freeze filter, no EMA, batch 32, cosine 1.25e-5 -> 1.25e-6 over 3000 steps, the schedule of Ende's earlier
+`pi05_libero_lora_moka` run on ~10 trajectories, checkpoints every 500) and `pi05_franka_cube_full` (no LoRA, needs
+the 80 GB card). The dataset is reached as repo id `ende/franka_cube_v1` under `HF_LEROBOT_HOME` (symlink made by
+the script). LoRA pi05 fits in 24 GB per the openpi README.
 
 ```
 FS=~/franka-pour-over ~/franka-pour-over/franka-stack-training/finetune_pi05.sh cube_v1_lora
 ```
 
-The script first loads one sample through the full openpi pipeline (fails fast on a key mismatch), then trains and
-prints the serve command: `serve_policy.py policy:checkpoint --policy.config=pi05_droid_franka_cube_lora
---policy.dir=checkpoints/pi05_droid_franka_cube_lora/<exp>/3000` (port 8000, same client plugin as pi05_droid).
-Pick the checkpoint by rollouts, not by loss: 500 / 1000 / ... are all kept.
+The script first loads one sample through the full openpi pipeline (fails fast on a key mismatch), then trains.
+Serve a checkpoint with `openpi/serve_finetuned.sh pi05_franka_cube_lora <exp> [step]` (port 8000, same client
+plugin as pi05_droid). Pick the checkpoint by rollouts, not by loss: 500 / 1000 / ... are all kept.
 
 ## 4. GR00T-N1.7-DROID (`finetune_gr00t.sh`)
 
@@ -68,7 +69,11 @@ export HF_TOKEN=hf_...
 FS=~/franka-pour-over ~/franka-pour-over/franka-stack-training/finetune_gr00t.sh cube_v1
 ```
 
-Stats (`gr00t/data/stats.py`) run first; 3000 steps, checkpoints every 500 under `$FS/checkpoints/gr00t/<exp>/`.
+`gr00t/prepare_dataset.py` runs first: GR00T's own stats generators (`meta/stats.json`, `meta/relative_stats.json`)
+and a loader smoke test under the DROID embodiment config, so a layout mistake shows before training. Then 3000
+steps, checkpoints every 500 under `$FS/checkpoints/gr00t/<exp>/`. Two assumptions behind our `eef_9d` to question
+first if GR00T under-performs: DROID's Polymetis EE link is the flange, and DROID's euler convention is scipy's
+lowercase "xyz".
 Serve with the filesystem's `serve_groot.sh` pointed at a `checkpoint-NNNN` directory (same ZMQ port 5555, same
 `gr00t_droid` plugin on nt-box).
 
@@ -85,3 +90,4 @@ one position generalise at all (expectation: not much; the next recording batch 
 - Whether GR00T's trainer tolerates `codebase_version` v2.1 metadata is undocumented (its docs say "LeRobot v2");
   the layout is the v2.0 one plus `episodes_stats.jsonl`, which it ignores.
 - No HF token on nt-box yet: the Hub upload is optional; rsync is the primary path.
+- The box already has a Hugging Face token in `$FS/cache/hf/token` (from the December 1 serving), which covers the gated backbone.

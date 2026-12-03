@@ -56,6 +56,10 @@ _FRANKA_CUBE_CONFIGS = [
         weight_loader=weight_loaders.CheckpointWeightLoader("gs://openpi-assets/checkpoints/pi05_droid/params"),
         freeze_filter=_FRANKA_CUBE_LORA_MODEL.get_freeze_filter(),
         ema_decay=None,                                  # off for LoRA (openpi's recipe)
+        # schedule of Ende's pi05_libero_lora_moka (endeshen99/openpi, ~10 trajectories): openpi's default warms up
+        # for 1000 steps and decays over 30k, which does not fit a 3000-step run
+        lr_schedule=_optimizer.CosineDecaySchedule(warmup_steps=100, peak_lr=1.25e-5, decay_steps=3_000, decay_lr=1.25e-6),
+        optimizer=_optimizer.AdamW(clip_gradient_norm=1.0),
         num_train_steps=3_000,                           # 13 episodes / 4550 frames: ~21 epochs at batch 32
         batch_size=32,
         log_interval=50,

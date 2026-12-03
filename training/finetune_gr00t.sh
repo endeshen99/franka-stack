@@ -17,8 +17,11 @@ BASE=${BASE:-nvidia/GR00T-N1.7-DROID}
 OUT=${OUT:-$FS/checkpoints/gr00t/$EXP}
 GBS=${GBS:-16}; ACC=${ACC:-2}                      # effective batch 32; 40 GB: try GBS=8 ACC=4 on OOM
 STEPS=${STEPS:-3000}
+[ -f "$FS/env.sh" ] && source "$FS/env.sh"
+export UV_PROJECT_ENVIRONMENT=${UV_PROJECT_ENVIRONMENT:-$HOME/venvs/groot}
+[ -x "$UV_PROJECT_ENVIRONMENT/bin/python" ] || { echo "no venv at $UV_PROJECT_ENVIRONMENT; build it like serve_groot.sh (uv sync --python 3.12)"; exit 1; }
 export HF_HOME=${HF_HOME:-$FS/cache/hf}
-: "${HF_TOKEN:?set HF_TOKEN (Cosmos-Reason2-2B is gated)}"
+[ -n "${HF_TOKEN:-}" ] || [ -f "$HF_HOME/token" ] || { echo "no Hugging Face token: export HF_TOKEN or hf auth login (Cosmos-Reason2-2B is gated)"; exit 1; }
 [ -f "$DATASETS/$DATASET/meta/modality.json" ] || { echo "dataset missing: $DATASETS/$DATASET"; exit 1; }
 grep -q '"video.codec": "h264"' "$DATASETS/$DATASET/meta/info.json" || { echo "videos are not H.264; run training/transcode_h264.py $DATASETS/$DATASET first"; exit 1; }
 
@@ -26,8 +29,9 @@ cd "$GROOT"
 if [ ! -f gr00t/experiment/launch_finetune.py ]; then
   echo "this checkout has no gr00t/experiment/launch_finetune.py (N1.7 entry point); git pull, then git lfs pull && uv sync"; exit 1
 fi
-echo "=== dataset stats (meta/stats.json, meta/relative_stats.json)"
-uv run python gr00t/data/stats.py --dataset-path "$DATASETS/$DATASET" --embodiment-tag "$TAG"
+HERE=$(cd "$(dirname "$0")" && pwd)
+echo "=== dataset stats + loader smoke test (training/gr00t/prepare_dataset.py)"
+uv run python "$HERE/gr00t/prepare_dataset.py" "$DATASETS/$DATASET"
 echo "=== fine-tune -> $OUT (flags: tyro; run 'uv run python gr00t/experiment/launch_finetune.py --help' if a name is rejected)"
 mkdir -p "$OUT"
 uv run python gr00t/experiment/launch_finetune.py \

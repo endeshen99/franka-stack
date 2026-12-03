@@ -53,7 +53,7 @@
          back at the box centre [0.063, 0.401] pitched 47.5 deg down. Intrinsics from the real camera
          (real2sim/cameras.md): fx = fy = 534.636 px at 1280x720 -> fovy 67.91 deg. Replace pos/xyaxes with the
          hand-eye result (real2sim/calibrate.py --apply-to-sim) once the cell is calibrated. -->
-    <camera name="shoulder" pos="0.6830 0.5762 0.5171" xyaxes="-0.9990 -0.0417 -0.0160 0.0163 -0.6743 0.7382" fovy="67.91"
+    <camera name="shoulder" pos="0.6861 0.5722 0.5167" xyaxes="-0.9997 -0.0166 -0.0184 -0.0024 -0.6753 0.7376" fovy="67.91"
       resolution="1280 720"/>
     <!-- WRIST camera (RealSense D405) is attached to the hand body by sim/sim_robot.py:build_model(), because
          the hand itself is attached there (Menagerie's FR3 has no gripper). Nominal pose, also uncalibrated. -->

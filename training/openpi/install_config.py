@@ -15,7 +15,7 @@ if marker in src:
     src = src[:start] + src[end:]
     print("replaced the earlier franka-stack block")
 for name in ("class DataConfigFactory", "class AssetsConfig", "class ModelTransformFactory", "droid_policy", "weight_loaders",
-             "pi0_config", "_CONFIGS_DICT = {config.name: config for config in _CONFIGS}", "def get_config"):
+             "pi0_config", "_optimizer", "_CONFIGS_DICT = {config.name: config for config in _CONFIGS}", "def get_config"):
     if name not in src:
         sys.exit(f"{cfg}: expected to find {name!r}; openpi changed, adapt franka_cube_configs.py")
 anchor = "_CONFIGS_DICT = {config.name: config for config in _CONFIGS}\n"

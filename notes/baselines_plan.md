@@ -679,3 +679,18 @@ earlier pi05_libero_lora_moka; installer verified on upstream main and on endesh
 up and the scripts are ready (now); 80 GB preferred for GR00T's headroom. Ende's forks: openpi (LIBERO entropy/value
 work, the LoRA config pattern reused here) and RLinf (LIBERO-Safety pi0.5 SFT / GRPO; not used for this SFT pass,
 relevant if we move to RL fine-tuning later).
+
+Wrist calibration run (Ende, 14:48, `--wrist --wrist-camera zedmini --robot-run --ruler-mm 99.5 --apply-to-sim`):
+20/20 poses planned, 15 used (5 rejects with 2-3 corners in view at the sweep's edge), reprojection 0.20 px,
+consistency 1.34 mm / 0.42 deg (max 2.5 mm / 0.67 deg), solver agreement 2.1 mm / 0.12 deg. T_ee_cam t =
+(-53.2, 16.6, -43.0) mm, optical axis 30.6 deg toward the fingers (nominal (-62, 31.5, -57.9) mm / 30 deg).
+Written as `15750990_left`, sim scene + sim block updated. Shoulder refresh earlier: 1.08 mm / 0.08 deg.
+
+Training package consolidated (two sessions had built one each in `training/`): kept `openpi/franka_cube_configs.py`
+(own `FrankaCubeDataConfig`, configs `pi05_franka_cube_lora` with the moka schedule and `pi05_franka_cube_full`),
+`openpi/install_config.py`, `openpi/serve_finetuned.sh`, `gr00t/prepare_dataset.py` (stats + loader smoke test),
+and the orchestration scripts `finetune_pi05.sh` / `finetune_gr00t.sh` (source the filesystem's env.sh, venvs under
+~/venvs, token file in HF_HOME). Lambda A100 40 GB rented 2026-12-03 ~23:00 UTC (150.136.45.125): both venvs built,
+datasets rsynced and transcoded to H.264, openpi config installed, one sample through repack + DroidInputs OK
+(state 8, actions 15x8, prompt), GR00T stats generated and the N1.7 loader opens the 13 episodes. The pinned lerobot
+raises if the deprecated LEROBOT_HOME is set (only HF_LEROBOT_HOME).

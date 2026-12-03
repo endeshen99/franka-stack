@@ -16,11 +16,22 @@ generate_stats(root)
 generate_rel_stats(root, tag)
 print("stats:", sorted(json.load(open(os.path.join(root, "meta", "stats.json"))).keys())[:6], "...")
 print("relative_stats:", list(json.load(open(os.path.join(root, "meta", "relative_stats.json"))).keys()))
-try:
-    from gr00t.configs.data.embodiment_configs import MODALITY_CONFIGS  # name as of N1.7; adapt if it moved
-    cfg = MODALITY_CONFIGS[tag.value]
-    from gr00t.data.dataset.lerobot_episode_loader import LeRobotEpisodeLoader
-    loader = LeRobotEpisodeLoader(root, modality_configs=cfg, embodiment_tag=tag)
-    print("episodes:", len(loader), "first episode lengths:", loader.get_episode_lengths()[:3] if hasattr(loader, "get_episode_lengths") else "?")
-except Exception as exc:  # the loader API moves between releases; stats are the hard requirement
-    print(f"loader smoke test skipped ({type(exc).__name__}: {exc}); the fine-tune will build it itself")
+from gr00t.configs.data.embodiment_configs import MODALITY_CONFIGS          # N1.7 (main of 2026-11-17)
+from gr00t.data.dataset.lerobot_episode_loader import LeRobotEpisodeLoader
+cfg = MODALITY_CONFIGS[tag.value]
+loader = LeRobotEpisodeLoader(root, modality_configs=cfg)                    # parses + validates modality.json against the config
+print("loader ok: episodes", len(loader))
+for getter in ("__getitem__", "get_episode", "load_episode"):
+    fn = getattr(loader, getter, None)
+    if fn is None:
+        continue
+    try:
+        ep = fn(0)
+    except Exception as exc:  # noqa: BLE001
+        print(f"  {getter}(0): {type(exc).__name__}: {str(exc)[:160]}")
+        continue
+    if isinstance(ep, dict):
+        print("  episode 0 keys:", {k: (tuple(v.shape) if hasattr(v, "shape") else type(v).__name__) for k, v in list(ep.items())[:12]})
+    else:
+        print("  episode 0:", type(ep).__name__, getattr(ep, "shape", "") or (len(ep) if hasattr(ep, "__len__") else ""))
+    break
