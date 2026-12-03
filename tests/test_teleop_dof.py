@@ -524,3 +524,41 @@ def test_alignment_timed_out_moves_still_carry_their_delta_so_the_yaw_estimate_w
     assert not ok and out.count("TIMEOUT: hand moved only 5.") == 6, out
     assert "Applying a -45 deg headset-yaw correction" in out and abs(chk.yaw_applied_deg + 45.0) < 2.0, out
     assert all(r.passed is None and r.delta is not None for r in chk.results)
+
+
+def _sag(robot, deg):
+    """Tilt the fake arm's actual pose by ``deg`` about base x (the hand sagging under the impedance spring)."""
+    c, s = math.cos(math.radians(deg)), math.sin(math.radians(deg))
+    Rx = np.array([[1, 0, 0], [0, c, -s], [0, s, c]])
+    P = robot._pose.copy()
+    P[:3, :3] = Rx @ P[:3, :3]
+    robot._pose = P
+    robot._target_pose = P.copy()
+
+
+def test_dof4_holds_the_first_latch_orientation_across_grip_presses_so_sag_does_not_accumulate():
+    robot, ctrl, tp = make(dof=4)
+    R_home = robot.get_state()["ee_pose"][:3, :3].copy()
+    for press in range(1, 9):
+        engage(ctrl, tp)
+        assert rot_err_deg(tp.s.ref_ee, np.block([[R_home, np.zeros((3, 1))], [np.zeros((1, 3)), 1]])) < 1e-9
+        ctrl.buttons["RG"] = False
+        tp._input_step(time.time())
+        _sag(robot, 2.0)                                     # the hand sags 2 deg while the grip is released
+    # after 8 presses with 2 deg of sag each, the commanded orientation is still home's (the old code: 16 deg off)
+    engage(ctrl, tp)
+    err = rot_err_deg(tp._compute_raw_target(ctrl.pose[:3, 3], ctrl.pose[:3, :3]),
+                      np.block([[R_home, np.zeros((3, 1))], [np.zeros((1, 3)), 1]]))
+    assert err < 1e-9, err
+    # the position is re-taken from the actual pose at every press (no jump): ref_ee's translation is the robot's
+    assert np.allclose(tp.s.ref_ee[:3, 3], robot.get_state()["ee_pose"][:3, 3])
+
+
+def test_dof6_still_latches_the_actual_orientation():
+    robot, ctrl, tp = make(dof=6)
+    engage(ctrl, tp)
+    ctrl.buttons["RG"] = False
+    tp._input_step(time.time())
+    _sag(robot, 5.0)
+    engage(ctrl, tp)
+    assert rot_err_deg(tp.s.ref_ee, robot.get_state()["ee_pose"]) < 1e-9

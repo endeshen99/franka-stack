@@ -47,8 +47,10 @@ Mapping
 -------
 Translation: d_base = R_fixed @ (ctrl_pos - ctrl_pos_at_latch) * pos_scale, applied to the EE pose
 latched at engage. Never an absolute frame: the first tick after a latch has zero delta by construction.
-Orientation, ``--dof 4`` (default): LOCKED to the EE orientation at the latch; controller orientation is
-never read or applied, so no orientation error or jump is possible.
+Orientation, ``--dof 4`` (default): HELD at the EE orientation of the session's first latch (the arm is at home
+then with --home-first: hand pointing down); later latches re-take only the position. Re-latching the orientation
+too let the hand's sag under the impedance spring (a degree or two per grip press) accumulate across presses:
+12 deg over one episode, 20 over two on 2026-12-03. The controller orientation is never read or applied.
 Orientation, ``--dof 6``: relative-on-engage. R_rel_h = ctrl_rot @ ctrl_rot_at_latch^T (the change since
 the latch), expressed in the base frame as R_fixed R_rel_h R_fixed^T, scaled by ``--rot-scale``. No
 absolute yaw/orientation frame is applied anywhere.
@@ -681,6 +683,7 @@ class TeleopState:
     ref_ctrl_pos: Optional[np.ndarray] = None
     ref_ctrl_rot: Optional[np.ndarray] = None
     ref_ee: Optional[np.ndarray] = None
+    hold_R: Optional[np.ndarray] = None           # dof 4: orientation held across latches (first latch of the session)
     raw_target: Optional[np.ndarray] = None       # unsmoothed (4x4)
     target: Optional[np.ndarray] = None           # smoothed + clamped, last commanded (4x4)
     engage_pending: bool = False                  # first servo tick after a latch: run the engage guard
@@ -805,7 +808,14 @@ class Teleop:
         actual = np.asarray(self.robot.get_state()["ee_pose"], dtype=float).copy()
         if self.s.target is not None:
             self.s.last_latch_jump_m = float(np.linalg.norm(self.s.target[:3, 3] - actual[:3, 3]))
-        self.s.ref_ee = actual
+        if self.cfg.dof == 4:
+            if self.s.hold_R is None:
+                self.s.hold_R = actual[:3, :3].copy()           # first latch: hold this orientation for the session
+            actual_held = actual.copy()
+            actual_held[:3, :3] = self.s.hold_R                 # re-take the position only; the sag is corrected
+            self.s.ref_ee = actual_held
+        else:
+            self.s.ref_ee = actual
         # restart smoothing from where the arm actually is (the per-step clamp bounds any jump)
         self.s.target = actual.copy()
         self.s.raw_target = actual.copy()
@@ -818,7 +828,7 @@ class Teleop:
         R_hb = self.R_hb
         dpos_b = R_hb @ (ctrl_pos - self.s.ref_ctrl_pos) * self.cfg.pos_scale
         if self.cfg.dof == 4:
-            drot_b = np.zeros(3)                               # orientation locked to the latched EE orientation
+            drot_b = np.zeros(3)                               # orientation held at ref_ee's (the first latch's)
         else:
             R_rel_h = ctrl_rot @ self.s.ref_ctrl_rot.T        # controller rotation since latch (headset frame)
             R_rel_b = R_hb @ R_rel_h @ R_hb.T                  # same rotation expressed in base frame
@@ -3253,7 +3263,7 @@ def main(argv=None) -> int:
                        gripper_speed=args.gripper_speed, gripper_jog_speed=args.gripper_jog_speed, gripper_tap_s=args.gripper_tap_s,
                        gripper_jog_segment_m=args.gripper_jog_segment_mm / 1000.0,
                        workspace_yaw=math.radians(args.workspace_yaw))
-    print(f"[teleop] dof={args.dof} ({'translation + gripper; orientation LOCKED to the latched EE orientation' if args.dof == 4 else 'orientation relative to the controller orientation at the latch'})")
+    print(f"[teleop] dof={args.dof} ({'translation + gripper; orientation HELD at the first latch (home) across grip presses' if args.dof == 4 else 'orientation relative to the controller orientation at the latch'})")
     print(f"[teleop] axis_map={axis_map} (from {src}); workspace yaw {args.workspace_yaw:.1f} deg; headset yaw "
           f"{args.headset_yaw:+.0f} deg; R_hb (headset->base) =\n"
           f"{np.round(rot_z(math.radians(args.workspace_yaw)) @ rot_z(math.radians(args.headset_yaw)) @ axis_map_to_matrix(axis_map), 4)}")

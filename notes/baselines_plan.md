@@ -605,3 +605,24 @@ The left-eye/45-deg build stays in the repo as the candidate. USB: the Mini's ow
 enumerations in two sockets; on the 2i's cable it came up at 5 Gb/s at once). Needs a USB 3 USB-C cable, 1.5-2 m; until
 then the 2i's cable is on the Mini and the shoulder camera is offline. Sanity frame on the borrowed cable: upright, both
 open fingers in the bottom corners, scene sharp beyond ~15 cm (`stills/zedmini_sanity_pair.jpg`).
+
+2026-12-03, afternoon: first recordings on the ZED Mini wrist camera. Loop shakedown with Ende at the station:
+- Attempt 1 raised `communication_constraints_violation` (control packet success 66 %, 17 lost in a row) one second after
+  `r`. Checked and ruled out: the recorder's start (git subprocess 1 ms, MJPG writer open 15 ms, 1.5 ms/frame), CPU 8
+  (both the ZED USB controller's and eno1's interrupts land there; 18 % busy with both ZEDs streaming). The station
+  desktop had 83 HTTPS connections to the robot (Desk in Firefox); Franka's docs name Desk open in a browser as a cause
+  of this fault. Attempt 2 with Desk closed ran clean (3178 servo ticks, no errors). Not proven, but Desk stays closed
+  during FCI from now on.
+- The headset sits 45 deg to the workspace: attempt 1's alignment check came out 35-48 deg rotated and only just passed
+  on retries. `--headset-yaw -45` fixed it (all three moves passed first time).
+- Two successful episodes, ep_20261203_135552_e0d8 (34 s, reset) and ep_20261203_135639_e54a (26 s, continued: the arm
+  was not homed between them): 30 Hz, p99 step 34 ms, 98 % fresh frames on both cameras, frame age 10-35 ms, gripper
+  34 mm on the cube, wrist stream upright with the cube and both fingertips in view from the first frame. Contact
+  sheets in the episode folders. Ende: the current (pair-centred, tilt 30) mount view is what they want at the grasp.
+- The hand drooped: EE tilt 0 -> 12 deg over episode 1 and to 20 deg by the end of episode 2. Cause: in 4-DoF mode the
+  latch re-took the orientation at every grip press, so the 1-2 deg sag under the impedance spring accumulated. Fixed
+  (default, no flag, Ende's call): the orientation reference is taken once at the session's first latch (home with
+  --home-first) and later latches re-take only the position; 6-DoF unchanged. tests/test_teleop_dof.py covers it.
+- Procedure for the 10-episode set: new cube position each episode, `r` ... `d`, then trigger-home (marks the next
+  episode "reset"), `f` for a bad demonstration. Then rent the A100 once: zero-shot baselines on this mount, the
+  fine-tunes, and the evaluation in one session.
