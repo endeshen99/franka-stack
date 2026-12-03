@@ -579,7 +579,9 @@ recoverable from the two loose halves. Decision: rev 5 = left eye on the finger 
 down; at 40 the hand body enters the frame), tongue 5.6. STL 69.0 x 128.8 x 63.4, 163 cm3, lowest point 34 mm above
 the fingertips. Before printing: caliper the hand's recess depth (>= 3.2 mm from the broad face for the 5.6 tongue).
 Also this morning: the Mini came back after its cable was reseated (it had re-enumerated at USB 2 only), and two frames
-showed the fingers at the TOP of the image: the camera went into the rev-4 pocket upside down when Ende re-seated it.
+showed the fingers at the TOP of the image: the camera went into the pocket upside down when Ende re-seated it. (The print
+on the hand today is NOT rev 4 but the pair-centred rev 5 of 12-02 17:02, Ende printed it overnight; so the 5.6 tongue is
+already on the hand, and today's left-eye offset is 31.5 mm, not 22.75.)
 The fingers are rigidly fixed to the camera, so their image position does not depend on the arm pose; fingers at the
 top means a flipped camera. Episode stills, the 12-01 GR00T trial frames and the DROID frames are under
 `data/episodes/ep_20261202_143539_e95f/stills/`, `data/vla_trials_1201/` and `real2sim/hardware/zedmini_wrist/droid_wrist_frames/`.

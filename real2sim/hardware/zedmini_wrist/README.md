@@ -37,7 +37,7 @@ the pods pass through the 22.2 mm window between the lips with 1.6 mm to spare; 
 the spec-sheet box, 4 mm too tall and 12 mm too deep, caught by Ende's calipers): back wall,
 two 4 mm long walls, 2 mm lips over the camera's front edges, open at one end where the USB-C plug is; the other end wall
 is closed since rev 5 (it had a 13 x 9 mm cable notch so the plug could face either way, which let the camera go in
-upside down on 2026-12-03; with the left eye centred the camera must go in one way round: lens 40 mm from its end
+upside down on 2026-12-03 (on the pair-centred rev-5 print, which Ende printed overnight and had on the hand that morning); with the left eye centred the camera must go in one way round: lens 40 mm from its end
 toward the closed end, lens 22 mm from its end and the cable at the open end, image upright with the fingers at the
 bottom). Pocket clearance 0.3 mm per side. One **M3** clamp screw through the
 2.5 mm hole in a long wall at mid-length (self-tapping, camera mid-depth) presses the camera against the opposite wall.
