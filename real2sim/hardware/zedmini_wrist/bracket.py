@@ -170,12 +170,14 @@ def report(tilt_deg, cam_x, cam_z):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--tilt", type=float, default=35.0,
+    ap.add_argument("--tilt", type=float, default=45.0,
                     help="optical axis from the approach axis toward the gripper axis [deg]. 25 until 2026-12-02 (fingertips at "
                          "row 306 of 360); 30 put them at row 275 (measured 270 on the rev-4 print) with an object 5 cm beyond them at the "
-                         "image centre; 35 since rev 5 (2026-12-03, Ende: more of the fingers in the image, as in DROID's frames): row 246, "
-                         "object 3 cm beyond the tips at the centre; at 40 the hand body enters the frame")
-    ap.add_argument("--cam-x", type=float, default=-62.0)
+                         "image centre; 35 would put them at row 246; 45 since rev 5 (2026-12-03, Ende's call after the sim sheet "
+                         "wrist_view_sim_30_45.png: fingertips at the image centre, the hand body a strip across the bottom, which Ende "
+                         "accepts; a cube 15 cm ahead sits at the top edge). At 45 the lower lens pod clips Franka's block at cam-x -62, "
+                         "hence cam-x -65")
+    ap.add_argument("--cam-x", type=float, default=-65.0)
     ap.add_argument("--cam-z", type=float, default=38.0,
                     help="camera centre along the hand axis, block frame (hand z = this + 7.5). 18 until 2026-12-02; "
                          "38 = 20 mm lower, Ende's call from the side view: the cradle sat too high on a downward-pointing hand")

@@ -40,7 +40,7 @@ def candidates(tilt_deg: float):
     }
 
 
-def score(path: str, tilt_deg: float = 35.0, cam_x: float = -62.0, cam_z: float = 38.0) -> None:
+def score(path: str, tilt_deg: float = 45.0, cam_x: float = -65.0, cam_z: float = 38.0) -> None:
     tris = stl_triangles(path)
     n = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
     area = np.linalg.norm(n, axis=1) / 2

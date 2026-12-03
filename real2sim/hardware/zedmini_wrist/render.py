@@ -159,8 +159,8 @@ def oblique_view(tilt, cam_x, cam_z, bracket_tris, hand_tris) -> Image.Image:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--tilt", type=float, default=35.0)
-    ap.add_argument("--cam-x", type=float, default=-62.0)
+    ap.add_argument("--tilt", type=float, default=45.0)
+    ap.add_argument("--cam-x", type=float, default=-65.0)
     ap.add_argument("--cam-z", type=float, default=38.0)
     ap.add_argument("--compare", type=float, default=None, help="also render the side view at this other cam-z (left panel)")
     ap.add_argument("--compare-tilt", type=float, default=None, help="tilt of the comparison panel (default: the same tilt)")

@@ -5,6 +5,7 @@
     .venv/bin/python scripts/cam_stream.py --full       # ZED at HD2K, D405 at 1280x720, native-size streams and stills
     .venv/bin/python scripts/cam_stream.py --no-zed     # wrist only (leaves the ZED free)
     .venv/bin/python scripts/cam_stream.py --no-wrist   # ZED only
+    .venv/bin/python scripts/cam_stream.py --no-wrist --zed-serial 15750990   # the ZED Mini on the wrist (left | depth)
 
 URLs: ``/`` both cameras side by side (each pair shrunk to 1280x360); ``/zed`` and ``/wrist`` those pairs as
 MJPEG; ``/zed/left``, ``/zed/depth``, ``/wrist/color``, ``/wrist/depth`` one image each at the camera's own
@@ -119,7 +120,7 @@ def zed_uvc_grabber(feed: Feed, fps_cap: float, why: str, mode: str, parts_on: b
         cam.close()
 
 
-def zed_grabber(feed: Feed, depth_mode: str, fps_cap: float, mode: str, parts_on: bool) -> None:
+def zed_grabber(feed: Feed, depth_mode: str, fps_cap: float, mode: str, parts_on: bool, serial: int = 0) -> None:
     try:
         import pyzed.sl as sl
     except Exception as exc:  # the wheel was built against another SDK version, or pyzed is missing
@@ -132,6 +133,8 @@ def zed_grabber(feed: Feed, depth_mode: str, fps_cap: float, mode: str, parts_on
     init.camera_fps = fps
     init.depth_mode = getattr(sl.DEPTH_MODE, depth_mode.upper())
     init.coordinate_units = sl.UNIT.METER
+    if serial:
+        init.set_from_serial_number(serial)              # e.g. the ZED Mini on the wrist (15750990) instead of the 2i
     err = cam.open(init)
     if err != sl.ERROR_CODE.SUCCESS:
         feed.fail(f"open failed: {err} (another process holding it? pgrep -af 'zed|cam_stream')")
@@ -303,6 +306,8 @@ def main() -> int:
                          "per-image streams / stills at native size (more CPU and bandwidth)")
     ap.add_argument("--zed-mode", choices=sorted(ZED_MODES), default=None, help="ZED video mode (default 720p, or 2k with --full)")
     ap.add_argument("--no-zed", action="store_true", help="do not open the ZED (leave it for another process)")
+    ap.add_argument("--zed-serial", type=int, default=0,
+                    help="open this ZED by serial instead of the first one the SDK lists (ZED 2i shoulder 38898172, ZED Mini wrist 15750990)")
     ap.add_argument("--no-wrist", action="store_true", help="do not open the RealSense")
     ap.add_argument("--zed-depth", default="performance",
                     help="ZED depth mode: none, performance, quality, neural_light, neural (the neural modes optimise their "
@@ -316,7 +321,7 @@ def main() -> int:
     if args.no_zed:
         feeds["zed"].fail("disabled with --no-zed")
     else:
-        threading.Thread(target=zed_grabber, args=(feeds["zed"], args.zed_depth, args.fps, zed_mode, args.full), daemon=True).start()
+        threading.Thread(target=zed_grabber, args=(feeds["zed"], args.zed_depth, args.fps, zed_mode, args.full, args.zed_serial), daemon=True).start()
     if args.no_wrist:
         feeds["wrist"].fail("disabled with --no-wrist")
     else:

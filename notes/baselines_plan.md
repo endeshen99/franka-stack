@@ -593,3 +593,9 @@ the notch). bracket.py now has POD_X = (22.75, -40.25) with +X = open end = USB 
 body 22.75 toward the CLOSED end: left eye 0, right eye -63, body centre -22.75, casing -85.4 .. +39.9. The file
 committed at 11:27/11:39 today had the shift the wrong way (left eye would have landed 45.5 off); do not print those.
 Ende's print on the hand now is the pair-centred rev 5 of 12-02 17:02 (identical bytes), left eye 31.5 off.
+Tilt: Ende asked for 45 deg after seeing the sim sheet (`wrist_view_sim_30_45.png`): fingertips at the image centre,
+the hand housing a strip across the bottom (acceptable to Ende), a cube 15 cm ahead at the top edge on approach. At 45
+the lower lens pod clipped Franka's block by 1 mm at cam-x -62, so the camera sits at cam-x -65 (2.0 mm clear). Final
+rev-5 file: left eye on the finger plane, tilt 45, cam-x -65, tongue 5.6, closed end wall; 71.7 x 128.8 x 64.7 mm,
+160 cm3, lowest point 35 mm above the fingertips. `scripts/cam_stream.py --no-wrist --zed-serial 15750990` streams the
+Mini's left eye | depth to a browser (new --zed-serial flag) so Ende can judge the live view before printing.
