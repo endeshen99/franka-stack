@@ -32,8 +32,10 @@ import drawing as D  # noqa: E402
 from render import mesh_triangles, stl_triangles  # noqa: E402
 
 DEFAULT_MESHES = sorted(glob.glob(os.path.join(REPO, "third_party", "mujoco_menagerie", "franka_emika_panda", "assets", "hand_[0-9].obj")))
+import bracket as B  # noqa: E402
+
 STEP = os.path.join(HERE, "Generic_Camera_Mount.step")
-FACE_X, TONGUE_X, TONGUE_Z = -20.2, -15.0, (4.0, 18.5)        # block, from the STEP (drawing.py checks these)
+FACE_X, TONGUE_X, TONGUE_Z = -20.2, B.TONGUE_TIP_X + B.TONGUE_EXTRA, (4.0, 18.5)   # block: STEP + the rev-5 tongue extension (drawing.py checks these)
 ARC_R, BORE_X = 31.6, -25.0
 
 
@@ -144,7 +146,7 @@ def main() -> None:
     bb = H.reshape(-1, 3)
     print(f"hand mesh: {len(H)} triangles, x[{bb[:,0].min():.1f},{bb[:,0].max():.1f}] y[{bb[:,1].min():.1f},{bb[:,1].max():.1f}] "
           f"z[{bb[:,2].min():.1f},{bb[:,2].max():.1f}] mm (hand frame)")
-    blk_wp = cq.importers.importStep(STEP)
+    blk_wp = B.franka_block(STEP)                 # the rev-5 block (tongue 5.6 proud)
     Bt = mesh_triangles(blk_wp)
     sx = -1.0 if a.side < 0 else 1.0
     Bt_h = Bt * np.array([sx, 1.0, 1.0]) + np.array([0, 0, a.ring_top])          # block -> hand frame
@@ -161,6 +163,20 @@ def main() -> None:
     recess_floor = np.median([r for z, r in recess_rows if TONGUE_Z[0] + rt <= z <= TONGUE_Z[1] + rt] or [r for _, r in recess_rows]) if recess_rows else float("nan")
     recess_z = (min(z for z, _ in recess_rows), max(z for z, _ in recess_rows) + 0.5) if recess_rows else (None, None)
     tongue_h = (TONGUE_Z[0] + rt, TONGUE_Z[1] + rt)
+    # recess floor under the whole tongue footprint, by probing the mesh (not the y = 0 section): the largest |x| at
+    # which tongue-footprint points are inside the hand
+    e = 0.1234                                   # grid shift off the mesh's own planes (also used by the penetration grid)
+    yp = np.arange(-28.5, 29, 1.0) + e; zp = np.arange(TONGUE_Z[0] + 0.5 + rt, TONGUE_Z[1] + rt, 1.0) + e
+    lo, hi = 12.0, 18.0
+    for _ in range(12):
+        mid = 0.5 * (lo + hi)
+        P = np.array([[-sx * mid, y, z] for y in yp for z in zp])
+        if inside_mesh(P, H).mean() > 0.5: lo = mid
+        else: hi = mid
+    floor_probe = 0.5 * (lo + hi)
+    print(f"recess floor under the tongue footprint (mesh probe): |x| = {floor_probe:.2f}; tongue tip |x| {-TONGUE_X:.1f} -> "
+          f"{floor_probe + TONGUE_X:+.2f} mm ({'tip is PAST the floor, into the hand' if floor_probe + TONGUE_X > 0 else 'clearance'}); "
+          f"Franka's own 5.2 tongue (tip 15.0): {floor_probe - 15.0:+.2f} mm")
     print(f"\nhand at y = 0, block side: base ring |x| up to {max(r for _, r in ring_rows):.2f} from z {ring_bottom:.1f} to ~{ring_top_m:.1f}; "
           f"broad face at |x| = {face_x:.2f}; recess floor |x| = {recess_floor:.2f} from z ~{recess_z[0]:.1f} to ~{recess_z[1]:.1f}")
     print(f"block (ring top at hand z {rt:g}): lip R{ARC_R} over ring r {max(r for _, r in ring_rows):.2f} -> {ARC_R - max(r for _, r in ring_rows):+.2f} mm; "
@@ -171,13 +187,19 @@ def main() -> None:
     # --- penetration: block grid points inside the hand mesh
     g = 1.0
     e = 0.1234                                                   # off-grid shift: no sample lies exactly on a mesh plane or edge
-    xs = np.arange(-40 + g / 2, -15, g) + e; ys = np.arange(-30 + g / 2, 30, g) + e; zs = np.arange(-7.5 + g / 2, 49.5, g) + e
+    # x grid to the actual tongue tip, 0.1 mm steps over the last 2 mm: a 1 mm grid ending at -15.4 missed the tongue's
+    # last 0.4 mm entirely (2026-12-02: it reported 0 penetration while the tip sits past the mesh's recess floor)
+    xs = np.concatenate([np.arange(-40 + g / 2, TONGUE_X - 2.0, g) + e, np.arange(TONGUE_X - 2.0, TONGUE_X, 0.1) + 0.05])
+    ys = np.arange(-30 + g / 2, 30, g) + e; zs = np.arange(-7.5 + g / 2, 49.5, g) + e
     G = np.array(np.meshgrid(xs, ys, zs, indexing="ij")).reshape(3, -1).T
     in_block = inside_mesh(G, Bt)
     P = G[in_block]
     Ph = P * np.array([sx, 1.0, 1.0]) + np.array([0, 0, rt])
     pen = inside_mesh(Ph, H)
-    print(f"\npenetration: {pen.sum()} of {len(P)} block points ({g} mm grid) inside the hand mesh = {pen.sum() * g ** 3 / 1000:.2f} cm3")
+    # volume: each point stands for g x g x (its x spacing); the fine band near the tongue tip is 0.1 mm apart
+    dx = np.where(P[:, 0] >= TONGUE_X - 2.0 - 1e-9, 0.1, g)
+    vol = float((dx[pen] * g * g).sum()) / 1000
+    print(f"\npenetration: {pen.sum()} of {len(P)} block points ({g} mm grid, 0.1 mm in x over the tongue's last 2 mm) inside the hand mesh = {vol:.2f} cm3")
     if pen.any():
         Q = P[pen]
         for lab, m in (("tongue (x > -20.2)", Q[:, 0] > FACE_X), ("lip (z < 0)", Q[:, 2] < 0), ("body", (Q[:, 0] <= FACE_X) & (Q[:, 2] >= 0))):

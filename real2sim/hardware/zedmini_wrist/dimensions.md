@@ -28,11 +28,11 @@ Check the cradle rows against the casing the Mini fits in (pocket, lips, window:
 | ZED Mini body length / height / depth | 125.2 / 26.6 / 14.45 | MINI_L, MINI_H, MINI_D (Stereolabs STEP; calipers 26.65 x 14.45) | casing: ? / 26.65 / 14.45 |
 | Lens pods: diameter / protrusion beyond the body face | 19 / 15.8 | POD_D, POD_H (STEP); clear of the window by 1.6 per side |  |
 | **Franka block (Generic_Camera_Mount.step, not our code)** |  |  |  |
-| Overall x (outboard face to tongue tip) | 25.0 | STEP |  |
+| Overall x (outboard face to tongue tip) | 25.4 | STEP 25.0 + 0.4 (rev 5 tongue) |  |
 | Outboard face to hand-side face | 19.8 | STEP |  |
 | Overall width (y) | 60.0 | STEP |  |
 | Overall height (z) | 57.0 | STEP |  |
-| Tongue protrusion beyond the hand-side face | 5.2 | STEP, hand contact | yellow bracket: ~6.0 (fits, so the slot is >= 6.0 deep) |
+| Tongue protrusion beyond the hand-side face | 5.6 | STEP 5.2 + 0.4 (rev 5, Ende's call: 5.2 had play, the yellow bracket's 6.0 fits), hand contact | yellow bracket: ~6.0 (fits, so the slot is >= 6.0 deep) |
 | Tongue height | 14.5 | STEP, hand contact | yellow bracket: 14.45 |
 | Tongue width (tip face, after 1 mm chamfers) | 58.0 | STEP, hand contact |  |
 | Ring ceiling plane to tongue underside | 4.0 | STEP, hand contact | yellow bracket: ~4.0 |

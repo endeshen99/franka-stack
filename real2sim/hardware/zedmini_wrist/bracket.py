@@ -29,17 +29,33 @@ import cadquery as cq
 # for a 30.5 x 26.5 box, i.e. 4 mm too tall and 12 mm too deep.
 MINI_L, MINI_H, MINI_D = 125.2, 26.6, 14.45
 POD_D, POD_H, POD_X = 19.0, 15.8, (-22.75, 40.25)   # lens pods on the front face: diameter, protrusion, centres along X from the body centre
+# The lenses are not centred on the body: the pair's midpoint is 8.75 mm toward the open (USB) end, the left eye
+# 22.75 mm the other way. LENS_CENTRE says which point of the camera sits on the finger plane (block y = 0):
+# "pair" (default since rev 5, 2026-12-02: Ende saw the lenses sit asymmetrically about the gripper on the printed
+# rev 4), "left" (the eye DROID policies see, fingertips centred in its image) or "body" (rev 4 and earlier).
+LENS_MID_X = (POD_X[0] + POD_X[1]) / 2
+LENS_CENTRE = "pair"
+LENS_SHIFT = {"pair": LENS_MID_X, "left": POD_X[0], "body": 0.0}   # local X of the point that goes on the finger plane
 CLEAR = 0.3                                   # pocket clearance per side
 BACK, END_WALL, TOP_WALL = 5.0, 3.0, 4.0      # cradle walls: behind the camera, at its closed end, along its long edges
 LIP_W, LIP_T = 2.5, 2.0                       # front lips over the camera's long edges (width across Y, thickness along Z)
 RING_TOP = 7.5                                # hand z of the base ring's top = block z 0 (hand_fit.py)
+# Franka's block has its tongue 5.2 mm proud of the hand-side face (STEP); the yellow NT bracket that fits the hand's
+# recess well has ~6.0 (calipers 2026-12-02), and the rev 4 print showed play on the tongue. Rev 5 extends the tongue's
+# tip face by TONGUE_EXTRA (5.6 proud; the recess floor is 0.79 beyond the STEP's tip per hand_fit.py, so 0.39 remains).
+TONGUE_EXTRA = 0.4
+TONGUE_TIP_X = -15.0                          # STEP: the tongue's tip face (x toward the hand)
 FINGERTIP_Z = 103.4 - RING_TOP                # fingertips (TCP) in the block frame
 
 
-def camera_frame(tilt_deg, cam_x, cam_z):
+def camera_frame(tilt_deg, cam_x, cam_z, lens_centre=None):
     """Local camera frame -> block frame. Local: X = baseline, Y = camera 'up' (away from the fingers in the
-    image), Z = optical axis. Block: X_local -> +y, Z_local -> (sin t, 0, cos t), Y_local = Z x X."""
+    image), Z = optical axis. Block: X_local -> +y, Z_local -> (sin t, 0, cos t), Y_local = Z x X. The local
+    point LENS_SHIFT[lens_centre] (pair midpoint by default) lands on the finger plane y = 0."""
+    sx = LENS_SHIFT[lens_centre or LENS_CENTRE]
+
     def place(w):
+        w = w.translate((-sx, 0, 0))                    # put the chosen lens point at local X = 0
         w = w.rotate((0, 0, 0), (0, 0, 1), 90)          # X_local -> +y, Y_local -> -x
         w = w.rotate((0, 0, 0), (0, 1, 0), tilt_deg)    # tilt the optical axis toward +x (the hand axis)
         return w.translate((cam_x, 0, cam_z))
@@ -54,8 +70,9 @@ def camera_body():
     return body
 
 
-def local_point(tilt_deg, cam_x, cam_z, X, Y, Z):
+def local_point(tilt_deg, cam_x, cam_z, X, Y, Z, lens_centre=None):
     t = math.radians(tilt_deg)
+    X = X - LENS_SHIFT[lens_centre or LENS_CENTRE]
     # block coords of a local point (X along y; Y along (-cos t, 0, sin t); Z along (sin t, 0, cos t))
     return (cam_x - Y * math.cos(t) + Z * math.sin(t), X, cam_z + Y * math.sin(t) + Z * math.cos(t))
 
@@ -85,13 +102,29 @@ def cradle_local():
     return cradle.cut(clamp.translate((0, 0, zb + pd / 2)))
 
 
-def build(tilt_deg, cam_x, cam_z, franka_step):
+def franka_block(franka_step, tongue_extra=None):
+    """Franka's Generic_Camera_Mount from its STEP, with the tongue's tip face extruded by ``tongue_extra`` toward the
+    hand (TONGUE_EXTRA by default; 0 = the STEP verbatim). The tip face keeps its outline (58 wide between the chamfers)."""
+    block = cq.importers.importStep(franka_step)
+    extra = TONGUE_EXTRA if tongue_extra is None else tongue_extra
+    if extra <= 0:
+        return block
+    tips = [f for f in block.val().Faces()
+            if abs(f.Center().x - TONGUE_TIP_X) < 0.05 and f.normalAt().x > 0.99]
+    if not tips:
+        raise RuntimeError("tongue tip face (x = %.1f, normal +x) not found in %s" % (TONGUE_TIP_X, franka_step))
+    for f in tips:
+        block = block.union(cq.Workplane("XY").add(cq.Solid.extrudeLinear(f, cq.Vector(extra, 0, 0))))
+    return block
+
+
+def build(tilt_deg, cam_x, cam_z, franka_step, lens_centre=None):
     """Bracket = Franka block + slide-in C-channel cradle (like the casing the ZED Mini in the lab came in):
     back wall, two long walls, 2 mm lips over the camera's front edges; the camera slides in from the +X end
     (open), the -X end wall has a cable notch so the USB-C plug can face either way. One M3 clamp screw through
     a long wall (2.5 mm hole at mid-length, camera mid-depth) presses the camera against the opposite long wall."""
-    block = cq.importers.importStep(franka_step)
-    place = camera_frame(tilt_deg, cam_x, cam_z)
+    block = franka_block(franka_step)
+    place = camera_frame(tilt_deg, cam_x, cam_z, lens_centre)
     g = cradle_geometry()
     pl, ph, pd, zb, zf = g["pl"], g["ph"], g["pd"], g["zb"], g["zf"]
     cradle_p = place(cradle_local())
@@ -116,6 +149,11 @@ def report(tilt_deg, cam_x, cam_z):
                             "pod front-bot": (0, -POD_D / 2, MINI_D / 2 + POD_H)}.items():
         x, y, z = local_point(tilt_deg, cam_x, cam_z, X, Y, Z)
         print(f"  cradle {name:12s}: block x {x:6.1f} z {z:6.1f}  (hand z {z + RING_TOP:6.1f})")
+    ys = {n: local_point(tilt_deg, cam_x, cam_z, X, 0, 0)[1] for n, X in
+          (("left eye", POD_X[0]), ("right eye", POD_X[1]), ("lens midpoint", LENS_MID_X), ("body centre", 0.0),
+           ("closed end", -MINI_L / 2), ("open end", MINI_L / 2))}
+    print("  along the finger axis (block y, finger plane = 0; lens centre mode %r): " % LENS_CENTRE
+          + ", ".join(f"{n} {v:+.2f}" for n, v in ys.items()))
 
 
 def main():
@@ -127,9 +165,15 @@ def main():
     ap.add_argument("--cam-z", type=float, default=38.0,
                     help="camera centre along the hand axis, block frame (hand z = this + 7.5). 18 until 2026-12-02; "
                          "38 = 20 mm lower, Ende's call from the side view: the cradle sat too high on a downward-pointing hand")
+    ap.add_argument("--lens-centre", choices=tuple(LENS_SHIFT), default=None,
+                    help="which point of the camera sits on the finger plane: pair (stereo midpoint, default), left (the left "
+                         "eye, the image DROID policies see) or body (the casing centre; the rev 4 print, lenses 8.75 mm off)")
     ap.add_argument("--franka-step", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "Generic_Camera_Mount.step"))
     ap.add_argument("--out", default=os.path.dirname(os.path.abspath(__file__)))
     a = ap.parse_args()
+    global LENS_CENTRE
+    if a.lens_centre:
+        LENS_CENTRE = a.lens_centre
     report(a.tilt, a.cam_x, a.cam_z)
     bracket, cap = build(a.tilt, a.cam_x, a.cam_z, a.franka_step)
     p = os.path.join(a.out, "bracket.stl"); cq.exporters.export(bracket, p, tolerance=0.05)

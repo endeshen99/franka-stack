@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import glob
 import os
+import re
 import time
 from typing import Dict, Optional
 
@@ -282,7 +283,8 @@ def pick_zed_serials(devices, exterior_serial: Optional[int] = None, wrist_seria
     """Which ZED is the exterior (2i, or the first non-Mini) and which the wrist (Mini), by model unless given.
 
     Returns (exterior_serial, wrist_serial), either possibly None."""
-    minis = [s for s, m in devices if "ZED_M" in m.upper() or m.upper() == "ZEDM"]
+    # the SDK spells the Mini "ZED-M" (str(MODEL.ZED_M) gives "ZED_M"); compare without punctuation
+    minis = [s for s, m in devices if re.sub(r"[^A-Z0-9]", "", m.upper()) in ("ZEDM", "ZEDMINI")]
     others = [s for s, m in devices if s not in minis]
     ext = exterior_serial if exterior_serial is not None else (others[0] if others else None)
     wrist = wrist_serial if wrist_serial is not None else (minis[0] if minis else None)

@@ -23,6 +23,7 @@ import os
 import sys
 
 import cadquery as cq
+from OCP.BRepAdaptor import BRepAdaptor_Surface
 import numpy as np
 from OCP.BRepAlgoAPI import BRepAlgoAPI_Section
 from OCP.gp import gp_Dir, gp_Pln, gp_Pnt
@@ -273,10 +274,10 @@ def cradle_side(out: str) -> None:
 
 
 def block_sheet(out: str) -> dict:
-    blk = cq.importers.importStep(STEP).val()
-    # faces that touch the hand (block frame), from the STEP: hand-side face x = -20.2, tongue x = -15 / z = 4 / z = 18.5,
+    blk = B.franka_block(STEP).val()          # Franka's STEP with the rev-5 tongue (+TONGUE_EXTRA)
+    # faces that touch the hand (block frame), from the STEP: hand-side face x = -20.2, tongue x = -15 (+TONGUE_EXTRA, rev 5) / z = 4 / z = 18.5,
     # ring ceiling z = 0 (x -31.6..-20.2), ring arc R 31.6 (z -6.5..0)
-    F = dict(face_x=-20.2, tongue_x=-15.0, tongue_z0=4.0, tongue_z1=18.5, ceiling_z=0.0, arc_r=31.6, arc_x=-31.6,
+    F = dict(face_x=-20.2, tongue_x=B.TONGUE_TIP_X + B.TONGUE_EXTRA, tongue_z0=4.0, tongue_z1=18.5, ceiling_z=0.0, arc_r=31.6, arc_x=-31.6,
              out_x=-40.0, top_z=49.5, bot_z=-7.5, half_w=30.0, bore_x=-25.0, bore_d=7.0, bore_z1=28.0, head_d=11.5, head_z1=41.4,
              quarter_z=42.6, quarter_d=6.75, quarter_wall_x=-36.1, nut_d=11.1, nut_x1=-27.7, tip_half_w=29.0)
     check_block(blk, F)
@@ -364,7 +365,7 @@ def block_sheet(out: str) -> dict:
 
 def block_hand_sheet(out: str, F: dict) -> None:
     """Only the features of Franka's block that touch the hand, written as what to measure on the hand / the current bracket."""
-    blk = cq.importers.importStep(STEP).val()
+    blk = B.franka_block(STEP).val()          # Franka's STEP with the rev-5 tongue (+TONGUE_EXTRA)
 
     def hand_face(xyz):
         x, y, z = xyz.mean(axis=0)
@@ -440,7 +441,7 @@ def check_block(blk: cq.Shape, F: dict) -> None:
             if abs(abs(n.z) - 1) < 1e-6:
                 planes_z.add(round(c.z, 1))
         elif gt == "CYLINDER":
-            cyl = f._geomAdaptor().Cylinder()
+            cyl = BRepAdaptor_Surface(f.wrapped).Cylinder()   # also for a trimmed cylinder (the rev-5 tongue union splits faces)
             loc, ax = cyl.Location(), cyl.Axis().Direction()
             cyls.append((round(cyl.Radius() * 2, 2), round(ax.X()), round(ax.Y()), round(ax.Z()), round(loc.X(), 1), round(loc.Y(), 1), f.BoundingBox()))
     for x in (F["face_x"], F["tongue_x"], F["out_x"], F["quarter_wall_x"]):
@@ -495,11 +496,11 @@ def table(out: str, F: dict) -> None:
             ("ZED Mini body length / height / depth", f"{B.MINI_L:g} / {B.MINI_H:g} / {B.MINI_D:g}", "MINI_L, MINI_H, MINI_D (Stereolabs STEP; calipers 26.65 x 14.45)"),
             ("Lens pods: diameter / protrusion beyond the body face", f"{B.POD_D:g} / {B.POD_H:g}", "POD_D, POD_H (STEP); clear of the window by 1.6 per side"),
             ("**Franka block (Generic_Camera_Mount.step, not our code)**", "", ""),
-            ("Overall x (outboard face to tongue tip)", F["tongue_x"] - F["out_x"], "STEP"),
+            ("Overall x (outboard face to tongue tip)", F["tongue_x"] - F["out_x"], f"STEP 25.0 + {B.TONGUE_EXTRA:g} (rev 5 tongue)"),
             ("Outboard face to hand-side face", F["face_x"] - F["out_x"], "STEP"),
             ("Overall width (y)", 2 * F["half_w"], "STEP"),
             ("Overall height (z)", F["top_z"] - F["bot_z"], "STEP"),
-            ("Tongue protrusion beyond the hand-side face", F["tongue_x"] - F["face_x"], "STEP, hand contact"),
+            ("Tongue protrusion beyond the hand-side face", F["tongue_x"] - F["face_x"], f"STEP 5.2 + {B.TONGUE_EXTRA:g} (rev 5, Ende's call: 5.2 had play, the yellow bracket's 6.0 fits), hand contact"),
             ("Tongue height", F["tongue_z1"] - F["tongue_z0"], "STEP, hand contact"),
             ("Tongue width (tip face, after 1 mm chamfers)", 2 * F["tip_half_w"], "STEP, hand contact"),
             ("Ring ceiling plane to tongue underside", F["tongue_z0"], "STEP, hand contact"),

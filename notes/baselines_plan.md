@@ -543,3 +543,25 @@ control_command_success_rate, the retry always fine. Box: governor `powersave`, 
 the kernel line. Franka's RT-setup guidance is performance governor / no deep C-states; a control thread waking
 idle cores is the textbook cause of a packet burst lost in the first cycles. That is admin's config (sysfs/GRUB),
 not ours; raised with Ende. The retry covers it meanwhile.
+
+### 2026-12-02, evening: ZED Mini on the wrist (rev-4 print), first light, bracket rev 5
+
+Ende printed and mounted rev 4 with the Mini. USB: the Mini enumerated only its USB 2 half (IMU HID, no video,
+SDK "ZED-M serial 0 NOT AVAILABLE") on every port of the GenesysLogic dongle and on a PC port that turned out to be
+USB 2 only (root port 11, no SuperSpeed peer); on a PC port of the onboard ASM107x hub beside the 2i it came up at
+5 Gb/s, S/N 15750990. Both ZEDs stream HD720@30 together on that hub (30.1 + 30.1 fresh frames/s). `cameras.py`
+did not recognise the SDK's model string "ZED-M" (it looked for "ZED_M"): fixed, model compared without punctuation.
+First light (`real2sim/hardware/zedmini_wrist/first_light.jpg`): closed fingertips at row ~270 of 360 (design 275),
+table above them, bracket out of frame, image upright for DROID (no 180 deg rotation for this camera, unlike the D405).
+Ende's two findings on the print: (1) the two lenses sit asymmetrically about the gripper. Confirmed from Stereolabs'
+STEP: pods at -22.75 / +40.25 from the body centre, pair midpoint 8.75 toward the open end; rev 4 centred the body.
+Rev 5 centres the stereo pair (`LENS_CENTRE = "pair"`, cradle moved 8.75 toward its closed end; `--lens-centre left`
+would centre the left eye, the image the policies see). (2) Tongue 5.6 proud instead of Franka's 5.2 (`TONGUE_EXTRA`,
+the STEP's tip face extruded 0.4; the yellow bracket's 6.0 fits). CAVEAT found while doing it: probing Franka's
+visual hand mesh under the whole tongue footprint puts the recess floor at |x| 15.26, so Franka's own 5.2 tongue
+(tip 15.0) already reaches 0.26 past it and 5.6 reaches 0.66; the earlier "no penetration" came from a 1 mm grid
+that stopped 0.4 short of the tip (hand_fit.py now samples 0.1 mm in x near the tip and probes the floor directly).
+Either the mesh is off by ~0.3-0.7 mm or the rev-4 tongue already bottoms out and holds the lip off the ring; the
+caliper's depth rod on the recess (needs >= 3.2 from the broad face for 5.6, >= 2.8 for 5.2) settles it before the
+reprint. Shoulder camera recalibrated earlier today (board re-taped, --touch, --shoulder-from-board, 0.24 mm).
+Teleop episode e95f recorded, replayed (5.1 mm mean) and converted; both pipelines proven on the arm.
