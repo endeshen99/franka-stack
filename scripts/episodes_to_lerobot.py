@@ -33,7 +33,8 @@ ffmpeg on the training box if the loader wants it (``--ffmpeg`` does that here w
 Layouts (``--layout``): ``openpi`` (default, the above: state 8 = joints + gripper, action 8 = DROID joint velocity +
 gripper, what pi05-DROID's ``DroidInputs`` consume) and ``gr00t-droid`` (what GR00T-N1.7-DROID's embodiment
 ``oxe_droid_relative_eef_relative_joint`` consumes: ``observation.state`` [17] = eef_9d (9) + gripper_position (1) +
-joint_position (7) and ``action`` [17] in the same order with the next frame's absolute targets; GR00T's processor
+joint_position (7) and ``action`` [17] in the same order with the NEXT frame's measured values (not the teleop command,
+see episode_frames); GR00T's processor
 turns the absolute eef / joint targets into relative ones itself). ``eef_9d`` = flange xyz + the first two rows of a
 rotation matrix, built the way NVIDIA built it from DROID: the pose of the flange (our O_T_EE with the Hand's F_T_EE
 removed, DROID's Polymetis EE link being the flange), DROID's ``cartesian_position`` euler angles (scipy ``as_euler("xyz")``,
@@ -189,7 +190,10 @@ def episode_frames(ep: Dict[str, Any], idx: np.ndarray, fps: float, action_kind:
     cart_vel = np.concatenate([(ee_pos[nxt] - ee_pos) / dt[:, None],
                                np.stack([rot_delta(a, b) for a, b in zip(ee_quat, ee_quat[nxt])]) / dt[:, None]], axis=1)
     main_action = np.concatenate([droid_vel if action_kind == "droid_velocity" else q_next, grip_target[:, None]], axis=1)
-    eef_state, eef_action = droid_eef_9d(ee_pos, ee_quat), droid_eef_9d(tgt_pos, tgt_quat)
+    # eef action = the NEXT frame's measured flange pose (like q_next for the joints), not the teleop command: the
+    # command leads the arm by 15-20 mm in steady tracking and by 100-190 mm for the first frames after a latch,
+    # which as a RELATIVE action (GR00T) would teach a lunge; the measured step is <= 15 mm at 15 Hz
+    eef_state, eef_action = droid_eef_9d(ee_pos, ee_quat), droid_eef_9d(ee_pos[nxt], ee_quat[nxt])
     main_state = np.concatenate([q, grip_pos[:, None]], axis=1)
     if layout == "gr00t-droid":
         main_state = np.concatenate([eef_state, grip_pos[:, None], q], axis=1)

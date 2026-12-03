@@ -8,7 +8,10 @@ import numpy as np
 
 ap = argparse.ArgumentParser(); ap.add_argument("root"); ap.add_argument("--repo-id", default="ende/franka_cube_v1"); ap.add_argument("--n", type=int, default=50)
 a = ap.parse_args()
-from lerobot.common.datasets.lerobot_dataset import LeRobotDataset  # lerobot <= 0.1.x layout (openpi's pin); 0.2+: lerobot.datasets
+try:
+    from lerobot.common.datasets.lerobot_dataset import LeRobotDataset  # lerobot <= 0.1.x layout (openpi's pin)
+except ImportError:  # lerobot 0.2+
+    from lerobot.datasets.lerobot_dataset import LeRobotDataset
 ds = LeRobotDataset(a.repo_id, root=a.root)
 print(f"episodes {ds.num_episodes}, frames {ds.num_frames}, fps {ds.fps}, cameras {ds.meta.camera_keys}")
 s = ds[0]

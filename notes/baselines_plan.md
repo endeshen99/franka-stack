@@ -657,3 +657,25 @@ filesystem or HF with a token), dataset validator, and the session runbook (`tra
 new mount, pi05 LoRA ~1 h, GR00T ~1 h, evaluation; 4-5 h on an A100 40 GB in us-east-1. Full pytest: the sim-scene
 tests (test_agent_loop, test_cube_on_target, test_calibrate*) fail at HEAD and also at the 12-01 commit, unrelated to
 today's teleop change; to be looked at separately.
+
+### 2026-12-03, afternoon/evening: 11 more episodes, two LeRobot datasets, the fine-tune package
+
+Second recording session 14:13-14:20 with the orientation hold and trigger-home between episodes: 11 episodes in
+7 minutes, all success, 10 tagged reset. With the 13:55 pair: 13 usable episodes (the 13:46 no-motion shakedown
+excluded), 30 Hz, p99 step 34 ms, >= 96 % fresh frames, gripper 33 mm on the cube, no robot errors, cube at ONE
+position (grasp (48, -8) cm, place (43, 21) cm), two episodes with a retry inside. Converted with
+`scripts/episodes_to_lerobot.py --fps 15 --trim-idle --only-success` into `data/lerobot/cube_v1` (openpi layout:
+state 8 / DROID joint-velocity action 8) and, with the new `--layout gr00t-droid`, `data/lerobot/cube_v1_gr00t`
+(state/action 17 = eef_9d + gripper + joints, NVIDIA's DROID eef_9d derivation; the eef action is the NEXT frame's
+measured flange pose, not the teleop command, after finding the command leads the arm by 15-20 mm in tracking and by
+100-190 mm for the first frames after a latch). 4550 frames, 62 MB each.
+
+`training/`: `openpi_franka_cube_config.py` + `install_openpi_config.py` (TrainConfig `pi05_droid_franka_cube_lora`:
+pi05_droid weights and norm stats, gemma LoRA variants, freeze filter, no EMA, 3000 steps at the schedule of Ende's
+earlier pi05_libero_lora_moka; installer verified on upstream main and on endeshen99/openpi main), `finetune_pi05.sh`,
+`finetune_gr00t.sh` (N1.7 has no LoRA: projector + diffusion head, backbone frozen, batch 16 x 2 for a 40 GB card),
+`transcode_h264.py` (nt-box writes mp4v; GR00T's torchcodec wants H.264), `validate_lerobot_dataset.py`,
+`upload_dataset.sh`, `README.md` runbook. Decisions: LoRA for pi05 (Ende); the A100 is rented only when the data is
+up and the scripts are ready (now); 80 GB preferred for GR00T's headroom. Ende's forks: openpi (LIBERO entropy/value
+work, the LoRA config pattern reused here) and RLinf (LIBERO-Safety pi0.5 SFT / GRPO; not used for this SFT pass,
+relevant if we move to RL fine-tuning later).
