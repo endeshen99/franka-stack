@@ -585,3 +585,11 @@ already on the hand, and today's left-eye offset is 31.5 mm, not 22.75.)
 The fingers are rigidly fixed to the camera, so their image position does not depend on the arm pose; fingers at the
 top means a flipped camera. Episode stills, the 12-01 GR00T trial frames and the DROID frames are under
 `data/episodes/ep_20261202_143539_e95f/stills/`, `data/vla_trials_1201/` and `real2sim/hardware/zedmini_wrist/droid_wrist_frames/`.
+Afternoon: the USB-C port is at the LEFT-eye end of the Mini. Ende measured the pod nearest the port with its edge 30 mm
+from it (the other end would give 13 mm); Stereolabs' STEP (scratchpad zedmini_dl/zed_mini.step, 125.2 x 30.25 x 26.62,
+pods at 38.0 and -25.0 about a body centre at -2.25) is a bare body with no connector, so the design had assumed the
+port at the right-eye end. That assumed roll is the upside-down one (the camera did exactly that with the cable through
+the notch). bracket.py now has POD_X = (22.75, -40.25) with +X = open end = USB end, so LENS_CENTRE "left" shifts the
+body 22.75 toward the CLOSED end: left eye 0, right eye -63, body centre -22.75, casing -85.4 .. +39.9. The file
+committed at 11:27/11:39 today had the shift the wrong way (left eye would have landed 45.5 off); do not print those.
+Ende's print on the hand now is the pair-centred rev 5 of 12-02 17:02 (identical bytes), left eye 31.5 off.

@@ -28,9 +28,14 @@ import cadquery as cq
 # 30.5. Ende's calipers on the casing that fits the camera: 26.65 x 14.45 (2026-12-02). Until then the cradle was cut
 # for a 30.5 x 26.5 box, i.e. 4 mm too tall and 12 mm too deep.
 MINI_L, MINI_H, MINI_D = 125.2, 26.6, 14.45
-POD_D, POD_H, POD_X = 19.0, 15.8, (-22.75, 40.25)   # lens pods on the front face: diameter, protrusion, centres along X from the body centre
-# The lenses are not centred on the body: the pair's midpoint is 8.75 mm toward the open (USB) end, the left eye
-# 22.75 mm the other way. LENS_CENTRE says which point of the camera sits on the finger plane (block y = 0):
+POD_D, POD_H, POD_X = 19.0, 15.8, (22.75, -40.25)   # lens pods on the front face: diameter, protrusion, centres along X from the body centre
+# POD_X[0] is the LEFT eye (Stereolabs' left = the camera's own left, the lens 40 mm from its end of the body), POD_X[1]
+# the right eye (22 mm from its end). +X is the open end of the cradle = the USB-C end: Ende measured on the camera
+# (2026-12-03) that the pod nearest the port has its edge 30 mm from it, i.e. the port is at the LEFT-eye end (the
+# STEP body model carries no connector). Until then the file had the left eye at -22.75, i.e. the camera modelled the
+# wrong way round: that roll gives an upside-down image, which is what the camera did with the cable through the notch.
+# The lenses are not centred on the body: the pair's midpoint is 8.75 mm toward the closed end, the left eye
+# 22.75 mm toward the open (USB) end. LENS_CENTRE says which point of the camera sits on the finger plane (block y = 0):
 # "left" (default since rev 5, 2026-12-03: the eye DROID policies see sits on the finger plane, fingertips centred in
 # its image; DROID's own wrist frames have the finger midpoint 3-8 % of the width right of centre, rev 4 had 15 %),
 # "pair" (the stereo pair straddles the finger plane; symmetric to look at, but the left image is worse: 21 %) or

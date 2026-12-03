@@ -8,9 +8,9 @@
 <polyline points="1187.36,470.00 1187.36,434.00" fill="none" stroke="#1b1b1b" stroke-width="1.6" stroke-linejoin="round"/>
 <polyline points="1187.36,434.00 281.60,434.00" fill="none" stroke="#1b1b1b" stroke-width="1.6" stroke-linejoin="round"/>
 <polygon points="283.76,431.84 1185.20,431.84 1185.20,327.80 283.76,327.80" fill="none" stroke="#8a8a8a" stroke-width="1.2" stroke-linejoin="round" stroke-dasharray="6,4"/>
-<polygon points="502.28,327.80 639.08,327.80 639.08,214.04 502.28,214.04" fill="none" stroke="#8a8a8a" stroke-width="1.0" stroke-linejoin="round" stroke-dasharray="3,3"/>
-<polygon points="955.88,327.80 1092.68,327.80 1092.68,214.04 955.88,214.04" fill="none" stroke="#8a8a8a" stroke-width="1.0" stroke-linejoin="round" stroke-dasharray="3,3"/>
-<text x="792.1" y="358.2" font-size="11" fill="#8a8a8a" text-anchor="middle" font-weight="normal" font-family="Helvetica, Arial, sans-serif">ZED Mini body 125.2 long (Stereolabs STEP), slides in from the open end (right); lens pods Ø19 at -22.75 and 40.25 from the body centre (baseline 63)</text>
+<polygon points="829.88,327.80 966.68,327.80 966.68,214.04 829.88,214.04" fill="none" stroke="#8a8a8a" stroke-width="1.0" stroke-linejoin="round" stroke-dasharray="3,3"/>
+<polygon points="376.28,327.80 513.08,327.80 513.08,214.04 376.28,214.04" fill="none" stroke="#8a8a8a" stroke-width="1.0" stroke-linejoin="round" stroke-dasharray="3,3"/>
+<text x="792.1" y="358.2" font-size="11" fill="#8a8a8a" text-anchor="middle" font-weight="normal" font-family="Helvetica, Arial, sans-serif">ZED Mini body 125.2 long (Stereolabs STEP), slides in from the open end (right); lens pods Ø19 at 22.75 and -40.25 from the body centre (baseline 63)</text>
 <circle cx="734.48" cy="379.82" r="9.00" fill="none" stroke="#1f5fbf" stroke-width="1.0" stroke-dasharray="3,2"/>
 <polyline points="743.48,370.82 864.08,523.82" fill="none" stroke="#1f5fbf" stroke-width="0.8" stroke-linejoin="round"/>
 <polygon points="743.48,370.82 748.84,374.23 745.55,376.83" fill="#1f5fbf"/>
