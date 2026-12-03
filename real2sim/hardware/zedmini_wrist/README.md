@@ -31,6 +31,9 @@ finger carriages are outside the field of view. The lowest point of the part (a 
 at the flange and the hand body filled the top of the image; tilt 25 -> 30 deg, at 25 the fingertips sat at row 306,
 the bottom eighth. 2026-12-03, rev 5: tilt 30 -> 35 deg, Ende's call after the first light: more of the fingers in the
 image; DROID's wrist frames have the fingertips about two thirds down. At 40 the hand body enters the frame.
+`wrist_view_sim_30_45.png` (same sim, tilts 30/35/40/45, Ende asked about 45): at 40 the hand body is a strip across the
+bottom and a cube 15 cm ahead sits at the top edge; at 45 the hand body takes the bottom sixth and the cube at approach
+height is half out of the frame. 35 is the most tilt that keeps both.
 The ZED Mini's stereo depth starts at 0.1 m, so the fingertips have RGB but no depth; the VLAs use RGB only.) The
 cradle is a slide-in C-channel like the casing one of the lab's Minis came in (snug fit there; pocket 125.8 x 27.2 x 15.05,
 the pods pass through the 22.2 mm window between the lips with 1.6 mm to spare; until 2026-12-02 the pocket was cut for
