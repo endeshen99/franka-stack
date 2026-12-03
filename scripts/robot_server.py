@@ -378,7 +378,8 @@ class GuardedRobot:
                     if intr and intr.get("width") == nw and intr.get("height") == nh:
                         K = np.array([[intr["fx"], 0.0, intr["ppx"]], [0.0, intr["fy"], intr["ppy"]], [0.0, 0.0, 1.0]])
                     else:
-                        K = ext.wrist_K((nw, nh), self.calibration.get("raw"))
+                        K = ext.wrist_K((nw, nh), self.calibration.get("raw"),
+                                        serial=self.calibration.get("wrist_serial", ext.WRIST_SERIAL))
                 else:
                     raise ValueError(f"unknown camera {camera!r}")
                 if T_base_cam is None or K is None:
@@ -669,16 +670,24 @@ def load_plane(spec: Optional[str]) -> Optional[TablePlane]:
     return TablePlane.from_station_points(path)
 
 
-def load_calibration(path: Optional[str]) -> Dict[str, Any]:
-    """Camera extrinsics for ``locate`` on the real/fake backends; an empty dict (op refuses) when absent."""
+def load_calibration(path: Optional[str], wrist_camera: str = "realsense") -> Dict[str, Any]:
+    """Camera extrinsics for ``locate`` on the real/fake backends; an empty dict (op refuses) when absent.
+    The wrist hand-eye is the entry of the camera actually on the hand (``--wrist-camera``): the D405's or the
+    ZED Mini's (2026-12-03: the Mini's was calibrated but the server kept projecting through the D405's)."""
     path = path or ext.CALIBRATION_JSON
     if not os.path.exists(path):
         print(f"[robot_server] no camera calibration at {path}: the locate op is unavailable")
         return {}
     raw = ext.load_calibration(path)
-    out = {"raw": raw, "T_base_cam": ext.shoulder_T_base_cam(raw), "T_ee_cam": ext.wrist_T_ee_cam(raw)}
+    serial = ext.WRIST_SERIALS[wrist_camera]
+    out = {"raw": raw, "T_base_cam": ext.shoulder_T_base_cam(raw), "T_ee_cam": ext.wrist_T_ee_cam(raw, serial=serial),
+           "wrist_serial": serial}
     have = [k for k in ("T_base_cam", "T_ee_cam") if out[k] is not None]
-    print(f"[robot_server] camera calibration from {os.path.relpath(path, REPO)}: {', '.join(have) or 'nothing usable'}")
+    print(f"[robot_server] camera calibration from {os.path.relpath(path, REPO)}: {', '.join(have) or 'nothing usable'}"
+          f" (wrist = {wrist_camera} {serial})")
+    if out["T_ee_cam"] is None:
+        print(f"[robot_server] WARNING: no hand-eye for the {wrist_camera} wrist camera ({serial}_left) in the "
+              f"calibration: wrist pointing is unavailable until real2sim/calibrate.py --wrist --wrist-camera {wrist_camera}")
     return out
 
 
@@ -711,7 +720,7 @@ def make_backend(args) -> GuardedRobot:
                   max_joint_step_rad=args.max_joint_step_rad, home_dyn=args.home_dyn,
                   image_sizes={"shoulder": _parse_wh(args.shoulder_size), "wrist": _parse_wh(args.wrist_size)})
     if args.backend in ("real", "fake"):
-        common["calibration"] = load_calibration(args.calibration)
+        common["calibration"] = load_calibration(args.calibration, wrist_camera=args.wrist_camera)
     if args.backend == "sim":
         os.environ.setdefault("MUJOCO_GL", "egl")
         from sim.sim_robot import SimRobot
@@ -741,8 +750,8 @@ def make_backend(args) -> GuardedRobot:
             common["real_camera_map"] = {"shoulder": "zed_left", "wrist": "zed_mini"}
             if args.wrist_size == "640x480":          # the Mini's left eye is 16:9 like the 2i's
                 common["image_sizes"]["wrist"] = (640, 360)
-            print("[robot_server] wrist camera: ZED Mini (served 16:9); the pointing tool's wrist extrinsics are the "
-                  "D405's until calibrate.py is rerun for the Mini")
+            print("[robot_server] wrist camera: ZED Mini (served 16:9); the pointing tool projects through the Mini's "
+                  "own hand-eye (see the calibration line above)")
         return GuardedRobot(robot, "real", cameras=cams, **common)
     raise SystemExit(f"unknown backend {args.backend!r}")
 
