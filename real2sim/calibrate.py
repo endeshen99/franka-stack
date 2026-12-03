@@ -1,4 +1,4 @@
-"""Hand-eye calibration for the two station cameras (ZED 2i shoulder, RealSense D405 wrist).
+"""Hand-eye calibration for the station cameras (ZED 2i shoulder; wrist: RealSense D405 or ZED Mini, ``--wrist-camera``).
 
 Frames (DROID convention, real2sim/cameras.md): a "pose" is ``[x, y, z, rx, ry, rz]`` metres / radians with
 ``R = Rz(rz) Ry(ry) Rx(rx)`` (scipy ``R.from_euler("xyz")``, extrinsic). For the wrist camera the pose is
@@ -15,8 +15,11 @@ camera, rectified; D405 colour stream, which is the left imager the depth is ali
 Modes
 -----
 ``--wrist``: board fixed on the table. The arm visits ``--n-poses`` scripted poses over the board (height
-0.25-0.45 m, tilt +-25 deg, yaw +-20 deg), each a slow ``move_ee`` (``--dyn``), pauses, captures a D405 frame and
-the EE pose. ``CharucoDetector`` -> board pose; AX = XB hand-eye (Daniilidis; Tsai and Park reported for
+0.25-0.45 m, tilt +-25 deg, yaw +-20 deg), each a slow ``move_ee`` (``--dyn``), pauses, captures a wrist frame and
+the EE pose. The poses are planned for the CAMERA (looking down at the board centre); with ``--wrist-camera
+zedmini`` the EE poses are derived through the bracket's nominal camera pose (62 mm outboard of the hand, optical
+axis tilted 30 deg toward the fingers, ``ZEDMINI_T_EE_CAM_NOMINAL``), so the board stays centred in the tilted
+camera. The nominal pose only aims the poses; the solution does not depend on it. ``CharucoDetector`` -> board pose; AX = XB hand-eye (Daniilidis; Tsai and Park reported for
 agreement) -> ``T_ee_cam``.
 ``--shoulder``: a single ArUco marker (``--gripper-marker-id``, ``--gripper-marker-mm``) on the gripper, the ZED
 watches the same poses. The marker offset ``T_ee_marker`` is solved (same AX = XB problem) unless
@@ -64,7 +67,9 @@ sys.path.insert(0, REPO)
 from robot import BOARD_TOP_Z, BOARD_XY, HOME_POSE, HOME_Q, ROBOT_IP, WORKSPACE_YAW, FakeRobot, FrankaArm, rot_z  # noqa: E402
 
 ZED_SERIAL = "38898172"            # Stereolabs ZED 2i, shoulder / tabletop
-D405_SERIAL = "412622272773"       # Intel RealSense D405, wrist
+D405_SERIAL = "412622272773"       # Intel RealSense D405, wrist (until 2026-12-03)
+ZEDMINI_SERIAL = "15750990"        # Stereolabs ZED Mini, wrist (real2sim/hardware/zedmini_wrist bracket, from 2026-12-03)
+WRIST_CAMERAS = ("d405", "zedmini")
 BOARD_SQUARES = (4, 3)             # (columns along x, rows along y)
 SQUARE_MM = 50.0
 MARKER_MM = 38.0
@@ -567,11 +572,40 @@ def scripted_poses(center: Sequence[float], n: int = 20, height_m: Tuple[float, 
     return out
 
 
+def zedmini_nominal_T_ee_cam(tilt_deg: float = 30.0, cam_x_m: float = -0.062, cam_z_hand_m: float = 0.0455,
+                             eye_y_m: float = 0.0315) -> np.ndarray:
+    """Nominal pose of the ZED Mini's LEFT eye in the EE frame, from the deployed bracket (pair-centred rev 5:
+    ``bracket.py --lens-centre pair --tilt 30 --cam-x -62 --cam-z 38``, on the hand's -x face). Hand frame: camera
+    body 62 mm outboard (-x), 45.5 mm along z from the flange (38 + the 7.5 mm base ring); the baseline runs along
+    the finger axis (hand y) with the pair centred on the finger plane, so the left eye sits +31.5 mm along y (image
+    right = -y_hand, see wrist_view_sim.camera_quat_wxyz). Optical axis (sin t, 0, cos t): tilted inboard-and-down
+    toward the fingers. OpenCV frame: z = optical axis, x = image right = -y_hand, y = image down. EE = hand +
+    EE_OFFSET_HAND along z. Used to AIM the calibration poses only; the hand-eye solution is independent of it."""
+    t = math.radians(tilt_deg)
+    z = np.array([math.sin(t), 0.0, math.cos(t)])
+    x = np.array([0.0, -1.0, 0.0])
+    y = np.cross(z, x)
+    R = np.column_stack([x, y, z])
+    return make_T(R, [cam_x_m, eye_y_m, cam_z_hand_m - EE_OFFSET_HAND])
+
+
+ZEDMINI_T_EE_CAM_NOMINAL = zedmini_nominal_T_ee_cam()
+
+
+def ee_poses_for_camera(cam_poses: Sequence[np.ndarray], T_ee_cam_nominal: np.ndarray) -> List[np.ndarray]:
+    """EE poses that put the camera (nominally at ``T_ee_cam_nominal`` in the EE frame) at each of ``cam_poses``:
+    ``T_base_ee = T_base_cam T_ee_cam^-1``. scripted_poses() produces frames whose z axis points at the board
+    centre, which is exactly a camera's optical axis (OpenCV), so they serve as camera poses directly."""
+    T_cam_ee = inv_T(T_ee_cam_nominal)
+    return [T @ T_cam_ee for T in cam_poses]
+
+
 # --------------------------------------------------------------------------------------
 # Cameras (real)
 # --------------------------------------------------------------------------------------
 class ZedCamera:
-    """ZED 2i through the ZED SDK: rectified LEFT image and its intrinsics (calibration_parameters.left_cam)."""
+    """A ZED through the ZED SDK (2i shoulder, or the Mini wrist camera by serial): rectified LEFT image and its
+    intrinsics (calibration_parameters.left_cam)."""
 
     def __init__(self, serial: str = ZED_SERIAL, resolution: str = "HD2K", fps: int = 15) -> None:
         import pyzed.sl as sl
@@ -693,16 +727,27 @@ class FakeRig:
     marker_m: float = 0.04
     wrist_size: Tuple[int, int] = (1280, 720)
     shoulder_size: Tuple[int, int] = (2208, 1242)
+    wrist_camera: str = "d405"     # "zedmini": the Mini's nominal bracket pose plus a deliberate offset, 1920x1080, 90 deg HFOV
 
     def __post_init__(self) -> None:
         self.rng = np.random.default_rng(self.seed)
+        if self.wrist_camera not in WRIST_CAMERAS:
+            raise ValueError(f"wrist_camera must be one of {WRIST_CAMERAS}, got {self.wrist_camera!r}")
         # board face-up where the real one is (robot.py BOARD_XY / BOARD_TOP_Z, centre): x along base x,
         # y along base -y, z down; the board origin is its top-left corner
         bw, bh = self.board.size_m
         self.T_base_board = make_T(np.array([[1, 0, 0], [0, -1, 0], [0, 0, -1]], dtype=float),
                                    [BOARD_XY[0] - bw / 2, BOARD_XY[1] + bh / 2, BOARD_TOP_Z])
-        # wrist camera in the EE frame: 6 cm to the side, 15 cm back along the approach axis, looking along it
-        self.T_ee_cam = make_T(rotvec_to_matrix([0.03, -0.05, 0.02]), [0.06, 0.012, -0.153])
+        if self.wrist_camera == "zedmini":
+            # the true camera is NOT where the bracket drawing says: 5 mm / 2.5 deg off the nominal, which the
+            # calibration must recover although the poses were aimed with the nominal
+            dT = make_T(rotvec_to_matrix([0.025, -0.03, 0.015]), [0.004, -0.003, 0.006])
+            self.T_ee_cam = ZEDMINI_T_EE_CAM_NOMINAL @ dT
+            self.wrist_size, wrist_hfov = (1920, 1080), 90.0
+        else:
+            # wrist camera in the EE frame: 6 cm to the side, 15 cm back along the approach axis, looking along it
+            self.T_ee_cam = make_T(rotvec_to_matrix([0.03, -0.05, 0.02]), [0.06, 0.012, -0.153])
+            wrist_hfov = 87.0
         # shoulder camera 0.55 m beyond the board and 0.35 m to its left (workspace frame, i.e. across the table
         # from the base like the real ZED), 0.6 m up, looking 10 cm short of the board centre (OpenCV frame)
         centre = np.array([BOARD_XY[0], BOARD_XY[1], BOARD_TOP_Z])
@@ -719,7 +764,7 @@ class FakeRig:
         mx = np.array([0.0, 0.0, -1.0])
         my = np.array([1.0, 1.0, 0.0]) / math.sqrt(2)
         self.T_ee_marker = make_T(np.column_stack([mx, my, np.cross(mx, my)]), [0.03, -0.03, -0.09])
-        f_w = 0.5 * self.wrist_size[0] / math.tan(math.radians(87 / 2))
+        f_w = 0.5 * self.wrist_size[0] / math.tan(math.radians(wrist_hfov / 2))
         self.K_wrist = np.array([[f_w, 0, self.wrist_size[0] / 2], [0, f_w, self.wrist_size[1] / 2], [0, 0, 1.0]])
         f_s = 0.5 * self.shoulder_size[0] / math.tan(math.radians(110 / 2))
         self.K_shoulder = np.array([[f_s, 0, self.shoulder_size[0] / 2], [0, f_s, self.shoulder_size[1] / 2], [0, 0, 1.0]])
@@ -761,7 +806,8 @@ class FakeRig:
 
 class FakeWristCamera:
     def __init__(self, rig: FakeRig, robot) -> None:
-        self.rig, self.robot, self.serial = rig, robot, D405_SERIAL
+        self.rig, self.robot = rig, robot
+        self.serial = ZEDMINI_SERIAL if rig.wrist_camera == "zedmini" else D405_SERIAL
         self.K, self.dist, self.size = rig.K_wrist, None, rig.wrist_size
 
     def grab(self) -> np.ndarray:
@@ -1193,7 +1239,7 @@ def _report_solutions(sols: Dict[str, np.ndarray], label: str, log) -> None:
     log(f"[calib] solver agreement: max {agr['max_mm']:.2f} mm / {agr['max_deg']:.3f} deg between methods")
 
 
-def calibrate_wrist(samples: List[PoseSample], method: str, log=print) -> Tuple[Result, Dict]:
+def calibrate_wrist(samples: List[PoseSample], method: str, log=print, serial: str = D405_SERIAL) -> Tuple[Result, Dict]:
     ok = [s for s in samples if s.detection.ok]
     rejected = [f"pose {s.index + 1}: {s.detection.reason}" for s in samples if not s.detection.ok]
     T_be = [s.T_base_ee for s in ok]
@@ -1205,7 +1251,7 @@ def calibrate_wrist(samples: List[PoseSample], method: str, log=print) -> Tuple[
     T_bb = [a @ X @ b for a, b in zip(T_be, T_cb)]           # should be one constant: the board in the base
     res = transform_spread(T_bb)
     rms_px = float(np.mean([s.detection.rms_px for s in ok]))
-    r = Result("wrist", "wrist", D405_SERIAL, X, "cam->gripper", res, rms_px, len(ok), len(rejected), rejected,
+    r = Result("wrist", "wrist", serial, X, "cam->gripper", res, rms_px, len(ok), len(rejected), rejected,
                {m: sols[m].tolist() for m in sols}, solver_agreement(sols), method,
                extra=dict(T_base_board=mean_transform(T_bb).tolist(), n_pairs=len(As)))
     return r, sols
@@ -1333,11 +1379,19 @@ def wrist_sim_pose(T_ee_cam: np.ndarray) -> Dict[str, List[float]]:
                 wrist_cam_quat_hand=[float(v) for v in quat_wxyz_from_matrix(R_mj)])
 
 
-def apply_to_sim(calib_path: str, xml_path: str, log=print) -> None:
+def latest_wrist_key(data: Dict[str, Any]) -> Optional[str]:
+    """The wrist entry written most recently (D405 or ZED Mini, by the DROID entry's float timestamp): the sim gets
+    the camera that is on the hand now."""
+    keys = [k for k in (f"{D405_SERIAL}_left", f"{ZEDMINI_SERIAL}_left") if k in data.get("matrices", {})]
+    return max(keys, key=lambda k: float(data.get(k, {}).get("timestamp", 0.0)), default=None)
+
+
+def apply_to_sim(calib_path: str, xml_path: str, log=print, wrist_serial: Optional[str] = None) -> None:
     data = load_calibration(calib_path)
     mats = data.get("matrices", {})
     shoulder = mats.get(f"{ZED_SERIAL}_left")
-    wrist = mats.get(f"{D405_SERIAL}_left")
+    wrist_key = f"{wrist_serial}_left" if wrist_serial else latest_wrist_key(data)
+    wrist = mats.get(wrist_key) if wrist_key else None
     sim = data.setdefault("sim", {})
     if shoulder:
         tag = apply_shoulder_to_scene(xml_path, np.asarray(shoulder["T"], dtype=float))
@@ -1345,7 +1399,11 @@ def apply_to_sim(calib_path: str, xml_path: str, log=print) -> None:
         log(f"[calib] {os.path.relpath(xml_path, REPO)}: {tag}")
     if wrist:
         sim.update(wrist_sim_pose(np.asarray(wrist["T"], dtype=float)))
-        log(f"[calib] sim wrist camera (hand frame): pos={np.round(sim['wrist_cam_pos_hand'], 4).tolist()} "
+        sim["wrist_cam_serial"] = wrist_key.replace("_left", "")
+        intr = wrist.get("intrinsics") or {}
+        if intr.get("K") and intr.get("size"):
+            sim["wrist_cam_fovy_deg"] = math.degrees(2 * math.atan(0.5 * intr["size"][1] / intr["K"][1][1]))
+        log(f"[calib] sim wrist camera {sim['wrist_cam_serial']} (hand frame): pos={np.round(sim['wrist_cam_pos_hand'], 4).tolist()} "
             f"quat={np.round(sim['wrist_cam_quat_hand'], 4).tolist()} (sim/sim_robot.py reads this)")
     sim["applied_at"] = datetime.now().isoformat(timespec="seconds")
     with open(calib_path, "w") as f:
@@ -1461,12 +1519,14 @@ def load_board_pose(spec: Optional[str], default_path: str = BOARD_POSE_PATH) ->
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     mode = ap.add_mutually_exclusive_group()
-    mode.add_argument("--wrist", action="store_true", help="D405 on the gripper vs the board on the table -> T_ee_cam")
+    mode.add_argument("--wrist", action="store_true", help="wrist camera (--wrist-camera) vs the board on the table -> T_ee_cam")
     mode.add_argument("--shoulder", action="store_true", help="ZED vs the marker on the gripper -> T_base_cam")
     mode.add_argument("--shoulder-from-board", action="store_true", help="ZED vs the board at a known base pose -> T_base_cam")
     mode.add_argument("--touch", action="store_true", help="record the board pose from three gripper touches")
     mode.add_argument("--print-board", metavar="PDF", default=None, help="write the board PDF (300 dpi, with the ruler) and exit")
     mode.add_argument("--apply-to-sim-only", action="store_true", help="only apply the stored calibration to the sim scene")
+    ap.add_argument("--wrist-camera", choices=WRIST_CAMERAS, default="d405",
+                    help="--wrist: which camera is on the hand (zedmini = ZED Mini on the rev-5 bracket, poses aimed through its nominal pose)")
     ap.add_argument("--robot-run", action="store_true", help="REQUIRED to connect to the real arm (172.16.0.2)")
     ap.add_argument("--fake", action="store_true", help="synthetic rig: FakeRobot/SimRobot + rendered board, no hardware")
     ap.add_argument("--fake-renderer", choices=("cv2", "mujoco"), default="cv2",
@@ -1530,6 +1590,9 @@ def main(argv=None) -> int:
         ap.error("pick a mode: --wrist, --shoulder, --shoulder-from-board, --touch, --print-board or --apply-to-sim-only")
     if args.robot_run and args.fake:
         ap.error("--fake and --robot-run exclude each other")
+    zedmini = bool(args.wrist and args.wrist_camera == "zedmini")
+    if zedmini and args.fake and args.fake_renderer == "mujoco":
+        ap.error("--wrist-camera zedmini: the MuJoCo rig's wrist camera is still the D405; use the default --fake-renderer cv2")
 
     # -- robot
     rig = None
@@ -1539,7 +1602,8 @@ def main(argv=None) -> int:
         print("[calib] FAKE rig: MuJoCo (SimRobot, board textured into the scene)")
     elif args.fake:
         rig = FakeRig(board, seed=args.fake_seed, noise_px=args.fake_noise_px, ee_noise_mm=args.fake_ee_noise_mm,
-                      marker_id=args.gripper_marker_id, marker_m=args.gripper_marker_mm / 1000.0)
+                      marker_id=args.gripper_marker_id, marker_m=args.gripper_marker_mm / 1000.0,
+                      wrist_camera=args.wrist_camera if args.wrist else "d405")
         robot = FakeRobot(verbose=False).connect()
         print("[calib] FAKE rig: FakeRobot + projective board/marker rendering (no hardware, no GL)")
     elif args.robot_run:
@@ -1561,6 +1625,8 @@ def main(argv=None) -> int:
             camera = rig.camera("wrist" if args.wrist else "shoulder")
         elif rig is not None:
             camera = FakeWristCamera(rig, robot) if args.wrist else FakeShoulderCamera(rig, robot)
+        elif zedmini:
+            camera = ZedCamera(serial=ZEDMINI_SERIAL, resolution=args.zed_resolution)
         elif args.wrist:
             camera = D405Camera()
         else:
@@ -1596,6 +1662,11 @@ def main(argv=None) -> int:
             elif isinstance(rig, MujocoRig):
                 center = (rig.T_base_board @ np.array([*np.array(board.size_m) / 2, 0, 1]))[:3].tolist()
             poses = scripted_poses(center, args.n_poses, (hmin, hmax), args.tilt_deg, lateral_m=args.spread_m)
+            if zedmini:
+                # the scripted frames are CAMERA poses; the EE goes where the tilted, outboard Mini looks at the board
+                poses = ee_poses_for_camera(poses, ZEDMINI_T_EE_CAM_NOMINAL)
+                print("[calib] ZED Mini wrist: EE poses derived through the bracket's nominal camera pose "
+                      f"(cam in EE: {np.round(ZEDMINI_T_EE_CAM_NOMINAL[:3, 3], 4).tolist()}, optical axis 30 deg toward the fingers)")
             if args.robot_run:
                 print(f"[calib] {len(poses)} poses over {np.round(center, 3).tolist()}, heights {hmin}-{hmax} m, tilt +-{args.tilt_deg} deg, "
                       f"dynamics {args.dyn}. The ARM WILL MOVE through them.")
@@ -1635,7 +1706,7 @@ def main(argv=None) -> int:
                 print(f"[calib] FAILED: only {n_ok} usable poses")
                 return 3
             if args.wrist:
-                result, _ = calibrate_wrist(samples, args.method)
+                result, _ = calibrate_wrist(samples, args.method, serial=camera.serial)
             else:
                 offs = None if args.marker_offset is None else pose6_to_T([float(v) for v in re.split(r"[,\s]+", args.marker_offset) if v])
                 result = calibrate_shoulder_marker(samples, args.method, offs)
@@ -1675,7 +1746,7 @@ def main(argv=None) -> int:
     write_calibration(args.out, result, board, note=args.note)
     print(f"[calib] wrote {args.out} ({result.serial}_left)")
     if args.apply_to_sim:
-        apply_to_sim(args.out, args.scene)
+        apply_to_sim(args.out, args.scene, wrist_serial=result.serial if result.camera == "wrist" else None)
     return 0
 
 

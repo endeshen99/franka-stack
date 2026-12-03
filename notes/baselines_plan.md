@@ -626,3 +626,24 @@ open fingers in the bottom corners, scene sharp beyond ~15 cm (`stills/zedmini_s
 - Procedure for the 10-episode set: new cube position each episode, `r` ... `d`, then trigger-home (marks the next
   episode "reset"), `f` for a bad demonstration. Then rent the A100 once: zero-shot baselines on this mount, the
   fine-tunes, and the evaluation in one session.
+
+### 2026-12-03, evening: calibration for the ZED Mini wrist camera
+
+`real2sim/calibrate.py --wrist` only knew the RealSense (opened by serial through pyrealsense2) and planned its poses
+for a camera looking straight down the gripper axis. The ZED Mini sits 62 mm outboard of the hand with its optical
+axis tilted 30 deg toward the fingers, so the same EE poses would have put the board at the edge of or outside the
+Mini's view. Added `--wrist-camera {d405,zedmini}`: the Mini opens through the ZED SDK (serial 15750990, rectified
+left image, like the shoulder camera), the scripted frames are treated as CAMERA poses and the EE poses are derived
+through the bracket's nominal camera pose (`ZEDMINI_T_EE_CAM_NOMINAL`: left eye at (-62, +31.5, 45.5 - 103.4) mm in
+the EE frame, optical axis (sin 30, 0, cos 30)); the solution itself does not depend on the nominal. Consequence:
+the EE leans up to ~55 deg from vertical at the most tilted poses (30 deg bracket + 25 deg scripted) and comes down
+to ~16 cm above the board; the joint planner drops anything unreachable. Result stored under `15750990_left`; the
+`sim` block now records which wrist serial it was built from and the camera's vertical FOV from its intrinsics
+(the sim still uses the fixed 58 deg; the Mini is ~60). Fake rig has the Mini variant (nominal + 5 mm / 2.5 deg
+offset, 1920x1080, 90 deg HFOV): the calibration recovers it to 0.4 mm / 0.03 deg (test).
+
+Station, same evening: `--touch` redone by Ende (edges 199.6 / 149.7 mm, far-x corner 5 mm higher than the other
+two = 1.4 deg apparent board tilt, possibly a shallow touch); caliper on the printed ruler: 99.5 mm, consistent with
+the short edges. Shoulder refresh: `--shoulder-from-board --robot-run --ruler-mm 99.5`. Wrist:
+`--wrist --wrist-camera zedmini --robot-run --ruler-mm 99.5` (20 poses, 20-30 min, E-stop in hand, Desk closed).
+Not needed for the pi05 / GR00T fine-tunes (those learn from images); needed for the LLM/scripted track and the sim.

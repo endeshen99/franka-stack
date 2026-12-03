@@ -349,7 +349,8 @@ aligned to), nothing is estimated. Board: ChArUco 4x3 squares, 50 mm squares, 38
 
 ```bash
 .venv/bin/python real2sim/calibrate.py --print-board board.pdf
-.venv/bin/python real2sim/calibrate.py --wrist --robot-run                 # board on the table; Enter before the first move
+.venv/bin/python real2sim/calibrate.py --wrist --wrist-camera zedmini --robot-run --ruler-mm 99.5   # ZED Mini on the hand (from 2026-12-03); board on the table; Enter before the first move
+.venv/bin/python real2sim/calibrate.py --wrist --robot-run                 # same with the RealSense D405 on the hand
 .venv/bin/python real2sim/calibrate.py --touch --robot-run                 # fingertip to three board corners -> board_pose.json
 .venv/bin/python real2sim/calibrate.py --shoulder-from-board --robot-run   # one ZED frame vs the touched board pose
 .venv/bin/python real2sim/calibrate.py --shoulder --robot-run --gripper-marker-id 7 --gripper-marker-mm 40

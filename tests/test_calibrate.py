@@ -433,3 +433,65 @@ def test_visit_poses_moves_in_joint_space_when_planned_and_recovers_once_on_a_re
     rb = Stub(fail_at=[])
     C.visit_poses(rb, poses, Cam(), nodet, 0.1, 0.0, log=log.append)
     assert [c[0] for c in rb.calls] == ["ee"] * 4
+
+
+# ---------------------------------------------------------------------------------------------
+# ZED Mini wrist camera (rev-5 bracket, 2026-12-03): poses aimed through the nominal camera pose
+# ---------------------------------------------------------------------------------------------
+def test_zedmini_nominal_pose_matches_the_bracket_geometry():
+    T = C.ZEDMINI_T_EE_CAM_NOMINAL
+    assert np.allclose(T[:3, 3], [-0.062, 0.0315, 0.0455 - C.EE_OFFSET_HAND])
+    assert np.allclose(T[:3, 2], [math.sin(math.radians(30)), 0.0, math.cos(math.radians(30))]), "optical axis 30 deg inboard-and-down"
+    assert np.allclose(T[:3, 0], [0.0, -1.0, 0.0]), "image right = -y_hand"
+    assert np.allclose(T[:3, :3] @ T[:3, :3].T, np.eye(3)) and np.linalg.det(T[:3, :3]) > 0
+
+
+def test_ee_poses_for_camera_put_the_nominal_camera_on_the_scripted_frames():
+    centre = [0.5, 0.0, 0.0]
+    cam = C.scripted_poses(centre, 12)
+    ee = C.ee_poses_for_camera(cam, C.ZEDMINI_T_EE_CAM_NOMINAL)
+    for T_cam, T_ee in zip(cam, ee):
+        assert np.allclose(T_ee @ C.ZEDMINI_T_EE_CAM_NOMINAL, T_cam, atol=1e-9)
+        # the camera's optical axis still passes by the board centre (within the deliberate lateral spread)
+        d = np.asarray(centre) - T_cam[:3, 3]
+        miss = np.linalg.norm(d - np.dot(d, T_cam[:3, 2]) * T_cam[:3, 2])
+        assert miss < C.SPREAD_M + 1e-9
+    tilts = [math.degrees(math.acos(-T[2, 2])) for T in ee]
+    assert 50 < max(tilts) < 60, "the EE leans up to the bracket tilt plus the scripted tilt"
+
+
+def test_fake_zedmini_wrist_calibration_recovers_the_offset_camera_and_writes_its_serial(tmp_path):
+    out = str(tmp_path / "calibration.json")
+    rc, log = _run(["--wrist", "--wrist-camera", "zedmini", "--fake", "--n-poses", "14", "--out", out, "--apply-to-sim",
+                    "--scene", str(tmp_path / "no_scene.xml")])
+    assert rc == 0, log
+    assert "ZED Mini wrist: EE poses derived" in log and "poses used 14, rejected 0" in log
+    data = json.load(open(out))
+    key = f"{C.ZEDMINI_SERIAL}_left"
+    assert key in data and f"{C.D405_SERIAL}_left" not in data
+    T = np.asarray(data["matrices"][key]["T"])
+    rig = C.FakeRig(C.Board.scaled(100.0), wrist_camera="zedmini")
+    # the rig's camera is 5 mm / 2.5 deg off the nominal the poses were aimed with; the solution finds the true one
+    assert np.linalg.norm(rig.T_ee_cam[:3, 3] - C.ZEDMINI_T_EE_CAM_NOMINAL[:3, 3]) > 0.004
+    assert np.linalg.norm(T[:3, 3] - rig.T_ee_cam[:3, 3]) < 0.002 and C.rot_angle_deg(T[:3, :3] @ rig.T_ee_cam[:3, :3].T) < 0.2
+    assert data["matrices"][key]["intrinsics"]["size"] == [1920, 1080]
+    sim = data["sim"]
+    assert sim["wrist_cam_serial"] == C.ZEDMINI_SERIAL and 55 < sim["wrist_cam_fovy_deg"] < 65
+    # the sim block follows the camera that is on the hand: a later D405 write would take it back
+    assert C.latest_wrist_key(data) == key
+
+
+def test_apply_to_sim_prefers_the_most_recently_written_wrist_camera(tmp_path):
+    out = str(tmp_path / "calibration.json")
+    assert _run(["--wrist", "--fake", "--n-poses", "10", "--out", out])[0] == 0
+    assert _run(["--wrist", "--wrist-camera", "zedmini", "--fake", "--n-poses", "10", "--out", out])[0] == 0
+    data = json.load(open(out))
+    assert f"{C.D405_SERIAL}_left" in data["matrices"] and f"{C.ZEDMINI_SERIAL}_left" in data["matrices"]
+    assert C.latest_wrist_key(data) == f"{C.ZEDMINI_SERIAL}_left"
+    data[f"{C.D405_SERIAL}_left"]["timestamp"] = 4.0e9
+    assert C.latest_wrist_key(data) == f"{C.D405_SERIAL}_left"
+
+
+def test_zedmini_refuses_the_mujoco_rig():
+    with pytest.raises(SystemExit):
+        _run(["--wrist", "--wrist-camera", "zedmini", "--fake", "--fake-renderer", "mujoco"])
