@@ -565,3 +565,21 @@ Either the mesh is off by ~0.3-0.7 mm or the rev-4 tongue already bottoms out an
 caliper's depth rod on the recess (needs >= 3.2 from the broad face for 5.6, >= 2.8 for 5.2) settles it before the
 reprint. Shoulder camera recalibrated earlier today (board re-taped, --touch, --shoulder-from-board, 0.24 mm).
 Teleop episode e95f recorded, replayed (5.1 mm mean) and converted; both pipelines proven on the arm.
+
+### 2026-12-03, morning: rev 5 settled (left eye centred, tilt 35), DROID mount checked
+
+Ende asked whether rev 4 should stay, since the policies use one eye. Checked against DROID itself: 24 wrist frames
+sampled across `lerobot/droid_100` (AV1; PyAV installed in .venv312 to decode) put the finger midpoint 3-8 % of the
+image width right of centre; rev 4 has 15 %, the pair-centred rev 5 would have had 21 %, the left-eye build 0 %. DROID's
+mount STLs (Ende downloaded them from the shopping list's Drive folder, now `droid_mount/`): a tab bolted to the back
+of the Robotiq 2F-85 (arc r 34.6 about the gripper axis, holes 30.2 apart at r 40.6), Mini channel 75 mm off the axis
+near the flange, broad face tilted 20 deg toward the fingers; the lens position along the finger axis is not
+recoverable from the two loose halves. Decision: rev 5 = left eye on the finger plane (`LENS_CENTRE = "left"`), tilt
+35 deg (Ende: more of the fingers in the image; fingertips at row 246 of 360 by design, DROID's are about two thirds
+down; at 40 the hand body enters the frame), tongue 5.6. STL 69.0 x 128.8 x 63.4, 163 cm3, lowest point 34 mm above
+the fingertips. Before printing: caliper the hand's recess depth (>= 3.2 mm from the broad face for the 5.6 tongue).
+Also this morning: the Mini came back after its cable was reseated (it had re-enumerated at USB 2 only), and two frames
+showed the fingers at the TOP of the image: the camera went into the rev-4 pocket upside down when Ende re-seated it.
+The fingers are rigidly fixed to the camera, so their image position does not depend on the arm pose; fingers at the
+top means a flipped camera. Episode stills, the 12-01 GR00T trial frames and the DROID frames are under
+`data/episodes/ep_20261202_143539_e95f/stills/`, `data/vla_trials_1201/` and `real2sim/hardware/zedmini_wrist/droid_wrist_frames/`.

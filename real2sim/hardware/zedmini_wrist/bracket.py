@@ -31,10 +31,12 @@ MINI_L, MINI_H, MINI_D = 125.2, 26.6, 14.45
 POD_D, POD_H, POD_X = 19.0, 15.8, (-22.75, 40.25)   # lens pods on the front face: diameter, protrusion, centres along X from the body centre
 # The lenses are not centred on the body: the pair's midpoint is 8.75 mm toward the open (USB) end, the left eye
 # 22.75 mm the other way. LENS_CENTRE says which point of the camera sits on the finger plane (block y = 0):
-# "pair" (default since rev 5, 2026-12-02: Ende saw the lenses sit asymmetrically about the gripper on the printed
-# rev 4), "left" (the eye DROID policies see, fingertips centred in its image) or "body" (rev 4 and earlier).
+# "left" (default since rev 5, 2026-12-03: the eye DROID policies see sits on the finger plane, fingertips centred in
+# its image; DROID's own wrist frames have the finger midpoint 3-8 % of the width right of centre, rev 4 had 15 %),
+# "pair" (the stereo pair straddles the finger plane; symmetric to look at, but the left image is worse: 21 %) or
+# "body" (rev 4 and earlier: Ende saw the lenses sit asymmetrically about the gripper on the print).
 LENS_MID_X = (POD_X[0] + POD_X[1]) / 2
-LENS_CENTRE = "pair"
+LENS_CENTRE = "left"
 LENS_SHIFT = {"pair": LENS_MID_X, "left": POD_X[0], "body": 0.0}   # local X of the point that goes on the finger plane
 CLEAR = 0.3                                   # pocket clearance per side
 BACK, END_WALL, TOP_WALL = 5.0, 3.0, 4.0      # cradle walls: behind the camera, at its closed end, along its long edges
@@ -158,9 +160,11 @@ def report(tilt_deg, cam_x, cam_z):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--tilt", type=float, default=30.0,
+    ap.add_argument("--tilt", type=float, default=35.0,
                     help="optical axis from the approach axis toward the gripper axis [deg]. 25 until 2026-12-02 (fingertips at "
-                         "row 306 of 360); 30 puts them at row 275 with an object 5 cm beyond them at the image centre")
+                         "row 306 of 360); 30 put them at row 275 (measured 270 on the rev-4 print) with an object 5 cm beyond them at the "
+                         "image centre; 35 since rev 5 (2026-12-03, Ende: more of the fingers in the image, as in DROID's frames): row 246, "
+                         "object 3 cm beyond the tips at the centre; at 40 the hand body enters the frame")
     ap.add_argument("--cam-x", type=float, default=-62.0)
     ap.add_argument("--cam-z", type=float, default=38.0,
                     help="camera centre along the hand axis, block frame (hand z = this + 7.5). 18 until 2026-12-02; "
