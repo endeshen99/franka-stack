@@ -737,3 +737,12 @@ raises if the deprecated LEROBOT_HOME is set (only HF_LEROBOT_HOME).
   steps. Served on :8000 by the queue (`serve` tmux) in place of the baseline; this is the checkpoint for today's trials.
   The complete 2000-step comparison, replay error at the final checkpoint: F 0.94 < baseline-at-2000 1.17 < C 1.32 <
   D 1.40 < B 1.42 < E 1.75 (zero-shot 17.97).
+- First takeover trial on the arm (ep_20261204_100511_0cd5, F 1999, replan 4, headset yaw -43): seven takeovers, 630 human
+  steps of 5433. Policy reached above the cube by 26 s but 25 cm high (as in the plain trial, ep_..._094912: hovered at
+  z 0.25-0.28 and crept forward past x 0.53, never descended, gripper never closed); human brought it down; policy
+  lingered at grasp height for 20 s without closing; human grasped (73 s); policy carried the cube to the tape by itself
+  (76-145 s, y -0.03 -> +0.24); human lowered and released (150 s); policy lifted away toward home. Policy drift mode:
+  wrist tilt grows 5 -> 33 deg and j6 goes to 202 deg (demos: tilt <= 5 deg, j6 <= 167): past the j6 = 180 singularity.
+  Two fixes: 4-DOF takeover now holds the arm's orientation at each grip instead of the session's first (the snap back
+  to vertical was felt as uncommanded motion; 6-DOF takeover is the way to untwist), and the alignment check corrects a
+  yaw >= 25 deg even when the moves pass (43 deg had passed; the arm moved diagonally under the hand).

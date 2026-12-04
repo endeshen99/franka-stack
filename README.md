@@ -345,7 +345,12 @@ clutch as the gate (RaC, Sirius and LeRobot's HIL-SERL all use the same shape); 
 segments, not on the policy's own frames: `episodes_to_lerobot.py --frames human` cuts each takeover (>= 1 s) out
 as its own dataset episode and converts episodes without a takeover whole. Protocol at the arm: let the policy
 run; the moment it heads off, squeeze, first bring the arm back onto the demonstrated path (recovery), then
-carry the motion forward (correction), release, repeat; click the joystick to end a trial early.
+carry the motion forward (correction), release, repeat; click the joystick to end a trial early. In 4-DOF the
+orientation held while you drive is the arm's at the moment you gripped (the policy tilts the wrist; standalone
+teleop's hold of the session's first latch would snap it back to vertical on every grip); `--takeover-dof 6` lets
+you untwist it. Run `scripts/quest_awake.sh` first (a sleeping headset delivers no grip at all) and the alignment
+check once per session against the fake robot (`teleop.py --dry-run --duration 5`); a yawed headset frame goes to
+the server as `--headset-yaw <deg>` (2026-12-04: -43).
 
 ```bash
 # station, terminal 1: the arm + cameras + the Quest (adb over USB, or --quest-ip); --takeover-dof 6 for orientation

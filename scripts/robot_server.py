@@ -734,12 +734,16 @@ class Takeover:
     between client control and human control, the joystick click asks the client to end the trial.
 
     The teleop runs with ``release_mode="free"`` (a released grip commands nothing: the policy resumes at once),
-    ``gripper_needs_clutch`` (A/B only while the grip is held) and no trigger-home. Its servo commands take the
+    ``gripper_needs_clutch`` (A/B only while the grip is held), ``orientation_hold="latch"`` (4-DOF: the orientation
+    held is the arm's at each grip, not the session's first; a policy tilts the wrist, and 2026-12-04 the snap back
+    to vertical on every grip was felt as uncommanded motion) and no trigger-home. ``--takeover-dof 6`` lets the
+    human untwist the wrist, which 4-DOF cannot. Its servo commands take the
     GuardedRobot's lock, so a client command and a human command never reach the arm at the same instant."""
 
     def __init__(self, guarded: GuardedRobot, controller, cfg, log_path: Optional[str] = None) -> None:
         import teleop as T
         cfg.release_mode, cfg.gripper_needs_clutch, cfg.home_hold_s = "free", True, 0.0
+        cfg.orientation_hold = "latch"     # 4-DOF: keep the orientation the policy left, no snap back to the home pose
         logger = T.TeleopLogger(log_path) if log_path else None
         self.guarded, self.cfg = guarded, cfg
         self.tp = T.Teleop(guarded.robot, controller, cfg, verbose=False, logger=logger, recorder=guarded.recorder)

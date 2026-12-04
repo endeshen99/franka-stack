@@ -562,3 +562,24 @@ def test_dof6_still_latches_the_actual_orientation():
     _sag(robot, 5.0)
     engage(ctrl, tp)
     assert rot_err_deg(tp.s.ref_ee, robot.get_state()["ee_pose"]) < 1e-9
+
+
+def test_alignment_corrects_a_yaw_that_still_passes_the_dominant_axis_test():
+    """2026-12-04: a 43 deg yawed frame passed all three moves (forward = equal parts +x and +y) and the arm then moved
+    diagonally under the hand; a rotation of YAW_CORRECT_DEG or more is corrected whether or not the moves passed."""
+    robot = FakeRobot(verbose=False).connect()
+    ctrl = T.ScriptedCheckController(reaction_s=0.1, axis_map=T.BESIDE_AXIS_MAP, frame_yaw_deg=40.0)
+    tp = T.Teleop(robot, ctrl, T.TeleopConfig(axis_map=T.BESIDE_AXIS_MAP, input_hz=120.0), verbose=False)
+    T.AlignmentCheck.COUNTDOWN_S = 0.0
+    tp.start()
+    try:
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            chk = T.AlignmentCheck(tp, timeout=6.0, attempts=1)
+            ok = chk.run()
+    finally:
+        tp.shutdown()
+    out = buf.getvalue()
+    assert ok, out
+    assert chk.yaw_applied_deg is not None and abs(chk.yaw_applied_deg + 40.0) < 3.0, out
+    assert abs(math.degrees(tp.cfg.headset_yaw) + 40.0) < 3.0 and out.count("ALIGNMENT CHECK") == 2

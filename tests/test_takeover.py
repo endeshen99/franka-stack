@@ -237,3 +237,32 @@ def test_embodiment_swallows_the_stale_chunk_around_a_takeover_and_ends_on_the_j
     link.operator_stop = True
     r = emb.step(act(0.53))
     assert r.truncated and r.termination_reason == "operator_stop" and "stop" in link.calls
+
+
+def test_takeover_latch_keeps_the_orientation_the_policy_left(tmp_path):
+    """4-DOF takeover: the held orientation is the arm's at the grip, not the session's first latch (home)."""
+    g, rec, hand, tk = _server(tmp_path)
+    try:
+        assert tk.cfg.orientation_hold == "latch"
+        hand.grip = True
+        _wait(lambda: g.state()["takeover"], msg="first takeover (home orientation)")
+        hand.grip = False
+        _wait(lambda: not g.state()["takeover"], msg="hand-back")
+        # the policy tilts the hand 15 deg about y, then the human grips again
+        from robot import HOME_POSE, rotvec_to_matrix
+        T_ = HOME_POSE.copy()
+        T_[:3, :3] = rotvec_to_matrix(np.array([0.0, np.radians(15.0), 0.0])) @ T_[:3, :3]
+        g.robot.servo(T_)
+        time.sleep(0.05)
+        R_before = np.asarray(g.robot.get_state()["ee_pose"])[:3, :3].copy()
+        hand.grip = True
+        _wait(lambda: g.state()["takeover"], msg="second takeover")
+        time.sleep(0.3)
+        R_after = np.asarray(g.robot.get_state()["ee_pose"])[:3, :3]
+        angle = np.degrees(np.arccos(np.clip((np.trace(R_after @ R_before.T) - 1) / 2, -1, 1)))
+        assert angle < 1.0, f"the grip rotated the hand by {angle:.1f} deg (snap back to the session's first latch)"
+        assert np.allclose(tk.tp.s.hold_R, R_before, atol=1e-6)
+        hand.grip = False
+        _wait(lambda: not g.state()["takeover"], msg="hand-back 2")
+    finally:
+        tk.stop()

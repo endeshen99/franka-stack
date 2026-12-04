@@ -678,6 +678,10 @@ class TeleopConfig:
     release_mode: str = "hold"         # grip released: "hold" serves the frozen target through the leashes until the next
                                        # latch (standalone teleop); "free" commands nothing (takeover mode: the policy resumes)
     gripper_needs_clutch: bool = False # A/B act only while the grip is held (takeover mode: the policy owns the fingers otherwise)
+    orientation_hold: str = "session"  # dof 4: the held orientation is the session's first latch ("session": the home pose,
+                                       # the impedance sag is corrected on every re-grip) or the arm's orientation at EVERY
+                                       # latch ("latch": takeover mode, where a policy has moved the wrist since home and a
+                                       # snap back to vertical on the grip is a motion the hand never commanded)
 
 
 @dataclass
@@ -817,8 +821,8 @@ class Teleop:
         if self.s.target is not None:
             self.s.last_latch_jump_m = float(np.linalg.norm(self.s.target[:3, 3] - actual[:3, 3]))
         if self.cfg.dof == 4:
-            if self.s.hold_R is None:
-                self.s.hold_R = actual[:3, :3].copy()           # first latch: hold this orientation for the session
+            if self.s.hold_R is None or self.cfg.orientation_hold == "latch":
+                self.s.hold_R = actual[:3, :3].copy()           # first latch (or every latch): hold this orientation
             actual_held = actual.copy()
             actual_held[:3, :3] = self.s.hold_R                 # re-take the position only; the sag is corrected
             self.s.ref_ee = actual_held
@@ -2123,6 +2127,8 @@ class AlignmentCheck:
     REST_WAIT_S = 5.0        # measured from mid-move (or from the end of it, and then nothing registers after GO)
     ATTEMPTS = 3             # a failed or timed-out move is simply redone; only the last attempt counts
     YAW_MIN_DEG = 10.0       # a smaller rotation of the horizontal axes is operator wobble, not a yawed headset frame
+    YAW_CORRECT_DEG = 25.0   # a rotation this large is corrected even when every move still passed the dominant-axis
+                             # test (2026-12-04: a 43 deg yawed frame passed with forward = equal parts +x and +y)
     YAW_AGREE_DEG = 25.0     # forward and left must imply the same yaw within this
 
     def __init__(self, tp: Teleop, timeout: float = 30.0, attempts: Optional[int] = None, auto_yaw: bool = True) -> None:
@@ -2242,11 +2248,11 @@ class AlignmentCheck:
 
     def run(self) -> bool:
         ok = self._run_once()
-        if ok or not self.auto_yaw or self.yaw_applied_deg is not None:
+        if not self.auto_yaw or self.yaw_applied_deg is not None:
             return ok
         yaw = self.estimate_frame_yaw()
-        if yaw is None:
-            return False
+        if yaw is None or (ok and abs(yaw) < math.radians(self.YAW_CORRECT_DEG)):
+            return ok
         tp = self.tp
         up_ok = len(self.results) == 3 and self.results[2].passed is True
         print(f"[teleop] forward and left both came out rotated by {math.degrees(yaw):+.0f} deg about the vertical"
