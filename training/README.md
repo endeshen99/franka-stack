@@ -84,6 +84,34 @@ plugins against the real robot: zero-shot pi05_droid and GR00T-N1.7-DROID first 
 each fine-tune; cube at the training spot for the first set, then displaced 5-10 cm to see whether 13 episodes at
 one position generalise at all (expectation: not much; the next recording batch should vary the cube position).
 
+## 6. Offline replay metric and the experiment variants
+
+The training loss says little about the fit (pi05's flow-matching loss reached 0.004 while the sampled chunks were
+still worse than predicting no motion). `training/openpi/eval_offline.py` samples a chunk on recorded frames and
+compares it with the recorded actions: the joint displacement after the executed steps (8 at 15 Hz, 3 at 5 Hz), its
+direction, and the gripper. `training/openpi/run_eval_offline.sh <step> [args]` wraps it (`CONFIG=`, `EXP=`, `CKPT=`
+for a checkpoint outside the exp tree such as the zero-shot base). GR00T checkpoints go through NVIDIA's
+`open_loop_eval.py` via `training/gr00t/run_eval_offline.sh <checkpoint-dir> <dataset-dir>` (MSE/MAE over the 17-D
+action; comparable between GR00T runs only).
+
+Dataset variants (all from the same 13 episodes, `scripts/episodes_to_lerobot.py ... --episode <dir>` x13):
+
+| dataset | flags | for |
+|---|---|---|
+| `cube_v1` | `--fps 15 --trim-idle --only-success` | baseline, D |
+| `cube_v1_5hz` | `--fps 5 ...` | B (velocities 3x larger, DROID units still) |
+| `cube_v1_abs` | `--fps 15 --action joint_position ...` | C (absolute targets; own norm stats, `NORM_STATS=1`) |
+| `cube_v1_gr00t` / `cube_v1_gr00t_5hz` | `--layout gr00t-droid [--fps 5]` | A1/A3, A2 |
+
+pi05 configs (`training/openpi/franka_cube_configs.py`): `pi05_franka_cube_{lora,d,5hz,5hz_d,abs,abs_d}`. The `_d`
+recipe freezes the image encoder, keeps LoRA on the LLM and trains the action expert in full (openpi's LoRA default
+trains the image encoder in full and LoRA elsewhere). Serving an `abs` checkpoint needs the bench adapter told the
+actions are positions (`-P actions_are_velocity=false`); a 5 Hz checkpoint needs the control rate and scale changed
+on the bench side (not done yet).
+
+`training/overnight_queue.sh` runs D, A1, B, C, A3, A2 back to back in tmux, evaluates each, and serves the best pi05;
+`~/queue/summary.txt` and `~/queue/results.tsv` on the box hold the outcome.
+
 ## Known gaps
 
 - The GR00T flag spelling (hyphen vs underscore) follows the N1.7 docs; `--help` settles it if tyro rejects one.

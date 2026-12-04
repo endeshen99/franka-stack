@@ -11,12 +11,13 @@ FS=${FS:-$HOME/franka-pour-over}
 GROOT=${GROOT:-$FS/Isaac-GR00T}
 DATASETS=${DATASETS:-$FS/datasets}
 DATASET=${DATASET:-cube_v1_gr00t}
-EXP=${1:-${EXP:-cube_v1_$(date +%m%d)}}
+EXP=${1:-${EXP:-cube_v1_$(date +%m%d)}}; [ $# -ge 1 ] && shift     # remaining args go to launch_finetune.py
 TAG=oxe_droid_relative_eef_relative_joint          # the N1.7-DROID checkpoint's embodiment: eef_9d / gripper_position / joint_position
 BASE=${BASE:-nvidia/GR00T-N1.7-DROID}
 OUTROOT=${OUTROOT:-$FS/checkpoints/gr00t}; OUT=$OUTROOT/$EXP   # the launcher writes to <output-dir>/<experiment-name>
 GBS=${GBS:-16}; ACC=${ACC:-2}                      # effective batch 32; 40 GB: try GBS=8 ACC=4 on OOM
 STEPS=${STEPS:-3000}; SAVE=${SAVE:-500}                 # STEPS=20 SAVE=10 for a smoke test
+LLM_FLAG=--no-tune-llm; [ -n "${TUNE_LLM:-}" ] && LLM_FLAG=--tune-llm   # TUNE_LLM=1: train the 1.7B language model too (GBS=8 ACC=4)
 [ -f "$FS/env.sh" ] && source "$FS/env.sh"
 export UV_PROJECT_ENVIRONMENT=${UV_PROJECT_ENVIRONMENT:-$HOME/venvs/groot}
 [ -x "$UV_PROJECT_ENVIRONMENT/bin/python" ] || { echo "no venv at $UV_PROJECT_ENVIRONMENT; build it like serve_groot.sh (uv sync --python 3.12)"; exit 1; }
@@ -43,6 +44,6 @@ uv run python gr00t/experiment/launch_finetune.py \
   --max-steps "$STEPS" --save-steps "$SAVE" --save-total-limit 6 \
   --learning-rate 1e-4 --warmup-ratio 0.05 --weight-decay 1e-5 \
   --num-gpus 1 --dataloader-num-workers 4 \
-  --tune-projector --tune-diffusion-model --no-tune-llm --no-tune-visual \
+  --tune-projector --tune-diffusion-model "$LLM_FLAG" --no-tune-visual "$@" \
   2>&1 | tee "$OUT/train.log"
 echo "=== done. serve the last checkpoint with serve_groot.sh pointed at: $(ls -d "$OUT"/checkpoint-* 2>/dev/null | sort -V | tail -1)"

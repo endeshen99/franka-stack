@@ -36,44 +36,80 @@ class FrankaCubeDataConfig(DataConfigFactory):
         )
 
 
-# LoRA on both the PaliGemma backbone and the action expert (openpi's low-memory recipe), starting from pi05-DROID
-# and REUSING its DROID norm stats (asset_id "droid" from the pi05_droid checkpoint): our actions are already in
-# DROID's normalised joint-velocity space, so the pretrained action scale is kept. action_horizon 15 as served.
+# Freeze recipes, starting from pi05-DROID:
+#   "openpi": openpi's LoRA default = PaliGemma LLM frozen with LoRA, action expert frozen with LoRA, and the SigLIP image
+#             encoder trained in FULL (get_freeze_filter only covers ".*llm.*"); what the 2026-12-04 baseline ran.
+#   "d":      the transfer-learning order: image encoder frozen, LLM LoRA, action expert trained in full (gemma_300m).
+# Norm stats: "droid" reuses pi05-DROID's (our velocity actions are in its units); own stats (AssetsConfig()) are
+# computed by scripts/compute_norm_stats.py --config-name <name> and are REQUIRED for absolute joint targets.
 _FRANKA_CUBE_LORA_MODEL = pi0_config.Pi0Config(
     pi05=True, action_dim=32, action_horizon=15,
     paligemma_variant="gemma_2b_lora", action_expert_variant="gemma_300m_lora",
 )
-_FRANKA_CUBE_DATA = FrankaCubeDataConfig(
-    repo_id="ende/franka_cube_v1",                      # $LEROBOT_HOME/ende/franka_cube_v1 on the training box
-    base_config=DataConfig(prompt_from_task=True, action_sequence_keys=("action",)),   # our column is "action"
-    assets=AssetsConfig(assets_dir="gs://openpi-assets/checkpoints/pi05_droid/assets", asset_id="droid"),
+_FRANKA_CUBE_D_MODEL = pi0_config.Pi0Config(
+    pi05=True, action_dim=32, action_horizon=15,
+    paligemma_variant="gemma_2b_lora", action_expert_variant="gemma_300m",
 )
-_FRANKA_CUBE_CONFIGS = [
-    TrainConfig(
-        name="pi05_franka_cube_lora",
-        model=_FRANKA_CUBE_LORA_MODEL,
-        data=_FRANKA_CUBE_DATA,
-        weight_loader=weight_loaders.CheckpointWeightLoader("gs://openpi-assets/checkpoints/pi05_droid/params"),
-        freeze_filter=_FRANKA_CUBE_LORA_MODEL.get_freeze_filter(),
+_DROID_ASSETS = AssetsConfig(assets_dir="gs://openpi-assets/checkpoints/pi05_droid/assets", asset_id="droid")
+_PI05_DROID_WEIGHTS = "gs://openpi-assets/checkpoints/pi05_droid/params"
+
+
+def _franka_cube_config(name: str, dataset: str, *, freeze: str = "openpi", own_stats: bool = False,
+                        steps: int = 2_000, batch_size: int = 32) -> TrainConfig:
+    """One fine-tuning config per (dataset, freeze recipe, norm stats). repo_id ende/franka_<dataset> is the symlink
+    finetune_pi05.sh makes under $HF_LEROBOT_HOME/ende/ for $DATASET."""
+    if freeze == "d":
+        model = _FRANKA_CUBE_D_MODEL
+        freeze_filter = nnx.Any(model.get_freeze_filter(), nnx.PathContains("img"))   # + freeze the image encoder
+    elif freeze == "openpi":
+        model = _FRANKA_CUBE_LORA_MODEL
+        freeze_filter = model.get_freeze_filter()
+    else:
+        raise ValueError(f"unknown freeze recipe {freeze!r}")
+    return TrainConfig(
+        name=name,
+        model=model,
+        data=FrankaCubeDataConfig(
+            repo_id=f"ende/franka_{dataset}",
+            base_config=DataConfig(prompt_from_task=True, action_sequence_keys=("action",)),   # our column is "action"
+            assets=AssetsConfig() if own_stats else _DROID_ASSETS,
+        ),
+        weight_loader=weight_loaders.CheckpointWeightLoader(_PI05_DROID_WEIGHTS),
+        freeze_filter=freeze_filter,
         ema_decay=None,                                  # off for LoRA (openpi's recipe)
         # schedule of Ende's pi05_libero_lora_moka (endeshen99/openpi, ~10 trajectories): openpi's default warms up
-        # for 1000 steps and decays over 30k, which does not fit a 3000-step run
-        lr_schedule=_optimizer.CosineDecaySchedule(warmup_steps=100, peak_lr=1.25e-5, decay_steps=3_000, decay_lr=1.25e-6),
+        # for 1000 steps and decays over 30k, which does not fit a short run
+        lr_schedule=_optimizer.CosineDecaySchedule(warmup_steps=100, peak_lr=1.25e-5, decay_steps=steps, decay_lr=1.25e-6),
         optimizer=_optimizer.AdamW(clip_gradient_norm=1.0),
-        num_train_steps=3_000,                           # 13 episodes / 4550 frames: ~21 epochs at batch 32
-        batch_size=32,
+        num_train_steps=steps,
+        batch_size=batch_size,
         log_interval=50,
         save_interval=500,
         keep_period=500,
         num_workers=4,
         wandb_enabled=False,
-    ),
+    )
+
+
+_FRANKA_CUBE_CONFIGS = [
+    # the 2026-12-04 baseline: 15 Hz DROID velocities, openpi freeze default, DROID stats, 3000 steps
+    _franka_cube_config("pi05_franka_cube_lora", "cube_v1", steps=3_000),
+    # D: freeze order fixed (image encoder frozen, LLM LoRA, action expert full), same data
+    _franka_cube_config("pi05_franka_cube_d", "cube_v1", freeze="d"),
+    # B: 5 Hz velocities (every third frame; DROID units and stats still apply, the velocities are 3x larger)
+    _franka_cube_config("pi05_franka_cube_5hz", "cube_v1_5hz"),
+    _franka_cube_config("pi05_franka_cube_5hz_d", "cube_v1_5hz", freeze="d"),
+    # C: absolute joint targets (q[t+1]) with own norm stats
+    _franka_cube_config("pi05_franka_cube_abs", "cube_v1_abs", own_stats=True),
+    _franka_cube_config("pi05_franka_cube_abs_d", "cube_v1_abs", freeze="d", own_stats=True),
     TrainConfig(
         # the same data path without LoRA (full fine-tune of pi05-DROID): needs the 80 GB card or fsdp
         name="pi05_franka_cube_full",
         model=pi0_config.Pi0Config(pi05=True, action_dim=32, action_horizon=15),
-        data=_FRANKA_CUBE_DATA,
-        weight_loader=weight_loaders.CheckpointWeightLoader("gs://openpi-assets/checkpoints/pi05_droid/params"),
+        data=FrankaCubeDataConfig(repo_id="ende/franka_cube_v1",
+                                  base_config=DataConfig(prompt_from_task=True, action_sequence_keys=("action",)),
+                                  assets=_DROID_ASSETS),
+        weight_loader=weight_loaders.CheckpointWeightLoader(_PI05_DROID_WEIGHTS),
         num_train_steps=3_000,
         batch_size=32,
         log_interval=50,

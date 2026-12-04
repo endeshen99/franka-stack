@@ -9,4 +9,5 @@ export UV_PROJECT_ENVIRONMENT=${UV_PROJECT_ENVIRONMENT:-$HOME/venvs/openpi} GIT_
 unset LEROBOT_HOME
 config=${CONFIG:-pi05_franka_cube_lora}; exp=${EXP:-cube_v1_lora}
 cd "$FS/openpi"
-exec uv run python "$(dirname "$(readlink -f "$0")")/eval_offline.py" --config "$config" --ckpt "checkpoints/$config/$exp/$step" "$@"
+ckpt=${CKPT:-checkpoints/$config/$exp/$step}            # CKPT=<dir> for a checkpoint outside the exp tree (e.g. the zero-shot base)
+exec uv run python "$(dirname "$(readlink -f "$0")")/eval_offline.py" --config "$config" --ckpt "$ckpt" "$@"

@@ -30,6 +30,7 @@ def main() -> int:
     ap.add_argument("--exec-steps", type=int, default=8, help="steps executed before the next replan (adapter: 8)")
     ap.add_argument("--vel-scale", type=float, default=0.2, help="rad per step per unit of DROID velocity (adapter)")
     ap.add_argument("--cpu", action="store_true")
+    ap.add_argument("--absolute", action="store_true", help="the action column holds absolute joint targets (q[t+1]), not DROID velocities")
     a = ap.parse_args()
     if a.cpu:
         os.environ["JAX_PLATFORMS"] = "cpu"
@@ -53,7 +54,8 @@ def main() -> int:
     episodes = sorted(set(int(e) for e in ep_col))
     if a.episodes:
         episodes = [int(e) for e in a.episodes.split(",")]
-    print(f"config {a.config}, checkpoint {a.ckpt}, horizon {H}, episodes {episodes}, {a.frames_per_episode} frames each")
+    print(f"config {a.config}, checkpoint {a.ckpt}, horizon {H}, episodes {episodes}, {a.frames_per_episode} frames each, "
+          f"{'absolute targets' if a.absolute else f'velocities x {a.vel_scale}'}, {a.exec_steps} executed steps")
     policy = _pc.create_trained_policy(cfg, a.ckpt, repack_transforms=dc.repack_transforms)
 
     rows = []
@@ -68,11 +70,18 @@ def main() -> int:
             out = policy.infer(obs)
             pred = np.asarray(out["actions"], dtype=np.float64)[:H, :8]
             k = a.exec_steps
-            step_err = np.abs(pred[:, :7] - gt[:, :7]).mean() * a.vel_scale
-            disp_err = np.abs(a.vel_scale * (pred[:k, :7].sum(0) - gt[:k, :7].sum(0)))     # rad over the executed steps
-            disp_zero = np.abs(a.vel_scale * gt[:k, :7].sum(0))                            # zero-motion baseline
+            q = np.asarray(item["observation.joint_position"], dtype=np.float64).reshape(-1)[:7]
+            # cumulative joint displacement after each step, in rad, for both conventions
+            if a.absolute:
+                disp_p, disp_g = pred[:, :7] - q, gt[:, :7] - q
+            else:
+                disp_p, disp_g = a.vel_scale * np.cumsum(pred[:, :7], axis=0), a.vel_scale * np.cumsum(gt[:, :7], axis=0)
+            inc_p, inc_g = np.diff(disp_p, axis=0, prepend=0.0), np.diff(disp_g, axis=0, prepend=0.0)
+            step_err = np.abs(inc_p - inc_g).mean()                                    # rad per step
+            disp_err = np.abs(disp_p[k - 1] - disp_g[k - 1])                               # rad over the executed steps
+            disp_zero = np.abs(disp_g[k - 1])                                             # zero-motion baseline
             grip_err = np.abs(pred[:k, 7] - gt[:k, 7]).mean()
-            cos = float(np.dot(pred[:k, :7].sum(0), gt[:k, :7].sum(0)) / (np.linalg.norm(pred[:k, :7].sum(0)) * np.linalg.norm(gt[:k, :7].sum(0)) + 1e-9))
+            cos = float(np.dot(disp_p[k - 1], disp_g[k - 1]) / (np.linalg.norm(disp_p[k - 1]) * np.linalg.norm(disp_g[k - 1]) + 1e-9))
             rows.append((e, int(i) - int(idx[0]), step_err, disp_err.mean(), disp_err.max(), disp_zero.mean(), grip_err, cos))
             print(f"ep {e:2d} f {int(i) - int(idx[0]):4d}: step err {np.degrees(step_err):5.2f} deg/step | {k}-step displacement err mean {np.degrees(disp_err.mean()):5.2f} "
                   f"max {np.degrees(disp_err.max()):5.2f} deg (zero-motion {np.degrees(disp_zero.mean()):5.2f}) | direction cos {cos:+.2f} | gripper err {grip_err:.2f}", flush=True)
