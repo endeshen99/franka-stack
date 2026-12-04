@@ -21,7 +21,7 @@ until grep -q "ready on" "$OUT/server.log"; do sleep 1; if ! kill -0 $SERVER 2>/
 sleep 5
 .venv312/bin/inspect-robots run --task cube_pick -T trials="$N" -T scorer=auto -T jitter_m=0.02 \
   --policy openpi -P port="$PORT" -P replan_interval=4 --embodiment franka_joint -E backend=sim -E attended=false \
-  -E record=simcorr -E camera_names=exterior_cam,wrist_cam -E wrist_size=640x360 -E wall_seconds=120 \
+  -E record=simcorr -E camera_names=exterior_cam,wrist_cam -E wrist_size=640x360 -E wall_seconds=160 \
   --no-prompt --log-dir logs/bench/sim_corrections 2>&1 | grep -E "placed|outcome|log:|Error|Traceback" || true
 kill $SERVER 2>/dev/null || true; wait $SERVER 2>/dev/null || true
 echo "expert summary:"; grep -c "correction .* ok" "$OUT/server.log" | sed 's/^/  ok: /'; grep -c "FAILED" "$OUT/server.log" | sed 's/^/  failed: /'

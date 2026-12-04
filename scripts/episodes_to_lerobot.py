@@ -2,6 +2,7 @@
 
     .venv312/bin/python scripts/episodes_to_lerobot.py data/episodes --out data/lerobot/pour_over \
         [--fps 15] [--trim-idle] [--only-success] [--action droid_velocity|joint_position] [--gr00t]
+        [--windows data/phases/cube_v1.json [--window-stride 0.5] [--window-reach 2.0]]
 
 Output (LeRobot ``codebase_version`` v2.1, the format openpi's pinned lerobot and Isaac-GR00T read)::
 
@@ -216,13 +217,30 @@ def episode_frames(ep: Dict[str, Any], idx: np.ndarray, fps: float, action_kind:
 # ------------------------------------------------------------------------------------------
 # video
 # ------------------------------------------------------------------------------------------
+_FRAME_CACHE: Dict[str, Dict[int, np.ndarray]] = {}       # the last decoded source per camera file name
+
+
+def decoded_frames(src_avi: str, idx: np.ndarray) -> List[np.ndarray]:
+    """Frames ``idx`` of the AVI, decoded once per source: the phase windows and correction segments of an episode
+    re-read the same video dozens of times, so the frames of the latest source (per camera) stay in memory."""
+    wanted = [int(i) for i in idx]
+    key = os.path.basename(src_avi)
+    cache = _FRAME_CACHE.get(key)
+    if cache is None or cache.get("_src") != src_avi or any(i not in cache for i in wanted):
+        want = set(wanted)
+        cache = {i: f for i, f in enumerate(read_video(src_avi)) if i in want or i <= max(wanted)}
+        cache["_src"] = src_avi  # type: ignore[assignment]
+        _FRAME_CACHE[key] = cache
+    try:
+        return [cache[i] for i in wanted]
+    except KeyError:
+        raise RuntimeError(f"{src_avi}: wanted {len(wanted)} frames, the video has fewer") from None
+
+
 def write_video(src_avi: str, idx: np.ndarray, dst_mp4: str, fps: float, use_ffmpeg: bool) -> Tuple[int, int, int]:
     """Pick frames ``idx`` of the recorded AVI into an MP4 at ``fps``; returns (n_frames, width, height)."""
     import cv2
-    wanted = set(int(i) for i in idx)
-    frames = [f for i, f in enumerate(read_video(src_avi)) if i in wanted]
-    if len(frames) != len(wanted):
-        raise RuntimeError(f"{src_avi}: wanted {len(wanted)} frames, the video has only {len(frames)} of them")
+    frames = decoded_frames(src_avi, np.unique(np.asarray(idx, dtype=int)))
     h, w = frames[0].shape[:2]
     os.makedirs(os.path.dirname(dst_mp4), exist_ok=True)
     if use_ffmpeg and shutil.which("ffmpeg"):
@@ -248,13 +266,8 @@ def write_video(src_avi: str, idx: np.ndarray, dst_mp4: str, fps: float, use_ffm
 
 def image_stats(src_avi: str, idx: np.ndarray, max_frames: int = 20) -> Dict[str, Any]:
     """Per-channel mean/std/min/max over a sample of frames, in [0, 1], shaped [3, 1, 1] like LeRobot's."""
-    pick = set(int(i) for i in np.linspace(idx[0], idx[-1], num=min(max_frames, len(idx))).astype(int))
-    acc = []
-    for i, f in enumerate(read_video(src_avi)):
-        if i in pick:
-            acc.append(f.reshape(-1, 3).astype(np.float64) / 255.0)
-        if i > idx[-1]:
-            break
+    pick = np.unique(np.linspace(idx[0], idx[-1], num=min(max_frames, len(idx))).astype(int))
+    acc = [f.reshape(-1, 3).astype(np.float64) / 255.0 for f in decoded_frames(src_avi, pick)]
     px = np.concatenate(acc, axis=0) if acc else np.zeros((1, 3))
     shape = lambda v: np.asarray(v, dtype=float).reshape(3, 1, 1).tolist()  # noqa: E731
     return {"min": shape(px.min(0)), "max": shape(px.max(0)), "mean": shape(px.mean(0)), "std": shape(px.std(0)), "count": [len(acc)]}
@@ -370,15 +383,47 @@ def failed_correction_windows(events: Sequence[Dict[str, Any]]) -> List[Tuple[in
     return out
 
 
+def phase_windows(cuts: Dict[str, Any], steps: Dict[str, np.ndarray], idx: np.ndarray, stride_s: float,
+                  reach_s: float) -> List[Tuple[str, np.ndarray, str, float]]:
+    """Goal-labelled training windows of one episode from its phase cut table (scripts/segment_phases.py): for each
+    phase, windows that all END at the phase's goal event and START at the phase boundary, then every ``stride_s``
+    earlier, up to ``reach_s`` back into the previous phase (never before the previous phase began). Returns
+    (label, frame indices, prompt, start offset in seconds before the boundary; 0 = the clean segment)."""
+    t = steps["t"] - steps["t"][0]
+    out = []
+    phases = cuts["phases"]
+    for k, ph in enumerate(phases):
+        a, b = int(ph["start_step"]), int(ph["end_step"])
+        floor = int(phases[k - 1]["start_step"]) if k else a
+        starts = [a]
+        off = stride_s
+        while off <= reach_s + 1e-9:
+            s = int(np.searchsorted(t, t[a] - off))
+            if s < floor:
+                break
+            starts.append(s)
+            off += stride_s
+        for s in starts:
+            sel = idx[(idx >= s) & (idx < b)]
+            out.append((f"{ph['name']}-{t[a] - t[s]:.1f}s", sel, ph["prompt"], round(float(t[a] - t[s]), 2)))
+    return out
+
+
 def convert(root: str, out: str, fps: float = 15.0, trim_idle: bool = False, only_success: bool = False,
             cameras: str = DEFAULT_CAMERAS, action_kind: str = "droid_velocity", gr00t: bool = False,
             robot_type: str = "franka_fr3_hand", use_ffmpeg: bool = False, task_override: Optional[str] = None,
             episodes: Optional[Sequence[str]] = None, verbose: bool = True, layout: str = "openpi",
-            frames_mode: str = "all", min_segment_frames: int = 15) -> Dict[str, Any]:
+            frames_mode: str = "all", min_segment_frames: int = 15, windows: Optional[str] = None,
+            window_stride: float = 0.5, window_reach: float = 2.0) -> Dict[str, Any]:
     """``frames_mode="human"``: an episode recorded with takeovers (recorder ``control`` column) contributes only its
     human-driven segments, each at least ``min_segment_frames`` long after resampling, as separate dataset episodes
     (the correction data of the fine-tuning loop; the policy's own frames are left out, like HG-DAgger / RaC). An
-    episode without a takeover is converted whole as usual (``--only-success`` still applies)."""
+    episode without a takeover is converted whole as usual (``--only-success`` still applies).
+
+    ``windows``: a phase cut table (scripts/segment_phases.py). Every episode in it is converted whole under its task
+    prompt AND as goal-labelled phase windows (see ``phase_windows``), each window a dataset episode with the phase's
+    prompt as its task; the windows follow the whole episodes so episode indices 0..N-1 stay those of the plain
+    dataset."""
     if action_kind not in ("droid_velocity", "joint_position"):
         raise ValueError("action must be droid_velocity or joint_position")
     if frames_mode not in ("all", "human"):
@@ -388,6 +433,12 @@ def convert(root: str, out: str, fps: float = 15.0, trim_idle: bool = False, onl
     gr00t = gr00t or layout == "gr00t-droid"
     cams = dict(p.split("=", 1) for p in cameras.split(",") if p.strip())
     paths = list(episodes) if episodes else list_episodes(root)
+    cut_table: Dict[str, Any] = {}
+    if windows:
+        with open(windows) as f:
+            cut_table = {c["episode_id"]: c for c in json.load(f)["episodes"]}
+        if not episodes:
+            paths = [os.path.join(root, e) for e in cut_table]
     if os.path.exists(out) and os.listdir(out):
         raise FileExistsError(f"{out} exists and is not empty")
     os.makedirs(os.path.join(out, "meta"), exist_ok=True)
@@ -418,7 +469,13 @@ def convert(root: str, out: str, fps: float = 15.0, trim_idle: bool = False, onl
                 skipped.append((m["episode_id"], f"takeovers only shorter than {min_segment_frames} frames"))
                 continue
         task = task_override or m["task"]
-        for seg_k, idx in segments:
+        if m["episode_id"] in cut_table:
+            segments = [(None, idx)] + [(lbl, sel, prompt, off) for lbl, sel, prompt, off
+                                        in phase_windows(cut_table[m["episode_id"]], ep["steps"], idx, window_stride, window_reach)]
+        ep_task = task
+        for seg in segments:
+            seg_k, idx = seg[0], seg[1]
+            task, offset = (seg[2], seg[3]) if len(seg) > 2 else (ep_task, None)
             if len(idx) < 2:
                 skipped.append((m["episode_id"] + ("" if seg_k is None else f"#{seg_k}"), "fewer than 2 usable frames"))
                 continue
@@ -450,12 +507,12 @@ def convert(root: str, out: str, fps: float = 15.0, trim_idle: bool = False, onl
             ep_rows.append({"episode_index": ep_i, "tasks": [task], "length": n,
                             "source_episode": m["episode_id"], "source": m.get("source"), "subtask": m.get("subtask"),
                             "start_state": m.get("start_state"), "success": m.get("success"),
-                            "control": "all" if seg_k is None else CONTROL_NAMES[int(np.bincount(np.asarray(ep["steps"]["control"]).reshape(-1)[idx].astype(int)).argmax())],
-                            "segment": seg_k,
+                            "control": "all" if seg_k is None or offset is not None or "control" not in ep["steps"] else CONTROL_NAMES[int(np.bincount(np.asarray(ep["steps"]["control"]).reshape(-1)[idx].astype(int)).argmax())],
+                            "segment": seg_k, "window_offset_s": offset,
                             "source_steps": [int(idx[0]), int(idx[-1]) + 1]})
             stats_rows.append({"episode_index": ep_i, "stats": st})
             if verbose:
-                what = f"{m['episode_id']}" + ("" if seg_k is None else f" correction segment {seg_k} (steps {idx[0]}..{idx[-1]})")
+                what = f"{m['episode_id']}" + ("" if seg_k is None else f" {'window' if offset is not None else 'correction segment'} {seg_k} (steps {idx[0]}..{idx[-1]})")
                 print(f"[lerobot] episode {ep_i:06d} <- {what}: {n} frames at {fps:g} Hz from {m['n_steps']} steps"
                       f"{' (idle trimmed)' if trim_idle else ''}; task {task!r}")
             total_frames += n
@@ -473,7 +530,9 @@ def convert(root: str, out: str, fps: float = 15.0, trim_idle: bool = False, onl
             "franka_stack": {"layout": layout, "action": action_kind, "droid_velocity_scale_rad_per_step": DROID_VELOCITY_SCALE,
                              "gripper_convention": "1 = closed (DROID); width_m = (1 - g) * 0.08", "cameras": cams,
                              "trim_idle": trim_idle, "source_root": os.path.abspath(root), "frames": frames_mode,
-                             "min_segment_frames": min_segment_frames if frames_mode == "human" else None}}
+                             "min_segment_frames": min_segment_frames if frames_mode == "human" else None,
+                             "windows": os.path.basename(windows) if windows else None,
+                             "window_stride_s": window_stride if windows else None, "window_reach_s": window_reach if windows else None}}
     with open(os.path.join(out, "meta", "info.json"), "w") as f:
         json.dump(info, f, indent=1)
     with open(os.path.join(out, "meta", "episodes.jsonl"), "w") as f:
@@ -527,6 +586,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--frames", choices=("all", "human"), default="all",
                     help="human: from a takeover episode (robot_server.py --takeover) keep only the human-driven segments, each "
                          "as its own dataset episode; episodes without a takeover are converted whole")
+    ap.add_argument("--windows", default=None, help="phase cut table (scripts/segment_phases.py): also emit goal-labelled phase windows")
+    ap.add_argument("--window-stride", type=float, default=0.5, help="seconds between window starts (with --windows)")
+    ap.add_argument("--window-reach", type=float, default=2.0, help="how far a window may start before its phase, seconds")
     ap.add_argument("--min-segment-frames", type=int, default=15,
                     help="--frames human: shortest human segment kept, in dataset frames (15 = 1 s at 15 Hz)")
     args = ap.parse_args(argv)
@@ -534,7 +596,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         convert(args.root, args.out, fps=args.fps, trim_idle=args.trim_idle, only_success=args.only_success, cameras=args.cameras,
                 action_kind=args.action, gr00t=args.gr00t, robot_type=args.robot_type, use_ffmpeg=args.ffmpeg,
                 task_override=args.task, episodes=args.episode, layout=args.layout, frames_mode=args.frames,
-                min_segment_frames=args.min_segment_frames)
+                min_segment_frames=args.min_segment_frames, windows=args.windows, window_stride=args.window_stride,
+                window_reach=args.window_reach)
     except (RuntimeError, FileExistsError, ValueError) as exc:
         print(f"[lerobot] {exc}", file=sys.stderr)
         return 1

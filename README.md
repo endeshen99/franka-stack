@@ -353,6 +353,10 @@ quest` the server runs teleop's tracking and alignment checks before it serves (
 yawed headset frame is measured and the correction applied, 2026-12-04: -43 deg); a failed check refuses to start;
 `--no-takeover-checks` skips them.
 
+**Phase windows** (`scripts/segment_phases.py`, converter `--windows`): cut demos into five goal phases (reach, grasp,
+carry, place, retreat) from the gripper and hand position, then train on the whole episodes plus goal-labelled windows
+that end at each phase's goal event and start up to 2 s earlier; see training/README.md section 6.
+
 **Scripted corrections in the simulator** (`scripts/sim_expert.py`): the same takeover with a script instead of
 the Quest. `robot_server.py --backend sim --record --takeover script` watches the policy against the privileged
 scene and takes over on the failure modes seen on the arm (hovering over the cube or the mark without descending,

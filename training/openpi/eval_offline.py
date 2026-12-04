@@ -82,7 +82,8 @@ def main() -> int:
             disp_zero = np.abs(disp_g[k - 1])                                             # zero-motion baseline
             grip_err = np.abs(pred[:k, 7] - gt[:k, 7]).mean()
             cos = float(np.dot(disp_p[k - 1], disp_g[k - 1]) / (np.linalg.norm(disp_p[k - 1]) * np.linalg.norm(disp_g[k - 1]) + 1e-9))
-            rows.append((e, int(i) - int(idx[0]), step_err, disp_err.mean(), disp_err.max(), disp_zero.mean(), grip_err, cos))
+            mag = float(np.linalg.norm(disp_p[k - 1]) / (np.linalg.norm(disp_g[k - 1]) + 1e-9))   # predicted / recorded motion size
+            rows.append((e, int(i) - int(idx[0]), step_err, disp_err.mean(), disp_err.max(), disp_zero.mean(), grip_err, cos, mag))
             print(f"ep {e:2d} f {int(i) - int(idx[0]):4d}: step err {np.degrees(step_err):5.2f} deg/step | {k}-step displacement err mean {np.degrees(disp_err.mean()):5.2f} "
                   f"max {np.degrees(disp_err.max()):5.2f} deg (zero-motion {np.degrees(disp_zero.mean()):5.2f}) | direction cos {cos:+.2f} | gripper err {grip_err:.2f}", flush=True)
     R = np.array(rows)
@@ -92,6 +93,10 @@ def main() -> int:
     print(f"{a.exec_steps}-step displacement error mean {np.degrees(R[:, 3].mean()):.2f} deg (max over joints, mean {np.degrees(R[:, 4].mean()):.2f});  zero-motion baseline {np.degrees(R[:, 5].mean()):.2f} deg")
     print(f"direction cosine (pred vs recorded displacement) mean {R[:, 7].mean():+.2f}  (1 = same direction, 0 = unrelated)")
     print(f"gripper error mean {R[:, 6].mean():.3f}")
+    print(f"predicted / recorded displacement magnitude median {np.median(R[:, 8]):.2f}  (1 = as decisive as the demo; < 1 = timid)")
+    for e in episodes:
+        Re = R[R[:, 0] == e]
+        print(f"  ep {e:3d}: displacement err {np.degrees(Re[:, 3].mean()):5.2f} deg  cos {Re[:, 7].mean():+.2f}  magnitude {np.median(Re[:, 8]):.2f}")
     return 0
 
 

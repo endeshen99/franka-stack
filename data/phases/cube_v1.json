@@ -1,0 +1,676 @@
+{
+ "phases": [
+  {
+   "name": "reach",
+   "prompt": "Move the gripper over the small orange cube."
+  },
+  {
+   "name": "grasp",
+   "prompt": "Grasp the small orange cube."
+  },
+  {
+   "name": "carry",
+   "prompt": "Lift the cube and carry it to the black tape mark."
+  },
+  {
+   "name": "place",
+   "prompt": "Lower the cube onto the black tape mark and release it."
+  },
+  {
+   "name": "retreat",
+   "prompt": "Move the gripper up and away from the cube."
+  }
+ ],
+ "episodes": [
+  {
+   "episode_id": "ep_20261203_135552_e0d8",
+   "hz": 30.0,
+   "regrasp": false,
+   "grasp_z": 0.031,
+   "approach_z": 0.514,
+   "carry_top_z": 0.076,
+   "phases": [
+    {
+     "name": "reach",
+     "prompt": "Move the gripper over the small orange cube.",
+     "start_step": 58,
+     "end_step": 283,
+     "t0": 1.96,
+     "t1": 9.46
+    },
+    {
+     "name": "grasp",
+     "prompt": "Grasp the small orange cube.",
+     "start_step": 283,
+     "end_step": 557,
+     "t0": 9.46,
+     "t1": 18.59
+    },
+    {
+     "name": "carry",
+     "prompt": "Lift the cube and carry it to the black tape mark.",
+     "start_step": 557,
+     "end_step": 676,
+     "t0": 18.59,
+     "t1": 22.56
+    },
+    {
+     "name": "place",
+     "prompt": "Lower the cube onto the black tape mark and release it.",
+     "start_step": 676,
+     "end_step": 812,
+     "t0": 22.56,
+     "t1": 27.09
+    },
+    {
+     "name": "retreat",
+     "prompt": "Move the gripper up and away from the cube.",
+     "start_step": 812,
+     "end_step": 964,
+     "t0": 27.09,
+     "t1": 32.16
+    }
+   ]
+  },
+  {
+   "episode_id": "ep_20261203_135639_e54a",
+   "hz": 30.0,
+   "regrasp": false,
+   "grasp_z": 0.027,
+   "approach_z": 0.446,
+   "carry_top_z": 0.114,
+   "phases": [
+    {
+     "name": "reach",
+     "prompt": "Move the gripper over the small orange cube.",
+     "start_step": 64,
+     "end_step": 223,
+     "t0": 2.13,
+     "t1": 7.43
+    },
+    {
+     "name": "grasp",
+     "prompt": "Grasp the small orange cube.",
+     "start_step": 223,
+     "end_step": 361,
+     "t0": 7.43,
+     "t1": 12.03
+    },
+    {
+     "name": "carry",
+     "prompt": "Lift the cube and carry it to the black tape mark.",
+     "start_step": 361,
+     "end_step": 438,
+     "t0": 12.03,
+     "t1": 14.6
+    },
+    {
+     "name": "place",
+     "prompt": "Lower the cube onto the black tape mark and release it.",
+     "start_step": 438,
+     "end_step": 618,
+     "t0": 14.6,
+     "t1": 20.6
+    },
+    {
+     "name": "retreat",
+     "prompt": "Move the gripper up and away from the cube.",
+     "start_step": 618,
+     "end_step": 762,
+     "t0": 20.6,
+     "t1": 25.4
+    }
+   ]
+  },
+  {
+   "episode_id": "ep_20261203_141336_623c",
+   "hz": 30.0,
+   "regrasp": false,
+   "grasp_z": 0.032,
+   "approach_z": 0.491,
+   "carry_top_z": 0.13,
+   "phases": [
+    {
+     "name": "reach",
+     "prompt": "Move the gripper over the small orange cube.",
+     "start_step": 206,
+     "end_step": 414,
+     "t0": 6.91,
+     "t1": 13.84
+    },
+    {
+     "name": "grasp",
+     "prompt": "Grasp the small orange cube.",
+     "start_step": 414,
+     "end_step": 562,
+     "t0": 13.84,
+     "t1": 18.77
+    },
+    {
+     "name": "carry",
+     "prompt": "Lift the cube and carry it to the black tape mark.",
+     "start_step": 562,
+     "end_step": 658,
+     "t0": 18.77,
+     "t1": 21.97
+    },
+    {
+     "name": "place",
+     "prompt": "Lower the cube onto the black tape mark and release it.",
+     "start_step": 658,
+     "end_step": 828,
+     "t0": 21.97,
+     "t1": 27.64
+    },
+    {
+     "name": "retreat",
+     "prompt": "Move the gripper up and away from the cube.",
+     "start_step": 828,
+     "end_step": 945,
+     "t0": 27.64,
+     "t1": 31.54
+    }
+   ]
+  },
+  {
+   "episode_id": "ep_20261203_141456_3099",
+   "hz": 30.0,
+   "regrasp": false,
+   "grasp_z": 0.049,
+   "approach_z": 0.501,
+   "carry_top_z": 0.106,
+   "phases": [
+    {
+     "name": "reach",
+     "prompt": "Move the gripper over the small orange cube.",
+     "start_step": 80,
+     "end_step": 268,
+     "t0": 2.69,
+     "t1": 8.96
+    },
+    {
+     "name": "grasp",
+     "prompt": "Grasp the small orange cube.",
+     "start_step": 268,
+     "end_step": 443,
+     "t0": 8.96,
+     "t1": 14.79
+    },
+    {
+     "name": "carry",
+     "prompt": "Lift the cube and carry it to the black tape mark.",
+     "start_step": 443,
+     "end_step": 551,
+     "t0": 14.79,
+     "t1": 18.39
+    },
+    {
+     "name": "place",
+     "prompt": "Lower the cube onto the black tape mark and release it.",
+     "start_step": 551,
+     "end_step": 827,
+     "t0": 18.39,
+     "t1": 27.59
+    },
+    {
+     "name": "retreat",
+     "prompt": "Move the gripper up and away from the cube.",
+     "start_step": 827,
+     "end_step": 903,
+     "t0": 27.59,
+     "t1": 30.12
+    }
+   ]
+  },
+  {
+   "episode_id": "ep_20261203_141540_c9cd",
+   "hz": 30.0,
+   "regrasp": false,
+   "grasp_z": 0.033,
+   "approach_z": 0.506,
+   "carry_top_z": 0.121,
+   "phases": [
+    {
+     "name": "reach",
+     "prompt": "Move the gripper over the small orange cube.",
+     "start_step": 51,
+     "end_step": 194,
+     "t0": 1.7,
+     "t1": 6.46
+    },
+    {
+     "name": "grasp",
+     "prompt": "Grasp the small orange cube.",
+     "start_step": 194,
+     "end_step": 384,
+     "t0": 6.46,
+     "t1": 12.8
+    },
+    {
+     "name": "carry",
+     "prompt": "Lift the cube and carry it to the black tape mark.",
+     "start_step": 384,
+     "end_step": 473,
+     "t0": 12.8,
+     "t1": 15.76
+    },
+    {
+     "name": "place",
+     "prompt": "Lower the cube onto the black tape mark and release it.",
+     "start_step": 473,
+     "end_step": 630,
+     "t0": 15.76,
+     "t1": 21.0
+    },
+    {
+     "name": "retreat",
+     "prompt": "Move the gripper up and away from the cube.",
+     "start_step": 630,
+     "end_step": 743,
+     "t0": 21.0,
+     "t1": 24.76
+    }
+   ]
+  },
+  {
+   "episode_id": "ep_20261203_141620_1ad0",
+   "hz": 30.0,
+   "regrasp": false,
+   "grasp_z": 0.034,
+   "approach_z": 0.505,
+   "carry_top_z": 0.105,
+   "phases": [
+    {
+     "name": "reach",
+     "prompt": "Move the gripper over the small orange cube.",
+     "start_step": 102,
+     "end_step": 155,
+     "t0": 3.4,
+     "t1": 5.16
+    },
+    {
+     "name": "grasp",
+     "prompt": "Grasp the small orange cube.",
+     "start_step": 155,
+     "end_step": 463,
+     "t0": 5.16,
+     "t1": 15.43
+    },
+    {
+     "name": "carry",
+     "prompt": "Lift the cube and carry it to the black tape mark.",
+     "start_step": 463,
+     "end_step": 549,
+     "t0": 15.43,
+     "t1": 18.3
+    },
+    {
+     "name": "place",
+     "prompt": "Lower the cube onto the black tape mark and release it.",
+     "start_step": 549,
+     "end_step": 726,
+     "t0": 18.3,
+     "t1": 24.2
+    },
+    {
+     "name": "retreat",
+     "prompt": "Move the gripper up and away from the cube.",
+     "start_step": 726,
+     "end_step": 812,
+     "t0": 24.2,
+     "t1": 27.06
+    }
+   ]
+  },
+  {
+   "episode_id": "ep_20261203_141658_e9f1",
+   "hz": 30.0,
+   "regrasp": false,
+   "grasp_z": 0.034,
+   "approach_z": 0.519,
+   "carry_top_z": 0.093,
+   "phases": [
+    {
+     "name": "reach",
+     "prompt": "Move the gripper over the small orange cube.",
+     "start_step": 70,
+     "end_step": 226,
+     "t0": 2.33,
+     "t1": 7.53
+    },
+    {
+     "name": "grasp",
+     "prompt": "Grasp the small orange cube.",
+     "start_step": 226,
+     "end_step": 368,
+     "t0": 7.53,
+     "t1": 12.27
+    },
+    {
+     "name": "carry",
+     "prompt": "Lift the cube and carry it to the black tape mark.",
+     "start_step": 368,
+     "end_step": 446,
+     "t0": 12.27,
+     "t1": 14.87
+    },
+    {
+     "name": "place",
+     "prompt": "Lower the cube onto the black tape mark and release it.",
+     "start_step": 446,
+     "end_step": 641,
+     "t0": 14.87,
+     "t1": 21.37
+    },
+    {
+     "name": "retreat",
+     "prompt": "Move the gripper up and away from the cube.",
+     "start_step": 641,
+     "end_step": 705,
+     "t0": 21.37,
+     "t1": 23.5
+    }
+   ]
+  },
+  {
+   "episode_id": "ep_20261203_141731_8992",
+   "hz": 30.0,
+   "regrasp": true,
+   "grasp_z": 0.029,
+   "approach_z": 0.495,
+   "carry_top_z": 0.121,
+   "phases": [
+    {
+     "name": "reach",
+     "prompt": "Move the gripper over the small orange cube.",
+     "start_step": 78,
+     "end_step": 124,
+     "t0": 2.6,
+     "t1": 4.13
+    },
+    {
+     "name": "grasp",
+     "prompt": "Grasp the small orange cube.",
+     "start_step": 124,
+     "end_step": 555,
+     "t0": 4.13,
+     "t1": 18.5
+    },
+    {
+     "name": "carry",
+     "prompt": "Lift the cube and carry it to the black tape mark.",
+     "start_step": 555,
+     "end_step": 645,
+     "t0": 18.5,
+     "t1": 21.5
+    },
+    {
+     "name": "place",
+     "prompt": "Lower the cube onto the black tape mark and release it.",
+     "start_step": 645,
+     "end_step": 775,
+     "t0": 21.5,
+     "t1": 25.83
+    },
+    {
+     "name": "retreat",
+     "prompt": "Move the gripper up and away from the cube.",
+     "start_step": 775,
+     "end_step": 877,
+     "t0": 25.83,
+     "t1": 29.23
+    }
+   ]
+  },
+  {
+   "episode_id": "ep_20261203_141810_a5a8",
+   "hz": 30.0,
+   "regrasp": false,
+   "grasp_z": 0.049,
+   "approach_z": 0.492,
+   "carry_top_z": 0.098,
+   "phases": [
+    {
+     "name": "reach",
+     "prompt": "Move the gripper over the small orange cube.",
+     "start_step": 37,
+     "end_step": 81,
+     "t0": 1.23,
+     "t1": 2.7
+    },
+    {
+     "name": "grasp",
+     "prompt": "Grasp the small orange cube.",
+     "start_step": 81,
+     "end_step": 288,
+     "t0": 2.7,
+     "t1": 9.6
+    },
+    {
+     "name": "carry",
+     "prompt": "Lift the cube and carry it to the black tape mark.",
+     "start_step": 288,
+     "end_step": 389,
+     "t0": 9.6,
+     "t1": 12.97
+    },
+    {
+     "name": "place",
+     "prompt": "Lower the cube onto the black tape mark and release it.",
+     "start_step": 389,
+     "end_step": 523,
+     "t0": 12.97,
+     "t1": 17.43
+    },
+    {
+     "name": "retreat",
+     "prompt": "Move the gripper up and away from the cube.",
+     "start_step": 523,
+     "end_step": 616,
+     "t0": 17.43,
+     "t1": 20.53
+    }
+   ]
+  },
+  {
+   "episode_id": "ep_20261203_141839_c9a8",
+   "hz": 30.0,
+   "regrasp": false,
+   "grasp_z": 0.067,
+   "approach_z": 0.494,
+   "carry_top_z": 0.236,
+   "phases": [
+    {
+     "name": "reach",
+     "prompt": "Move the gripper over the small orange cube.",
+     "start_step": 27,
+     "end_step": 169,
+     "t0": 0.9,
+     "t1": 5.63
+    },
+    {
+     "name": "grasp",
+     "prompt": "Grasp the small orange cube.",
+     "start_step": 169,
+     "end_step": 317,
+     "t0": 5.63,
+     "t1": 10.57
+    },
+    {
+     "name": "carry",
+     "prompt": "Lift the cube and carry it to the black tape mark.",
+     "start_step": 317,
+     "end_step": 361,
+     "t0": 10.57,
+     "t1": 12.03
+    },
+    {
+     "name": "place",
+     "prompt": "Lower the cube onto the black tape mark and release it.",
+     "start_step": 361,
+     "end_step": 550,
+     "t0": 12.03,
+     "t1": 18.33
+    },
+    {
+     "name": "retreat",
+     "prompt": "Move the gripper up and away from the cube.",
+     "start_step": 550,
+     "end_step": 640,
+     "t0": 18.33,
+     "t1": 21.33
+    }
+   ]
+  },
+  {
+   "episode_id": "ep_20261203_141919_dbd1",
+   "hz": 30.0,
+   "regrasp": false,
+   "grasp_z": 0.036,
+   "approach_z": 0.497,
+   "carry_top_z": 0.213,
+   "phases": [
+    {
+     "name": "reach",
+     "prompt": "Move the gripper over the small orange cube.",
+     "start_step": 70,
+     "end_step": 126,
+     "t0": 2.33,
+     "t1": 4.2
+    },
+    {
+     "name": "grasp",
+     "prompt": "Grasp the small orange cube.",
+     "start_step": 126,
+     "end_step": 351,
+     "t0": 4.2,
+     "t1": 11.7
+    },
+    {
+     "name": "carry",
+     "prompt": "Lift the cube and carry it to the black tape mark.",
+     "start_step": 351,
+     "end_step": 405,
+     "t0": 11.7,
+     "t1": 13.5
+    },
+    {
+     "name": "place",
+     "prompt": "Lower the cube onto the black tape mark and release it.",
+     "start_step": 405,
+     "end_step": 561,
+     "t0": 13.5,
+     "t1": 18.7
+    },
+    {
+     "name": "retreat",
+     "prompt": "Move the gripper up and away from the cube.",
+     "start_step": 561,
+     "end_step": 635,
+     "t0": 18.7,
+     "t1": 21.16
+    }
+   ]
+  },
+  {
+   "episode_id": "ep_20261203_141951_8a4a",
+   "hz": 30.0,
+   "regrasp": true,
+   "grasp_z": 0.043,
+   "approach_z": 0.49,
+   "carry_top_z": 0.139,
+   "phases": [
+    {
+     "name": "reach",
+     "prompt": "Move the gripper over the small orange cube.",
+     "start_step": 43,
+     "end_step": 358,
+     "t0": 1.43,
+     "t1": 11.93
+    },
+    {
+     "name": "grasp",
+     "prompt": "Grasp the small orange cube.",
+     "start_step": 358,
+     "end_step": 469,
+     "t0": 11.93,
+     "t1": 15.63
+    },
+    {
+     "name": "carry",
+     "prompt": "Lift the cube and carry it to the black tape mark.",
+     "start_step": 469,
+     "end_step": 547,
+     "t0": 15.63,
+     "t1": 18.23
+    },
+    {
+     "name": "place",
+     "prompt": "Lower the cube onto the black tape mark and release it.",
+     "start_step": 547,
+     "end_step": 693,
+     "t0": 18.23,
+     "t1": 23.1
+    },
+    {
+     "name": "retreat",
+     "prompt": "Move the gripper up and away from the cube.",
+     "start_step": 693,
+     "end_step": 758,
+     "t0": 23.1,
+     "t1": 25.27
+    }
+   ]
+  },
+  {
+   "episode_id": "ep_20261203_142028_3b64",
+   "hz": 30.0,
+   "regrasp": false,
+   "grasp_z": 0.075,
+   "approach_z": 0.489,
+   "carry_top_z": 0.127,
+   "phases": [
+    {
+     "name": "reach",
+     "prompt": "Move the gripper over the small orange cube.",
+     "start_step": 49,
+     "end_step": 97,
+     "t0": 1.63,
+     "t1": 3.23
+    },
+    {
+     "name": "grasp",
+     "prompt": "Grasp the small orange cube.",
+     "start_step": 97,
+     "end_step": 316,
+     "t0": 3.23,
+     "t1": 10.53
+    },
+    {
+     "name": "carry",
+     "prompt": "Lift the cube and carry it to the black tape mark.",
+     "start_step": 316,
+     "end_step": 391,
+     "t0": 10.53,
+     "t1": 13.03
+    },
+    {
+     "name": "place",
+     "prompt": "Lower the cube onto the black tape mark and release it.",
+     "start_step": 391,
+     "end_step": 579,
+     "t0": 13.03,
+     "t1": 19.3
+    },
+    {
+     "name": "retreat",
+     "prompt": "Move the gripper up and away from the cube.",
+     "start_step": 579,
+     "end_step": 666,
+     "t0": 19.3,
+     "t1": 22.2
+    }
+   ]
+  }
+ ]
+}

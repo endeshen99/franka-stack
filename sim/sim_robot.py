@@ -42,7 +42,10 @@ import math
 import os
 import struct
 import sys
+import queue
 import threading
+
+_RENDER_INIT_LOCK = threading.Lock()
 import time
 import zlib
 from typing import Any, Callable, Dict, Optional, Sequence, Tuple
@@ -822,7 +825,36 @@ class SimRobot:
         return self._renderers[key]
 
     def render(self, camera: str = "scene_cam", width: int = 1280, height: int = 720) -> np.ndarray:
-        """Offscreen RGB render (H x W x 3 uint8) from a named scene camera via mujoco.Renderer."""
+        """Offscreen RGB render (H x W x 3 uint8) from a named scene camera via mujoco.Renderer.
+
+        All renders run on one worker thread: an EGL context can be current in a single thread only, so a server
+        whose request handlers and episode recorder both render would otherwise hit EGL_BAD_ACCESS on every call
+        from the second thread."""
+        if threading.current_thread() is getattr(self, "_render_thread", None):
+            return self._render_here(camera, width, height)
+        with _RENDER_INIT_LOCK:                      # two first-time callers must not each start a worker
+            if not hasattr(self, "_render_q"):
+                self._render_q: "queue.Queue" = queue.Queue()
+                self._render_thread = threading.Thread(target=self._render_worker, name="sim-render", daemon=True)
+                self._render_thread.start()
+        done = threading.Event()
+        box: Dict[str, Any] = {}
+        self._render_q.put((camera, width, height, box, done))
+        done.wait()
+        if "error" in box:
+            raise box["error"]
+        return box["rgb"]
+
+    def _render_worker(self) -> None:
+        while True:
+            camera, width, height, box, done = self._render_q.get()
+            try:
+                box["rgb"] = self._render_here(camera, width, height)
+            except Exception as exc:  # noqa: BLE001 - handed back to the caller
+                box["error"] = exc
+            done.set()
+
+    def _render_here(self, camera: str, width: int, height: int) -> np.ndarray:
         with self._lock:
             r = self._renderer(width, height)
             r.disable_depth_rendering()

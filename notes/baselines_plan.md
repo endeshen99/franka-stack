@@ -758,3 +758,21 @@ raises if the deprecated LEROBOT_HOME is set (only HF_LEROBOT_HOME).
   hover_mark / stall / tilt / out_of_box / finish, privileged verification, failed segments dropped by the converter.
   Plan: real round first (sure thing), then the three-way warm-start experiment (real / sim / both) to see whether
   sim corrections transfer.
+- Sim look pass (2026-12-04 evening): bench scene restyled (real table texture from a wrist frame, dark floor and
+  background, orange cube, softer lights). F alone on it, 3 trials: same wander as before (hand at or above home
+  height, up to 0.85 m, within 10 cm of the cube 5-11 % of the time, never a grasp). Appearance alone is not the gap;
+  the sim stays a data source, not an evaluation. Sim generation started anyway (`scripts/sim_corrections.sh 100
+  data/sim_corr_r1 8000`, software rendering ~100 ms/frame since Mesa has no NVIDIA path here and the proprietary EGL
+  fails on this box): the corrections there are full expert sequences from F's wander, not repairs of the hover.
+- Why F hovers (from the two arm trials): while the policy drove, the hand moved at a median 0.005 m/s (demos 0.14-0.18
+  cruise, 0.06-0.11 descent) and the arm achieved about half of each second's commanded joint motion (tracker lag ~1
+  deg). A hedged, phase-averaged regression from 13 demos, made worse by the policy replanning from states the demos
+  never contain. DROID (2024) notes: 50-150 in-domain demos per task, 50/50 co-training with DROID made policies
+  "smoother and more precise"; a 50 % DROID mix is a cheap experiment for tonight.
+- G (`pi05_franka_cube_g`: F with the action expert trained in full) trains at batch 16 beside the served F (batch 32
+  OOMed next to the 11 GB server); batch-32 rerun owed tonight for the clean ablation.
+- H (phase windows, `scripts/segment_phases.py` + converter `--windows`): the 13 demos cut into reach / grasp / carry
+  / place / retreat by gripper and hand position, goal-phrased prompts, windows ending at each goal event and starting
+  up to 2 s earlier in 0.5 s steps. Queued after G (`~/queue_h.sh`). Decision metric: replay on the shared frames
+  (episodes 0, 6, 12) against F's 0.94 deg, plus the phase-prompt replay and the new predicted/recorded magnitude line
+  (is the descent more decisive?). Inference sequencing deferred until the fit says yes.

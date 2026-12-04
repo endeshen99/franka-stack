@@ -331,6 +331,11 @@ class Expert:
         if obs.tilt > math.radians(10.0) or abs(cube_yaw_for_grasp(obs.T[:3, :3]) - self.grasp_yaw) > math.radians(10.0):
             st.append(MoveTo("upright", upright, lambda p: 0.0, done=lambda ex, o: float(np.linalg.norm(_rot_between(o.T[:3, :3], ex.R_grasp()))) < math.radians(4.0), timeout_s=8.0))
         carrying = self.grasped(obs)
+        if not carrying and not cube_reachable(obs, getattr(self, "trigger_box", None) or Trigger()):
+            self.fail(f"cube unreachable at ({obs.cube[0]:.2f}, {obs.cube[1]:.2f})")
+            return []
+        if not carrying and obs.width < 0.06:
+            st.append(Grip(close=False))                 # the policy left the fingers closed: open before going in
         if not carrying:
             if not self.between_fingers(obs, P):
                 far = _hdist(obs.p, obs.cube) > P.descend_radius
@@ -397,9 +402,19 @@ class Expert:
 # --------------------------------------------------------------------------------------
 # trigger detection on the policy's behaviour
 # --------------------------------------------------------------------------------------
+REACH_MARGIN = 0.04       # m inside the trigger box: a cube pushed closer to an edge than this cannot be grasped top-down
+
+
+def cube_reachable(obs: Obs, box: "Trigger") -> bool:
+    x, y = float(obs.cube[0]), float(obs.cube[1])
+    return (box.box_x[0] + REACH_MARGIN <= x <= box.box_x[1] - REACH_MARGIN
+            and box.box_y[0] + REACH_MARGIN <= y <= box.box_y[1] - REACH_MARGIN)
+
+
 class Detector:
     def __init__(self, cfg: Trigger) -> None:
         self.cfg = cfg
+        self.unreachable_said = False
         self.hist: Deque[Tuple[float, np.ndarray]] = deque()
         self.t_ep0: Optional[float] = None
         self.grace_until = -1.0
@@ -407,6 +422,7 @@ class Detector:
 
     def reset(self, t: float) -> None:
         self.hist.clear()
+        self.unreachable_said = False
         self.t_ep0 = t
         self.grace_until = t + self.cfg.grace_s
         self.takeovers = 0
@@ -423,6 +439,11 @@ class Detector:
         while self.hist and obs.t - self.hist[0][0] > max(c.stall_window_s, c.hover_window_s) + 0.5:
             self.hist.popleft()
         if self.t_ep0 is None or obs.t < self.grace_until:
+            return None
+        if not cube_reachable(obs, c):                  # the policy knocked the cube out of reach: nothing to correct
+            if not self.unreachable_said:
+                self.unreachable_said = True
+                return "unreachable"
             return None
         if self.takeovers >= c.max_takeovers or obs.t - self.t_ep0 > c.finish_after:
             return "finish"
@@ -461,6 +482,7 @@ class ScriptedTakeover:
         self.rng = np.random.default_rng(seed)
         self.expert = Expert(self._servo, self._gripper, self._gripper_done, log=log, rng=self.rng)
         self.detector = Detector(self.cfg)
+        self.expert.trigger_box = self.cfg
         self._active = False
         self._recording_seen = False
         self._stop = threading.Event()

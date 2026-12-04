@@ -102,6 +102,7 @@ Dataset variants (all from the same 13 episodes, `scripts/episodes_to_lerobot.py
 | `cube_v1_5hz` | `--fps 5 ...` | B (velocities 3x larger, DROID units still) |
 | `cube_v1_abs` | `--fps 15 --action joint_position ...` | C (absolute targets; own norm stats, `NORM_STATS=1`) |
 | `cube_v1_gr00t` / `cube_v1_gr00t_5hz` | `--layout gr00t-droid [--fps 5]` | A1/A3, A2 |
+| `cube_v1_phases` | `--windows data/phases/cube_v1.json` (+ the cube_v1 flags) | H: the 13 whole episodes (indices 0-12, same frames as cube_v1) plus goal-labelled phase windows |
 
 pi05 configs (`training/openpi/franka_cube_configs.py`): `pi05_franka_cube_{lora,d,5hz,5hz_d,abs,abs_d}`. The `_d`
 recipe freezes the image encoder, keeps LoRA on the LLM and trains the action expert in full (openpi's LoRA default
@@ -111,6 +112,22 @@ on the bench side (not done yet).
 
 `training/overnight_queue.sh` runs A1, D, B, C, A2 back to back in tmux, evaluates each, and serves the best pi05;
 `~/queue/summary.txt` and `~/queue/results.tsv` on the box hold the outcome.
+
+### Phase windows (H, 2026-12-04)
+
+`scripts/segment_phases.py data/episodes --episodes-from data/lerobot/cube_v1 --out data/phases/cube_v1.json` cuts each
+demo into five goal phases from the gripper and the hand position alone (reach = until the hand is over the cube,
+grasp = until it lifts off, carry = until it is over the mark, place = until the gripper opens, retreat); the cut table
+is reviewable in `data/phases/cube_v1.md`. The converter's `--windows` then emits, after the whole episodes, one dataset
+episode per window: every window ends at its phase's goal event and starts at the phase boundary or 0.5 s steps
+earlier, up to 2 s back into the previous phase, under the phase's prompt ("Grasp the small orange cube." ...). The
+label describes what the window achieves, so an early start is still correct, and the frames just before each
+boundary, where the policy hesitates on the arm, are the most repeated. H = F's recipe (`pi05_franka_cube_h`) on this
+set. Scoring: `run_eval_offline.sh <step> --episodes 0,6,12` is the same frames F and G were scored on (task prompt);
+the clean phase segments of those episodes (`window_offset_s == 0` in `meta/episodes.jsonl`) score the phase prompts.
+The eval now also prints predicted / recorded displacement magnitude (1 = as decisive as the demo). Inference-time
+sequencing of the phase prompts (state rules, a learned phase classifier, or the model's own subtask prediction as in
+pi 0.5) is deferred until the fit says the conditioning helps.
 
 ## 7. Correction loop (takeover data)
 
