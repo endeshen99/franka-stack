@@ -120,7 +120,9 @@ def test_finish_mode_completes_the_task_and_the_converter_cuts_the_segment(tmp_p
         assert g.state()["gripper_width"] > 0.06
         d = g.record_stop(success=True)
         m = json.load(open(os.path.join(d["dir"], "meta.json")))
-        assert m["expert_steps"] > 30 and len(m["interventions"]) == 1, m
+        # the recorder is wall-clock paced (10 Hz here) while this sim runs faster than real time, so the step
+        # count scales with render speed: a dozen steps since the 20 ms renders, ~40 with the old 100 ms ones
+        assert m["expert_steps"] >= 8 and len(m["interventions"]) == 1, m
         if not HAVE_PYARROW:
             pytest.skip("pyarrow not installed in this venv")
         import episodes_to_lerobot as E
