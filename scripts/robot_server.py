@@ -759,6 +759,16 @@ class Takeover:
     def start(self) -> None:
         self.tp.start()
 
+    def run_checks(self, timeout: float = 30.0, attempts: int = 3) -> bool:
+        """teleop.py's start-up checks against the real controller, the arm untouched: the tracking check (the headset
+        is awake and tracking the controller) and the alignment check (forward / left / up come out as robot +x / +y /
+        +z; a yawed headset frame is measured and the correction applied for the session). The grip cannot engage
+        while they run. False = refuse to serve."""
+        import teleop as T
+        if not T.TrackingCheck(self.tp, timeout=timeout, attempts=attempts).run():
+            return False
+        return T.AlignmentCheck(self.tp, timeout=timeout, attempts=attempts).run()
+
     def stop(self) -> None:
         self.tp.on_tick = None
         if self._active:
@@ -781,9 +791,11 @@ class Takeover:
 
 
 def attach_takeover(guarded: GuardedRobot, kind: str, quest_ip: Optional[str] = None, dof: int = 4,
-                    axis_map: Optional[str] = None, headset_yaw_deg: float = 0.0, log: bool = True) -> Takeover:
+                    axis_map: Optional[str] = None, headset_yaw_deg: float = 0.0, log: bool = True,
+                    checks: Optional[bool] = None) -> Takeover:
     """``--takeover quest`` (the headset over adb) or ``fake`` (teleop.FakeController: a scripted hand that grips
-    from t = 1 s, for a plumbing check without hardware)."""
+    from t = 1 s, for a plumbing check without hardware). With a real controller the tracking and alignment checks
+    run before the server serves (``checks``; default on for quest, off for fake); a failed check refuses to start."""
     import teleop as T
     if kind == "quest":
         controller = T.QuestController(ip_address=quest_ip)
@@ -796,8 +808,18 @@ def attach_takeover(guarded: GuardedRobot, kind: str, quest_ip: Optional[str] = 
         cfg.axis_map = axis_map
     tk = Takeover(guarded, controller, cfg, log_path=T.default_log_path() if log else None)
     tk.start()
-    print(f"[robot_server] takeover enabled ({kind}, {dof}-DOF): squeeze the side grip to drive, release to hand back, "
-          f"joystick click to end the trial" + (f"; servo log {tk.tp.logger.path}" if tk.tp.logger else ""), flush=True)
+    if checks is None:
+        checks = kind == "quest"
+    if checks:
+        print("[robot_server] takeover: controller checks before serving (nothing is commanded; stand where you will "
+              "take over, grip NOT held)", flush=True)
+        if not tk.run_checks():
+            tk.stop()
+            raise SystemExit("takeover controller checks failed: the server does not start (fix the headset / stance, or "
+                             "--no-takeover-checks to skip them)")
+    print(f"[robot_server] takeover enabled ({kind}, {dof}-DOF, headset yaw {math.degrees(cfg.headset_yaw):+.0f} deg): squeeze "
+          f"the side grip to drive, release to hand back, joystick click to end the trial"
+          + (f"; servo log {tk.tp.logger.path}" if tk.tp.logger else ""), flush=True)
     return tk
 
 
@@ -1027,7 +1049,10 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--takeover-dof", type=int, choices=(4, 6), default=4, help="--takeover: teleop DOF (teleop.py --dof)")
     ap.add_argument("--quest-ip", default=None, help="--takeover quest: headset IP for adb over wifi (default USB)")
     ap.add_argument("--axis-map", default=None, help="--takeover: headset -> workspace axis map (teleop.py --axis-map)")
-    ap.add_argument("--headset-yaw", type=float, default=0.0, metavar="DEG", help="--takeover: teleop.py --headset-yaw")
+    ap.add_argument("--headset-yaw", type=float, default=0.0, metavar="DEG",
+                    help="--takeover: teleop.py --headset-yaw (the alignment check measures and applies it anyway)")
+    ap.add_argument("--takeover-checks", action=argparse.BooleanOptionalAction, default=None,
+                    help="--takeover: teleop's tracking + alignment checks before serving (default: on with quest, off with fake)")
     ap.add_argument("--shoulder-size", default="640x360", help="WxH served for the shoulder camera (ZED left eye, 16:9)")
     ap.add_argument("--wrist-size", default="640x480", help="WxH served for the wrist camera (D405 colour, 4:3)")
     return ap
@@ -1043,7 +1068,7 @@ def main(argv: Optional[List[str]] = None) -> int:
               f"(ops record_start / record_stop / record_status)")
     if args.takeover:
         attach_takeover(guarded, args.takeover, quest_ip=args.quest_ip, dof=args.takeover_dof, axis_map=args.axis_map,
-                        headset_yaw_deg=args.headset_yaw)
+                        headset_yaw_deg=args.headset_yaw, checks=args.takeover_checks)
     serve(guarded, args.host, args.port)
     return 0
 

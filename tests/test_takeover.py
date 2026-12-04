@@ -266,3 +266,26 @@ def test_takeover_latch_keeps_the_orientation_the_policy_left(tmp_path):
         _wait(lambda: not g.state()["takeover"], msg="hand-back 2")
     finally:
         tk.stop()
+
+
+def test_takeover_checks_measure_and_apply_a_yawed_headset_frame(tmp_path):
+    """The server runs teleop's tracking + alignment checks before serving; a yawed frame is corrected (the arm untouched)."""
+    import contextlib, io
+    g = GuardedRobot(FakeRobot(verbose=False, servo_alpha=1.0).connect(), "fake", cameras=Cameras(dry_run=True), hz=200.0,
+                     box=Box((0.20, 0.75), (-0.45, 0.45), (0.005, 0.70)))
+    ctrl = T.ScriptedCheckController(reaction_s=0.1, axis_map=T.BESIDE_AXIS_MAP, frame_yaw_deg=40.0)
+    tk = Takeover(g, ctrl, T.TeleopConfig(axis_map=T.BESIDE_AXIS_MAP, input_hz=120.0))
+    T.AlignmentCheck.COUNTDOWN_S = 0.0
+    T.TrackingCheck.COUNTDOWN_S = 0.0
+    tk.start()
+    try:
+        log0 = len(g.robot.log)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            ok = tk.run_checks(timeout=8.0, attempts=1)
+        assert ok, buf.getvalue()
+        assert abs(np.degrees(tk.cfg.headset_yaw) + 40.0) < 3.0
+        assert not any("servo" in line for line in g.robot.log[log0:]), "the checks commanded the arm"
+        assert not g.state()["takeover"]
+    finally:
+        tk.stop()
