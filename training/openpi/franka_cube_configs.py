@@ -55,7 +55,7 @@ _PI05_DROID_WEIGHTS = "gs://openpi-assets/checkpoints/pi05_droid/params"
 
 
 def _franka_cube_config(name: str, dataset: str, *, freeze: str = "openpi", own_stats: bool = False,
-                        steps: int = 2_000, batch_size: int = 32) -> TrainConfig:
+                        steps: int = 2_000, batch_size: int = 32, peak_lr: float = 1.25e-5) -> TrainConfig:
     """One fine-tuning config per (dataset, freeze recipe, norm stats). repo_id ende/franka_<dataset> is the symlink
     finetune_pi05.sh makes under $HF_LEROBOT_HOME/ende/ for $DATASET."""
     if freeze == "d":
@@ -79,7 +79,7 @@ def _franka_cube_config(name: str, dataset: str, *, freeze: str = "openpi", own_
         ema_decay=None,                                  # off for LoRA (openpi's recipe)
         # schedule of Ende's pi05_libero_lora_moka (endeshen99/openpi, ~10 trajectories): openpi's default warms up
         # for 1000 steps and decays over 30k, which does not fit a short run
-        lr_schedule=_optimizer.CosineDecaySchedule(warmup_steps=100, peak_lr=1.25e-5, decay_steps=steps, decay_lr=1.25e-6),
+        lr_schedule=_optimizer.CosineDecaySchedule(warmup_steps=100, peak_lr=peak_lr, decay_steps=steps, decay_lr=peak_lr / 10),
         optimizer=_optimizer.AdamW(clip_gradient_norm=1.0),
         num_train_steps=steps,
         batch_size=batch_size,
@@ -102,6 +102,8 @@ _FRANKA_CUBE_CONFIGS = [
     # C: absolute joint targets (q[t+1]) with own norm stats
     _franka_cube_config("pi05_franka_cube_abs", "cube_v1_abs", own_stats=True),
     _franka_cube_config("pi05_franka_cube_abs_d", "cube_v1_abs", freeze="d", own_stats=True),
+    # F: the baseline recipe at double the learning rate
+    _franka_cube_config("pi05_franka_cube_lr2x", "cube_v1", peak_lr=2.5e-5),
     # E: 5 Hz + absolute targets (own norm stats)
     _franka_cube_config("pi05_franka_cube_5hz_abs", "cube_v1_5hz_abs", own_stats=True),
     _franka_cube_config("pi05_franka_cube_5hz_abs_d", "cube_v1_5hz_abs", freeze="d", own_stats=True),
