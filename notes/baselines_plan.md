@@ -732,3 +732,8 @@ raises if the deprecated LEROBOT_HOME is set (only HF_LEROBOT_HOME).
   as the gate, recover-then-correct, train on the human segments), Sirius (per-frame control label) and LeRobot's
   HIL-SERL (teleop action recorded on intervention frames). Tested on FakeRobot end to end (`tests/test_takeover.py`); not
   yet run on the arm.
+- F (baseline recipe at peak lr 2.5e-5, `pi05_franka_cube_lr2x/flr2x`): loss 0.0032 at 2000; replay 1000 → 1.30° (cos 0.59),
+  1999 → **0.94° (cos 0.73, gripper 0.019)**, the first variant under the 3000-step baseline's 1.03° and with 1000 fewer
+  steps. Served on :8000 by the queue (`serve` tmux) in place of the baseline; this is the checkpoint for today's trials.
+  The complete 2000-step comparison, replay error at the final checkpoint: F 0.94 < baseline-at-2000 1.17 < C 1.32 <
+  D 1.40 < B 1.42 < E 1.75 (zero-shot 17.97).
