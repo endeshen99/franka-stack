@@ -795,3 +795,18 @@ raises if the deprecated LEROBOT_HOME is set (only HF_LEROBOT_HOME).
   with the close) and the descent + release (last segments, 2-7 s). Merged set `cube_v2` = 13 demos (4550 frames) +
   37 segments (3072 frames), human frames only; warm start from F queued as `~/queue_w.sh` (W) after H, with F scored
   on four correction segments first as the baseline.
+- H result (2026-12-04, 22:13-22:51 UTC): on the true shared demos (phase-set indices 0,131,257; the set interleaves
+  each demo with its windows, so the queued "0,6,12" eval had scored demo 0 + two of its windows) H replays at 1.26
+  deg / cos 0.63 / mag 2.03 with the task prompt, the zero-motion level (1.25), against F's 0.93 / 0.74. On the 15
+  offset-0 phase windows with the phase prompts H gets 1.70 deg / cos 0.64 / mag 0.89 (zero motion 2.45); F, which
+  never saw a phase prompt, gets 1.27 / cos 0.69 / mag 0.93 on the same windows. Closed: the subtask conditioning
+  gave H nothing F did not already have, and the window stop-targets cost it the whole-task fit. Side finding: the
+  window approach only differs from whole-episode training through the prompt; same-prompt windows would be a
+  reweighting plus conflicting stop targets at the window ends.
+- W result (warm start from F on cube_v2, batch 16, 1000 steps): demo frames 0.96 deg / cos 0.74 (F 0.93 / 0.74), so
+  no forgetting; real correction segments (episodes 13,20,30,40 = human frames) 0.54 deg / cos 0.19 / mag 1.49
+  against F's 0.88 / 0.25 / 2.16 there (zero motion 0.46). The corrections cut the error on the corrected states by
+  40 % at no cost on the demos; direction agreement on those slow human frames is noisy for both. W is the serve
+  candidate for the next arm round; the batch-32 three-way (real / sim / both, `~/queue_night.sh`) runs after G32.
+- Deployment follow-up still owed: execute 8 steps per chunk (or prefetch the next chunk) and send 224 px images,
+  since the arm moves only ~27 % of the time at 4 steps per 0.6-1.2 s round trip.

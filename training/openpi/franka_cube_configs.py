@@ -118,6 +118,9 @@ _FRANKA_CUBE_CONFIGS = [
     # H: F's recipe on the phase-windowed demos (scripts/segment_phases.py + episodes_to_lerobot.py --windows): the 13
     # whole episodes under the task prompt plus goal-labelled phase windows ("Grasp the small orange cube." ...)
     _franka_cube_config("pi05_franka_cube_h", "cube_v1_phases", peak_lr=2.5e-5),
+    # DROID co-training: F's recipe on cube_v1 repeated 7x + 100 DROID episodes (about 50/50 by frames), built by
+    # training/droid_mix.py on the box (DROID actions recomputed as (q[t+1]-q[t])/0.2 to match the cube convention)
+    _franka_cube_config("pi05_franka_cube_mix", "cube_v1_droidmix", peak_lr=2.5e-5),
     # correction loop (training/README.md section 7): the baseline recipe warm-started from one of our checkpoints on
     # the merged demos + corrections dataset; both come from the environment so each round is a change of two
     # variables, not a new config: FRANKA_CUBE_INIT=<checkpoint>/params (default: pi05-DROID, i.e. a cold start),
