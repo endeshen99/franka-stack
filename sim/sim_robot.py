@@ -299,6 +299,10 @@ class _GripperCmd:
 # --------------------------------------------------------------------------------------
 # SimRobot
 # --------------------------------------------------------------------------------------
+_INSTABILITY_WARNINGS = (mujoco.mjtWarning.mjWARN_BADQPOS, mujoco.mjtWarning.mjWARN_BADQVEL,
+                         mujoco.mjtWarning.mjWARN_BADQACC)
+
+
 class SimRobot:
     """Drop-in stand-in for FrankaArm backed by MuJoCo (see module docstring)."""
 
@@ -581,7 +585,46 @@ class SimRobot:
         # gravity + Coriolis compensation on the arm (the real controller does this internally)
         d.qfrc_applied[self.arm_dadr] = d.qfrc_bias[self.arm_dadr]
         self._apply_ctrl()
-        mujoco.mj_step(self.model, d)
+        try:
+            mujoco.mj_step(self.model, d)
+            # MuJoCo answers a bad qpos/qvel/qacc with its own mj_resetData (arm at qpos0, i.e. NOT the commanded
+            # pose, objects at their XML poses) and leaves the warning counter set; finish the job from there
+            bad = [w.name[7:] for w in _INSTABILITY_WARNINGS if d.warning[w].number]
+            if not bad and not np.isfinite(d.qacc).all():
+                bad = ["non-finite qacc"]
+        except mujoco.FatalError as exc:   # e.g. collisionTask on NaN poses: the data is already poisoned
+            bad = [str(exc).splitlines()[0][:120]]
+        if bad:
+            self._recover_instability(", ".join(bad), t + PHYSICS_DT)
+
+    def _recover_instability(self, detail: str, t: float) -> None:
+        """The physics blew up (MuJoCo's BADQACC warning or a FatalError inside mj_step): rebuild the state in place.
+
+        The arm goes back to the last finite commanded pose, the fingers to their commanded width, the objects to
+        their reset positions, and every pending trajectory, servo reference and gripper command is dropped. The
+        trial that was running is lost (the caller sees the arm standing at its last target); the server and the
+        rest of the run survive. Without this one unstable step poisoned MjData with NaNs and the next collision
+        query raised a FatalError that ended the whole bench run (2026-12-04, sim_corr_r1 trial 6).
+        """
+        d = self.data
+        q = self._q_cmd if np.isfinite(self._q_cmd).all() else np.asarray(HOME_Q, dtype=float)
+        w = self._w_cmd if np.isfinite(self._w_cmd) else GRIPPER_MAX_WIDTH
+        mujoco.mj_resetData(self.model, d)
+        for w in _INSTABILITY_WARNINGS:
+            d.warning[w].number = 0
+        d.time = t
+        d.qpos[self.arm_qadr] = q
+        d.qpos[self.finger_qadr] = w / 2.0
+        self._q_cmd = np.asarray(q, dtype=float).copy()
+        self._w_cmd = float(w)
+        self._traj = self._servo_ref = self._gripper = None
+        self._apply_ctrl()
+        for name, pos in getattr(self, "asset_positions", {}).items():
+            self._place_body(f"{name}/{name}_free", pos)
+        mujoco.mj_forward(self.model, d)
+        self.instability_resets = getattr(self, "instability_resets", 0) + 1
+        msg = f"[sim] PHYSICS UNSTABLE ({detail}) at t={t:.2f}: state rebuilt at the last commanded pose, objects reset (#{self.instability_resets})"
+        self.log.append(msg); print(msg, flush=True)
 
     def _advance_trajectory(self, t: float) -> None:
         tr = self._traj
