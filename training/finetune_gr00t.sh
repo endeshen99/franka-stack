@@ -14,9 +14,9 @@ DATASET=${DATASET:-cube_v1_gr00t}
 EXP=${1:-${EXP:-cube_v1_$(date +%m%d)}}
 TAG=oxe_droid_relative_eef_relative_joint          # the N1.7-DROID checkpoint's embodiment: eef_9d / gripper_position / joint_position
 BASE=${BASE:-nvidia/GR00T-N1.7-DROID}
-OUT=${OUT:-$FS/checkpoints/gr00t/$EXP}
+OUTROOT=${OUTROOT:-$FS/checkpoints/gr00t}; OUT=$OUTROOT/$EXP   # the launcher writes to <output-dir>/<experiment-name>
 GBS=${GBS:-16}; ACC=${ACC:-2}                      # effective batch 32; 40 GB: try GBS=8 ACC=4 on OOM
-STEPS=${STEPS:-3000}
+STEPS=${STEPS:-3000}; SAVE=${SAVE:-500}                 # STEPS=20 SAVE=10 for a smoke test
 [ -f "$FS/env.sh" ] && source "$FS/env.sh"
 export UV_PROJECT_ENVIRONMENT=${UV_PROJECT_ENVIRONMENT:-$HOME/venvs/groot}
 [ -x "$UV_PROJECT_ENVIRONMENT/bin/python" ] || { echo "no venv at $UV_PROJECT_ENVIRONMENT; build it like serve_groot.sh (uv sync --python 3.12)"; exit 1; }
@@ -38,9 +38,9 @@ uv run python gr00t/experiment/launch_finetune.py \
   --base-model-path "$BASE" \
   --dataset-path "$DATASETS/$DATASET" \
   --embodiment-tag "$TAG" \
-  --output-dir "$OUT" --experiment-name "$EXP" \
+  --output-dir "$OUTROOT" --experiment-name "$EXP" \
   --global-batch-size "$GBS" --gradient-accumulation-steps "$ACC" \
-  --max-steps "$STEPS" --save-steps 500 --save-total-limit 6 \
+  --max-steps "$STEPS" --save-steps "$SAVE" --save-total-limit 6 \
   --learning-rate 1e-4 --warmup-ratio 0.05 --weight-decay 1e-5 \
   --num-gpus 1 --dataloader-num-workers 4 \
   --tune-projector --tune-diffusion-model --no-tune-llm --no-tune-visual \
