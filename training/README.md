@@ -109,7 +109,7 @@ trains the image encoder in full and LoRA elsewhere). Serving an `abs` checkpoin
 actions are positions (`-P actions_are_velocity=false`); a 5 Hz checkpoint needs the control rate and scale changed
 on the bench side (not done yet).
 
-`training/overnight_queue.sh` runs D, A1, B, C, A3, A2 back to back in tmux, evaluates each, and serves the best pi05;
+`training/overnight_queue.sh` runs A1, D, B, C, A2 back to back in tmux, evaluates each, and serves the best pi05;
 `~/queue/summary.txt` and `~/queue/results.tsv` on the box hold the outcome.
 
 ## Known gaps

@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Overnight experiment queue on the training box (2026-12-04 plan; see training/README.md "Overnight queue"):
+#   A1 GR00T baseline (projector + head, backbone frozen), 15 Hz   (first: the stage proven end to end today)
 #   D  pi05 freeze order fixed (img frozen, LLM LoRA, action expert full), 15 Hz velocities
-#   A1 GR00T baseline (projector + head, backbone frozen), 15 Hz
 #   B  pi05 at 5 Hz            } on D's freeze recipe if D beat the baseline's replay error, else on openpi's
 #   C  pi05 absolute targets   }
-#   A3 GR00T with the language model unfrozen (GBS 8 x ACC 4; retried at the end with 4 x 8 on failure)
+#   (A3, GR00T with the language model unfrozen, OOMs on 40 GB even at GBS 4 x ACC 8: ~3 B trainable params with fp32 Adam. 80 GB card.)
 #   A2 GR00T at 5 Hz
 # Every stage continues past failures; each pi05 run gets the replay numbers, each GR00T run NVIDIA's open-loop MSE;
 # the best pi05 by replay error is served at the end. Run it in tmux:  tmux new -d -s queue ~/franka-pour-over/franka-stack-training/overnight_queue.sh
@@ -38,15 +38,15 @@ gr00t_eval() {                              # gr00t_eval <exp> <dataset> [args]:
 log "queue start; baseline replay error $BASELINE_DISP deg; steps $STEPS"
 printf "baseline\tpi05_franka_cube_lora\t2999\t%s\t0.73\n" "$BASELINE_DISP" > "$Q/results.tsv"
 
+# A1
+stage A1 env STEPS=$STEPS DATASET=cube_v1_gr00t "$T/finetune_gr00t.sh" a1_g15 && gr00t_eval a1_g15 cube_v1_gr00t --execution-horizon 8
+
 # D
 stage D env CONFIG=pi05_franka_cube_d DATASET=cube_v1 STEPS=$STEPS "$T/finetune_pi05.sh" d --num-train-steps="$STEPS" \
   && { pi05_eval pi05_franka_cube_d d 1000; pi05_eval pi05_franka_cube_d d "$LAST"; }
 D_DISP=$(awk -F'\t' '$1=="d" && $3=="'"$LAST"'" {print $4}' "$Q/results.tsv")
 SUFFIX=""; if [ -n "${D_DISP:-}" ] && awk "BEGIN{exit !($D_DISP < $BASELINE_DISP)}"; then SUFFIX="_d"; fi
 log "D replay ${D_DISP:-FAIL} vs baseline $BASELINE_DISP -> B and C use recipe '${SUFFIX:-openpi}'"
-
-# A1
-stage A1 env STEPS=$STEPS DATASET=cube_v1_gr00t "$T/finetune_gr00t.sh" a1_g15 && gr00t_eval a1_g15 cube_v1_gr00t --execution-horizon 8
 
 # B (5 Hz): 3 executed steps = 0.6 s, close to the baseline's 8 steps at 15 Hz
 stage B env CONFIG=pi05_franka_cube_5hz$SUFFIX DATASET=cube_v1_5hz "$T/finetune_pi05.sh" b5hz --num-train-steps="$STEPS" \
@@ -56,17 +56,8 @@ stage B env CONFIG=pi05_franka_cube_5hz$SUFFIX DATASET=cube_v1_5hz "$T/finetune_
 stage C env CONFIG=pi05_franka_cube_abs$SUFFIX DATASET=cube_v1_abs NORM_STATS=1 "$T/finetune_pi05.sh" cabs --num-train-steps="$STEPS" \
   && { pi05_eval pi05_franka_cube_abs$SUFFIX cabs 1000 --absolute; pi05_eval pi05_franka_cube_abs$SUFFIX cabs "$LAST" --absolute; }
 
-# A3 (language model unfrozen)
-A3_OK=0
-stage A3 env STEPS=$STEPS DATASET=cube_v1_gr00t TUNE_LLM=1 GBS=8 ACC=4 "$T/finetune_gr00t.sh" a3_llm && { A3_OK=1; gr00t_eval a3_llm cube_v1_gr00t --execution-horizon 8; }
-
 # A2 (GR00T at 5 Hz)
 stage A2 env STEPS=$STEPS DATASET=cube_v1_gr00t_5hz "$T/finetune_gr00t.sh" a2_g5 && gr00t_eval a2_g5 cube_v1_gr00t_5hz --execution-horizon 3
-
-# A3 retry with the smaller split
-if [ "$A3_OK" = 0 ]; then
-  stage A3_retry env STEPS=$STEPS DATASET=cube_v1_gr00t TUNE_LLM=1 GBS=4 ACC=8 "$T/finetune_gr00t.sh" a3_llm && gr00t_eval a3_llm cube_v1_gr00t --execution-horizon 8
-fi
 
 # serve the best pi05 (lowest replay error over the final checkpoints, baseline included)
 best=$(awk -F'\t' '$3=="2999" || $3=="'"$LAST"'"' "$Q/results.tsv" | sort -t$'\t' -k4,4g | head -1)

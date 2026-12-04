@@ -102,6 +102,9 @@ _FRANKA_CUBE_CONFIGS = [
     # C: absolute joint targets (q[t+1]) with own norm stats
     _franka_cube_config("pi05_franka_cube_abs", "cube_v1_abs", own_stats=True),
     _franka_cube_config("pi05_franka_cube_abs_d", "cube_v1_abs", freeze="d", own_stats=True),
+    # E: 5 Hz + absolute targets (own norm stats)
+    _franka_cube_config("pi05_franka_cube_5hz_abs", "cube_v1_5hz_abs", own_stats=True),
+    _franka_cube_config("pi05_franka_cube_5hz_abs_d", "cube_v1_5hz_abs", freeze="d", own_stats=True),
     TrainConfig(
         # the same data path without LoRA (full fine-tune of pi05-DROID): needs the 80 GB card or fsdp
         name="pi05_franka_cube_full",
