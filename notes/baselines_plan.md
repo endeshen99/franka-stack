@@ -776,3 +776,22 @@ raises if the deprecated LEROBOT_HOME is set (only HF_LEROBOT_HOME).
   up to 2 s earlier in 0.5 s steps. Queued after G (`~/queue_h.sh`). Decision metric: replay on the shared frames
   (episodes 0, 6, 12) against F's 0.94 deg, plus the phase-prompt replay and the new predicted/recorded magnitude line
   (is the descent more decisive?). Inference sequencing deferred until the fit says yes.
+- G result (2026-12-04, 20:40 UTC): replay 0.94 deg / cos 0.65 / magnitude 1.71 at step 1999 (1.49 deg at 1000). F
+  stays the best checkpoint (0.93 deg / cos 0.74 / magnitude 1.91). Unfreezing the image encoder and action expert
+  did not help at this data size; the batch-32 rerun is still owed for a clean ablation.
+- F is not timid: its predicted 8-step displacement is 1.9x the demo's (per-episode 1.7-3.8). The arm looks slow for
+  a different reason, measured on today's episodes: the bench executes 4 steps at 15 Hz (0.27 s) and then waits 0.7-1.0
+  s for the next chunk, 4.7 commands per second overall, so the arm moves about a quarter of the time. Round trip from
+  the station: 1.25 s at 640x360, 0.6 s at 224 px; 235 ms on the GPU box itself (shared with training); ping 105 ms.
+  Fix is on the deployment side (execute 8 per chunk, or request the next chunk while the current one plays, and
+  send smaller images), not in the data. The earlier "hedged regression" diagnosis was wrong on the cause.
+- Correction round 1 (2026-12-04, 12:48-13:16 local): two check rounds found and fixed a teleop gripper-state desync
+  (A/B presses ignored until `_latch` re-read the width) and policy opens mid-carry about 8 s after hand-back (hold
+  guard: a client open is refused while the fingers hold something above table + 5 cm; fired twice in 13 trials).
+  The ZED 2i vanished from the SDK list once and the server silently took the Mini as the shoulder camera; replugging
+  fixed the camera, the code now refuses the Mini as exterior and exits on a missing camera. 13 episodes, 30 Hz, 97-99 %
+  fresh frames, 37 human segments, 205 s of human control, 11 of 13 placed with help. Pattern in every episode: the
+  policy does the coarse reach and the carry; the human does the close approach + grasp (first segment, 5-11 s, ends
+  with the close) and the descent + release (last segments, 2-7 s). Merged set `cube_v2` = 13 demos (4550 frames) +
+  37 segments (3072 frames), human frames only; warm start from F queued as `~/queue_w.sh` (W) after H, with F scored
+  on four correction segments first as the baseline.
