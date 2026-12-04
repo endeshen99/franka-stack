@@ -694,3 +694,25 @@ and the orchestration scripts `finetune_pi05.sh` / `finetune_gr00t.sh` (source t
 datasets rsynced and transcoded to H.264, openpi config installed, one sample through repack + DroidInputs OK
 (state 8, actions 15x8, prompt), GR00T stats generated and the N1.7 loader opens the 13 episodes. The pinned lerobot
 raises if the deprecated LEROBOT_HOME is set (only HF_LEROBOT_HOME).
+
+### 2026-12-04 — pi05 LoRA run 1 (cube_v1, 13 episodes) and the first robot trial
+- `pi05_franka_cube_lora/cube_v1_lora` on the Lambda A100 40 GB: 3000 steps, 3.1 s/step, loss 1.55 → 0.0036. Stopped at
+  522 to serve checkpoint 500; resumed (`RESUME=1`) to the end. Final checkpoint is `2999` (openpi names the last step so).
+- Trial 1 with step 500 (bench, replan 8): the first two seconds matched the demonstrations, then the arm drifted up and
+  away (j2 peaked at +7° vs +26° in the demos, j6 at 132° vs 154°). Decoding checked and correct: gripper 1-g both ways,
+  velocity ×0.2 integrated from the measured joints, cameras and sizes match training, start pose = teleop home.
+- The training loss says nothing about the fit: `training/openpi/eval_offline.py` samples chunks on recorded frames and
+  compares with the recorded actions (18 frames of eps 0/6/12, 8-step displacement, degrees):
+
+  | step | displacement err | worst joint | direction cos | gripper err |
+  |---|---|---|---|---|
+  | 500 | 1.94 | 4.9 | 0.47 | 0.08 |
+  | 1000 | 1.68 | 4.3 | 0.57 | 0.07 |
+  | 1500 | 1.27 | 3.1 | 0.77 | 0.05 |
+  | 2000 | 1.17 | 2.9 | 0.69 | 0.04 |
+  | 2500 | 1.19 | 3.1 | 0.70 | 0.03 |
+  | 2999 | 1.03 | 2.5 | 0.73 | 0.02 |
+
+  Predicting no motion scores 1.25. So the fit is still weak at 3000 steps on this data; the 15-step/15 Hz chunks are
+  mostly near-zero motion. Next: trial with 2999 and `-P replan_interval=4`; a 5 Hz variant of the dataset; correction
+  data (takeover mode) with varied cube positions and off-nominal starts.
