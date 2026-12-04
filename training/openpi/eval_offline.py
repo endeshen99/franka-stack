@@ -43,14 +43,13 @@ def main() -> int:
     dc = cfg.data.create(cfg.assets_dirs, cfg.model)
     ds = _dl.create_torch_dataset(dc, cfg.model.action_horizon, cfg.model)
     H = cfg.model.action_horizon
-    ep_idx = np.asarray([int(ds[i]["episode_index"]) for i in range(len(ds))]) if hasattr(ds, "__len__") else None
-    # episode boundaries from the LeRobot columns (cheap: episode_index per frame)
-    import pandas as pd  # lerobot pins pandas
+    # episode boundaries from the LeRobot column (cheap). The fallback walks every frame through ds[i], which decodes
+    # the videos: minutes on the 13-episode set, 12+ minutes on the 278-episode phase set, so it is a last resort.
     hf = getattr(ds, "_dataset", None) or getattr(ds, "dataset", None)
     try:
-        ep_col = np.asarray(hf.hf_dataset["episode_index"]) if hf is not None else ep_idx
+        ep_col = np.asarray(hf.hf_dataset["episode_index"])
     except Exception:  # noqa: BLE001
-        ep_col = ep_idx
+        ep_col = np.asarray([int(ds[i]["episode_index"]) for i in range(len(ds))])
     episodes = sorted(set(int(e) for e in ep_col))
     if a.episodes:
         episodes = [int(e) for e in a.episodes.split(",")]
