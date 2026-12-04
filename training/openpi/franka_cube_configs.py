@@ -1,5 +1,6 @@
 # ---- franka-stack: pi05 fine-tuning configs (appended to openpi's src/openpi/training/config.py by
 # ---- training/openpi/install_config.py; everything below uses names that config.py already imports) ----
+import os as _franka_os  # noqa: E402  (config.py itself does not import os)
 @dataclasses.dataclass(frozen=True)
 class FrankaCubeDataConfig(DataConfigFactory):
     """franka-stack dataset from scripts/episodes_to_lerobot.py --layout openpi: DROID key names under LeRobot's
@@ -55,9 +56,11 @@ _PI05_DROID_WEIGHTS = "gs://openpi-assets/checkpoints/pi05_droid/params"
 
 
 def _franka_cube_config(name: str, dataset: str, *, freeze: str = "openpi", own_stats: bool = False,
-                        steps: int = 2_000, batch_size: int = 32, peak_lr: float = 1.25e-5) -> TrainConfig:
+                        steps: int = 2_000, batch_size: int = 32, peak_lr: float = 1.25e-5, warmup: int = 100,
+                        init: str = _PI05_DROID_WEIGHTS, save_interval: int = 500) -> TrainConfig:
     """One fine-tuning config per (dataset, freeze recipe, norm stats). repo_id ende/franka_<dataset> is the symlink
-    finetune_pi05.sh makes under $HF_LEROBOT_HOME/ende/ for $DATASET."""
+    finetune_pi05.sh makes under $HF_LEROBOT_HOME/ende/ for $DATASET. ``init``: the params dir the run starts from
+    (pi05-DROID, or one of our own checkpoints for a warm start in the correction loop)."""
     if freeze == "d":
         model = _FRANKA_CUBE_D_MODEL
         freeze_filter = nnx.Any(model.get_freeze_filter(), nnx.PathContains("img"))   # + freeze the image encoder
@@ -74,18 +77,18 @@ def _franka_cube_config(name: str, dataset: str, *, freeze: str = "openpi", own_
             base_config=DataConfig(prompt_from_task=True, action_sequence_keys=("action",)),   # our column is "action"
             assets=AssetsConfig() if own_stats else _DROID_ASSETS,
         ),
-        weight_loader=weight_loaders.CheckpointWeightLoader(_PI05_DROID_WEIGHTS),
+        weight_loader=weight_loaders.CheckpointWeightLoader(init),
         freeze_filter=freeze_filter,
         ema_decay=None,                                  # off for LoRA (openpi's recipe)
         # schedule of Ende's pi05_libero_lora_moka (endeshen99/openpi, ~10 trajectories): openpi's default warms up
         # for 1000 steps and decays over 30k, which does not fit a short run
-        lr_schedule=_optimizer.CosineDecaySchedule(warmup_steps=100, peak_lr=peak_lr, decay_steps=steps, decay_lr=peak_lr / 10),
+        lr_schedule=_optimizer.CosineDecaySchedule(warmup_steps=warmup, peak_lr=peak_lr, decay_steps=steps, decay_lr=peak_lr / 10),
         optimizer=_optimizer.AdamW(clip_gradient_norm=1.0),
         num_train_steps=steps,
         batch_size=batch_size,
         log_interval=50,
-        save_interval=500,
-        keep_period=500,
+        save_interval=save_interval,
+        keep_period=save_interval,
         num_workers=4,
         wandb_enabled=False,
     )
@@ -104,6 +107,12 @@ _FRANKA_CUBE_CONFIGS = [
     _franka_cube_config("pi05_franka_cube_abs_d", "cube_v1_abs", freeze="d", own_stats=True),
     # F: the baseline recipe at double the learning rate
     _franka_cube_config("pi05_franka_cube_lr2x", "cube_v1", peak_lr=2.5e-5),
+    # correction loop (training/README.md section 7): the baseline recipe warm-started from one of our checkpoints on
+    # the merged demos + corrections dataset; both come from the environment so each round is a change of two
+    # variables, not a new config: FRANKA_CUBE_INIT=<checkpoint>/params (default: pi05-DROID, i.e. a cold start),
+    # FRANKA_CUBE_DATASET=<dataset> (default cube_v2). 1000 steps, 50-step warmup, a checkpoint every 250
+    _franka_cube_config("pi05_franka_cube_warm", _franka_os.environ.get("FRANKA_CUBE_DATASET", "cube_v2"), steps=1_000, warmup=50,
+                        init=_franka_os.environ.get("FRANKA_CUBE_INIT", _PI05_DROID_WEIGHTS), save_interval=250),
     # E: 5 Hz + absolute targets (own norm stats)
     _franka_cube_config("pi05_franka_cube_5hz_abs", "cube_v1_5hz_abs", own_stats=True),
     _franka_cube_config("pi05_franka_cube_5hz_abs_d", "cube_v1_5hz_abs", freeze="d", own_stats=True),

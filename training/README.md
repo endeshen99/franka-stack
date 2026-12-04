@@ -120,12 +120,17 @@ worse at 2000), so the next data is corrections, not more hyper-parameters. The 
 1. Serve the current best checkpoint (`openpi/serve_finetuned.sh`), run trials on the arm with the server started
    `--record --takeover quest` (README "Takeover"), squeeze the grip when the policy drifts, recover onto the
    demonstrated path, correct forward, release. ~10 takeovers per round.
-2. `scripts/episodes_to_lerobot.py data/episodes --out data/lerobot/cube_r<N> --fps 15 --frames human --episode <the
-   round's dirs>`: the human segments become dataset episodes; rsync to `$FS/datasets/`, transcode (section 2).
-3. Train on the demos + every round so far (not the corrections alone: the policy forgets the clean behaviour), warm-
-   started from the previous checkpoint with a short schedule (500-1000 steps, short warmup): a config with
-   `weight_loader=CheckpointWeightLoader(<previous checkpoint>/params)` on a merged dataset. Replay-evaluate (section 6)
-   on the two or three episodes held out of training, then serve and go again.
+2. One conversion call builds the merged dataset: the 13 demos (converted whole: no takeover in them) plus every
+   round's takeover episodes (human segments only):
+   `scripts/episodes_to_lerobot.py data/episodes --out data/lerobot/cube_v2 --fps 15 --trim-idle --frames human
+   --episode <demo dir> x13 --episode <round dir> ...` (no `--only-success`: takeover episodes carry no score). Keep two
+   or three demos out for the replay metric. rsync to `$FS/datasets/`, transcode (section 2).
+3. Train on the merged set (not the corrections alone: the policy forgets the clean behaviour), warm-started from the
+   previous checkpoint: `FRANKA_CUBE_INIT=$FS/openpi/checkpoints/pi05_franka_cube_lora/cube_v1_lora/2999/params
+   FRANKA_CUBE_DATASET=cube_v2 CONFIG=pi05_franka_cube_warm DATASET=cube_v2 ./finetune_pi05.sh cube_v2_r1` (1000 steps,
+   50-step warmup, checkpoints every 250; the env variables are read when openpi's config module imports, so set them
+   on the training command and on the eval / serve commands of that run). Replay-evaluate (section 6) on the held-out
+   demos, then serve and go again.
 
 Each round is ~25 min of training on the A100 for 500 steps, so with a separate serving box the round time is set
 by the recording, not the GPU.
