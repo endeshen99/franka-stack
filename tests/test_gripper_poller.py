@@ -266,3 +266,33 @@ def test_a_command_whose_future_never_resolves_does_not_freeze_the_width_readout
         assert _wait_for(lambda: arm._gripper.reads > reads_while_pending + 2, timeout=2.0)   # polling resumed
     finally:
         arm._stop_gripper_thread()
+
+
+def test_implausible_width_reads_are_dropped_and_busy_tracks_the_in_flight_command():
+    """2026-12-04 on the arm: a grasp on empty air ran past the command timeout, the width poll resumed while
+    libfranka was still inside the command, and the overlapping reads came back as 2.1 m. Such a read must not
+    reach the cache (the agent would see 'fully open'); and gripper_busy tells callers the width is pre-command."""
+    arm = _arm(read_s=0.0, poll_s=0.05)
+    try:
+        assert _wait_for(lambda: arm._gripper_width_t > 0)
+        assert arm.gripper_busy is False
+        good = arm.gripper_width
+        junk = [2.1669999, -0.5, float("nan")]
+        real_width = type(arm._gripper).width
+
+        def junk_width(self):
+            self.reads += 1
+            return junk[(self.reads - 1) % len(junk)]
+        type(arm._gripper).width = property(junk_width)
+        try:
+            n = arm._gripper.reads
+            assert _wait_for(lambda: arm._gripper.reads > n + 3)
+            assert arm.gripper_width == good                     # nothing implausible was cached
+        finally:
+            type(arm._gripper).width = real_width
+        fut = arm._submit_gripper(lambda g: StubBoolFuture(after_s=0.3))
+        assert _wait_for(lambda: arm.gripper_busy, timeout=1.0)   # in flight
+        assert fut.wait(2.0) and arm.gripper_busy is False        # cleared on completion
+        assert arm.gripper_last_error == ""
+    finally:
+        arm._stop_gripper_thread()

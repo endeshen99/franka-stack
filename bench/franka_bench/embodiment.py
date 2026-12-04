@@ -43,6 +43,7 @@ _Q_MAX = np.array([2.7501, 1.7918, 2.9065, -0.1458, 2.8101, 4.5205, 3.0196]) - 0
 GRIPPER_MAX_WIDTH = 0.08
 MORPHOLOGY = "fr3-franka-hand-nt"
 _GRIP_DEADBAND = 0.1          # normalized; a smaller change in the commanded grip sends no new finger command
+_GRIP_CLOSE = 0.05            # normalized; at or below this the finger command is a force grasp, above it a position move
 
 _EEF_DOCS = """Franka FR3 arm with the two-finger Franka Hand on a table. Coordinates are metres and radians in the \
 robot BASE frame: +x points forward, away from the base (the direction the arm reaches), +y to the arm's left, \
@@ -52,10 +53,15 @@ lowest allowed z follows it, keeping the finger pads (8 mm below that point) jus
 cube standing on the table is grasped at about z = 0.04, i.e. 2 cm above the surface. At the start of every trial \
 the gripper points straight down and rx = ry = rz = 0 mean that start orientation; rz turns the fingers about \
 the vertical (positive = counter-clockwise seen from above), rx and ry tilt the gripper. grip is the finger \
-opening: 1 = fully open (80 mm), 0 = closed; closing clamps with force and holds, so grasp by setting grip to \
-0 while the object is between the fingers. The fingers open along the gripper's own y axis, which at the \
-start orientation runs along the table's x direction. A move is reached when the readback matches the setpoint \
-within about a centimetre; the controller is compliant, so a target below a surface is not reached."""
+opening: 1 = fully open (80 mm), 0 = closed. grip = 0 clamps with force and holds whatever is between the \
+fingers (they close until something stops them), so grasp by setting grip to 0 while the object is between \
+the fingers; any other grip value just moves the fingers to that opening without force. A grip change finishes \
+before the next state is reported, so the gripper_width you read back after it is the real opening: near the \
+object's thickness when holding it, near 0 when the fingers closed on nothing. At the start orientation the \
+fingers sit to the arm's left and right and open along the base y direction, so a straight-down pinch closes \
+along y and grips faces that run along x; turn rz to pinch along another direction. A move is reached when \
+the readback matches the setpoint within about a centimetre; the controller is compliant, so a target below \
+a surface is not reached."""
 
 _POINTING_DOCS = """ A pointing tool is available: locate(camera, x, y) turns a pixel of the last image you received \
 from that camera into a base-frame point (with its height above the table and the offset from the fingertip \
@@ -441,7 +447,11 @@ class FrankaEmbodiment(EmbodimentBase):
                 raise
             return self._end_on_reflex(exc)
         if self._grip_sent is None or abs(grip - self._grip_sent) >= _GRIP_DEADBAND:
-            self._link.call("gripper", width=grip * GRIPPER_MAX_WIDTH)
+            # grip 0 is the force grasp (libfranka closes until something stops the fingers, whatever width it is
+            # given); any other opening is a position move. wait=True: the Hand finishes before the next state is
+            # read, so the policy's readback is the real opening (2026-12-04: the agent read the pre-command width,
+            # concluded the fingers had not moved, and reopened before they had)
+            self._link.call("gripper", width=grip * GRIPPER_MAX_WIDTH, grasp=grip <= _GRIP_CLOSE, wait=True)
             self._grip_sent = grip
         self._steps += 1
         st = self._link.call("state")

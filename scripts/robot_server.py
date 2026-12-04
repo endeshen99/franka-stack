@@ -33,9 +33,11 @@ from __future__ import annotations
 
 import argparse
 import base64
+import faulthandler
 import json
 import math
 import os
+import signal
 import socket
 import socketserver
 import sys
@@ -277,6 +279,11 @@ class GuardedRobot:
             return {"q": np.asarray(s["q"], dtype=float).tolist(), "dq": np.asarray(s["dq"], dtype=float).tolist(),
                     "ee_pos": T[:3, 3].tolist(), "ee_quat": matrix_to_quat(T[:3, :3]).tolist(),
                     "gripper_width": float(s["gripper_width"]),
+                    # finger-command status (real arm; sim/fake widths are live): a stale width is labelled busy
+                    "gripper_busy": bool(s.get("gripper_busy", False)),
+                    "gripper_width_age_s": float(s.get("gripper_width_age_s", 0.0)),
+                    "gripper_result": getattr(self.robot, "gripper_last_result", None),
+                    "gripper_error": getattr(self.robot, "gripper_last_error", "") or None,
                     "f_ext": None if f is None else np.asarray(f, dtype=float).tolist(),
                     "has_errors": bool(s.get("has_errors", False)), "errors": str(s.get("errors", "")),
                     "moving": bool(self.robot.is_moving()) if hasattr(self.robot, "is_moving") else False,
@@ -460,21 +467,45 @@ class GuardedRobot:
         self._after_send()
         return {"clamped": clamped, "cmd_q": q_step.tolist()}
 
-    def gripper(self, width: float, grasp: Optional[bool] = None) -> Dict[str, Any]:
-        """Non-blocking finger command: closing uses grasp() (holds with force), opening uses move()."""
+    GRIPPER_WAIT_S = 4.0            # a full 80 mm travel takes 0.8 s; a grasp that finds nothing has run past 2.5 s
+
+    def gripper(self, width: float, grasp: Optional[bool] = None, wait: bool = False,
+                timeout: float = GRIPPER_WAIT_S) -> Dict[str, Any]:
+        """Finger command: ``grasp`` closes with force and holds (libfranka closes until something stops the
+        fingers, whatever ``width`` says), ``move`` goes to ``width`` and stops. ``grasp=None`` picks grasp when
+        narrowing. Non-blocking by default; ``wait=True`` returns after the Hand finished (or ``timeout``), with
+        ``done``, ``holding`` (grasp: libfranka's verdict), ``error`` and the width read after the motion, so a
+        caller's next state is not the pre-command width (2026-12-04: the agent read the stale width, concluded the
+        fingers had not moved, and reopened before they had)."""
         w = float(min(max(width, 0.0), GRIPPER_MAX_WIDTH))
-        with self._lock:
+        with self._lock:   # held through the wait, like home/settle: a stepped sim must not be advanced by two threads
             cur = float(self._state_raw()["gripper_width"])
             if grasp is None:
                 grasp = w < cur - 0.002
             if grasp:
-                self.robot.gripper_grasp(w, force=self.gripper_force, speed=self.gripper_speed)
+                fut = self.robot.gripper_grasp(w, force=self.gripper_force, speed=self.gripper_speed)
             else:
-                self.robot.gripper_move(w, speed=self.gripper_speed)
+                fut = self.robot.gripper_move(w, speed=self.gripper_speed)
             self._grip_cmd = w
             if self.recorder is not None:
                 self.recorder.set_command(gripper=w, grasp=bool(grasp))
-            return {"width": w, "grasp": bool(grasp)}
+            out: Dict[str, Any] = {"width": w, "grasp": bool(grasp)}
+            if not wait:
+                return out
+            done = bool(fut.wait(float(timeout)))
+            t_done = time.time()
+            holding = bool(fut.get()) if done else None
+            error = getattr(fut, "error", None) if done else f"gripper command still running after {timeout:g} s"
+            # the real arm refreshes its cached width on its gripper thread right after the command: wait for a read
+            # taken after completion (sim/fake widths are live, so this falls through at once)
+            age = getattr(self.robot, "gripper_width_age_s", 0.0)
+            deadline = time.time() + 1.0
+            while done and age > time.time() - t_done and time.time() < deadline:
+                time.sleep(0.02)
+                age = getattr(self.robot, "gripper_width_age_s", 0.0)
+            out.update(done=done, holding=holding, error=error or None,
+                       gripper_width=float(self._state_raw()["gripper_width"]))
+        return out
 
     HOME_TOL_RAD = 0.02
 
@@ -889,6 +920,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Optional[List[str]] = None) -> int:
     args = build_parser().parse_args(argv)
+    if hasattr(signal, "SIGUSR1"):
+        # `kill -USR1 <pid>` dumps every thread's Python stack to stderr: the way to see where a handler sits when
+        # a client reports "connection lost ... timed out" (gdb cannot attach under this box's ptrace scope)
+        faulthandler.register(signal.SIGUSR1, all_threads=True, chain=True)
     guarded = make_backend(args)
     if args.record is not None:
         rec = attach_recorder(guarded, args.record, hz=args.record_hz)

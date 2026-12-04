@@ -114,6 +114,7 @@ DEFAULT_COLLISION_FORCE_N = 20.0
 GRIPPER_POLL_S = 0.5                 # period of FrankaArm's gripper thread: width poll at 2 Hz (never on a caller's thread)
 TAU_FRAC_MAX = 2.0                   # tau_frac > 1 lets the worst-case lever-arm bound exceed the rated joint limit
 GRIPPER_SPEED = 0.1                  # m/s, libfranka example value; the Hand clamps to its own maximum
+GRIPPER_MAX_WIDTH = 0.08             # m, the Franka Hand fully open (its homed max_width reads a hair above)
 
 # libfranka error classes for teleop's auto-recovery (robot.py keeps the list; teleop.py applies the policy).
 # SOFT: the arm stopped itself because a contact/collision threshold tripped (franka::Errors *_reflex); the cause
@@ -487,6 +488,7 @@ class FrankaArm:
         self._gripper_width_t: float = 0.0            # time.time() of the last successful width read
         self._gripper_last_result: Optional[bool] = None   # outcome of the last completed command (grasp: holding?)
         self._gripper_last_error: str = ""
+        self._gripper_busy: bool = False               # a command is in flight on the Hand (the width is not polled)
         self._gripper_cmds: "queue.Queue" = queue.Queue()
         self._gripper_future: Optional["GripperFuture"] = None  # latest command, for gripper_wait()
         self._gripper_thread: Optional[threading.Thread] = None
@@ -495,7 +497,11 @@ class FrankaArm:
         #: a gripper command still "in flight" after this long is treated as finished: the width poll resumes and the
         #: caller's future resolves with an error. A full 80 mm travel at 0.1 m/s takes 0.8 s; 2026-12-01 a stuck
         #: future froze the width readout at 59.7 mm while the fingers were open, and the agent gave up on the Hand.
-        self.gripper_cmd_timeout_s: float = 2.5
+        #: 2026-12-04: a grasp that finds nothing (fingers closing on air) ran past 2.5 s, the poll resumed while
+        #: libfranka was still inside the command, and the Hand answered the overlapping reads with 2.1 m "widths"
+        #: (libfranka's Gripper is not safe for concurrent calls). Hence the longer timeout and the plausibility
+        #: check in _read_gripper_width.
+        self.gripper_cmd_timeout_s: float = 6.0
         self.gripper_read_count: int = 0          # network reads of the Hand width so far (teleop logs their timing)
         self.gripper_read_ms_last: float = 0.0    # duration of the most recent one [ms]
         self._servo_dynamics: float = 1.0
@@ -616,6 +622,8 @@ class FrankaArm:
             "f_ext": (np.asarray(s.O_F_ext_hat_K, dtype=float).reshape(6)[:3]
                       if getattr(s, "O_F_ext_hat_K", None) is not None else None),
             "gripper_width": self.gripper_width,
+            "gripper_busy": self.gripper_busy,
+            "gripper_width_age_s": self.gripper_width_age_s,
             "robot_time": s.time.to_sec(),
             "timestamp": time.time(),
             "has_errors": bool(robot.has_errors),
@@ -670,6 +678,18 @@ class FrankaArm:
             return time.time() - self._gripper_width_t if self._gripper_width_t else float("inf")
 
     @property
+    def gripper_busy(self) -> bool:
+        """True while a finger command is in flight on the Hand; the cached width is pre-command until it clears."""
+        with self._gripper_cache_lock:
+            return self._gripper_busy
+
+    @property
+    def gripper_last_error(self) -> str:
+        """Error text of the last completed gripper command ('' when it succeeded)."""
+        with self._gripper_cache_lock:
+            return self._gripper_last_error
+
+    @property
     def gripper_last_result(self) -> Optional[bool]:
         """Outcome of the last completed gripper command (grasp: True = object held), None if none finished."""
         with self._gripper_cache_lock:
@@ -682,6 +702,9 @@ class FrankaArm:
         with self._gripper_io_lock:
             w = float(self._gripper.width)
         ms = (time.perf_counter() - t0) * 1000.0
+        if not (-0.001 <= w <= GRIPPER_MAX_WIDTH + 0.01):
+            # a read that overlapped a command on the Hand (2026-12-04: 2.17 m); keep the last plausible value
+            raise ValueError(f"implausible gripper width {w:.3f} m (read overlapped a command?)")
         with self._gripper_cache_lock:
             self._gripper_width_cache = w
             self._gripper_width_t = time.time()
@@ -739,11 +762,15 @@ class FrankaArm:
                     superseded.append(pending[0])
                     pending = None
                 try:
+                    with self._gripper_cache_lock:
+                        self._gripper_busy = True
                     with self._gripper_io_lock:
                         new_fut = fn(self._gripper)
                     pending = (new_fut, gfut)
                     pending_since = time.monotonic()
                 except Exception as exc:
+                    with self._gripper_cache_lock:
+                        self._gripper_busy = False
                     with self._gripper_cache_lock:
                         self._gripper_last_result, self._gripper_last_error = False, str(exc)
                     print(f"[FrankaArm] gripper command failed: {exc}")
@@ -766,6 +793,7 @@ class FrankaArm:
                 if done:
                     with self._gripper_cache_lock:
                         self._gripper_last_result, self._gripper_last_error = result, err
+                        self._gripper_busy = False
                     gfut.set(result, err or None)
                     pending = None
                     next_poll = time.monotonic()          # refresh the width right away

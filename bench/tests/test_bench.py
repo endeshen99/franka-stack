@@ -6,6 +6,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -70,14 +71,32 @@ def sim_server():
     if port is None:
         proc.kill()
         pytest.skip("sim robot server did not start (mujoco/EGL missing?)")
+    # drain the server's output (a full pipe would stall its prints) and keep the tail for a post-mortem
+    tail: list = []
+
+    def _drain():
+        for line in proc.stdout:
+            tail.append(line.rstrip())
+            del tail[:-60]
+    threading.Thread(target=_drain, daemon=True).start()
     yield port
     try:
         RobotLink(port=port).call("close")
     except Exception:
         pass
-    proc.wait(timeout=10) if proc.poll() is None else None
+    try:
+        proc.wait(timeout=10) if proc.poll() is None else None
+    except subprocess.TimeoutExpired:
+        # a hung server: ask it for every thread's stack (robot_server registers SIGUSR1 with faulthandler),
+        # give it a moment to write them, then kill it so no zombie keeps the port
+        import signal
+        proc.send_signal(signal.SIGUSR1)
+        time.sleep(1.0)
     if proc.poll() is None:
         proc.kill()
+        proc.wait(timeout=5)
+    time.sleep(0.2)   # let the drain thread pick up the last lines
+    print(f"[sim_server] exit code {proc.returncode}; last output lines:\n" + "\n".join(tail))
 
 
 class _Oracle:
@@ -519,3 +538,31 @@ def test_rotate_turns_the_wrist_image_for_the_policy_and_maps_pointing_pixels_ba
     assert r90._unrotate_pixel("wrist", 0, 0, 480, 640) == (639, 0, 640, 480)
     with pytest.raises(ValueError):
         franka_joint(backend="fake", port=fake_server, attended=False, rotate="wrist=45")
+
+
+def test_grip_commands_finish_before_the_next_observation_and_partial_grips_position_the_fingers(sim_server):
+    """2026-12-04 on the arm: a move_to with grip 0.5 came back with the pre-command width (the Hand had not
+    moved yet), the agent concluded the fingers were dead and reopened. Now a grip change blocks until the fingers
+    stop, so the readback in the same step is the real opening; and only grip <= 0.05 is a force grasp (libfranka
+    closes fully whatever width a grasp is given), any other grip is a position move to that opening."""
+    emb = franka_eef(backend="sim", port=sim_server, attended=False)
+    obs = emb.reset(cube_pick(scorer="auto").scenes[0], seed=3)
+    s0 = obs.state["eef_state"].copy()
+    hold = np.array([*s0[:3], 0.0, 0.0, 0.0, 1.0])
+
+    def grip(g):
+        a = hold.copy(); a[6] = g
+        return emb.step(Action(data=a)).observation.state["gripper_width"][0]
+    assert abs(grip(0.5) - 0.04) < 0.004                  # a partial grip is a 40 mm opening, read back at once
+    assert abs(grip(0.25) - 0.02) < 0.004
+    assert grip(0.0) < 0.006                              # the force grasp closes on nothing
+    assert abs(grip(1.0) - 0.08) < 0.004
+    emb.close()
+
+
+def test_pour_over_hint_is_appended_to_the_instruction_and_recorded():
+    from franka_bench.tasks import pour_over
+    bare = pour_over(subtask="place_dripper", trials=1)
+    hinted = pour_over(subtask="place_dripper", trials=1, hint=" Grasp the dripper by its handle tab. ")
+    assert hinted.scenes[0].instruction == bare.scenes[0].instruction + " Grasp the dripper by its handle tab."
+    assert hinted.metadata["hint"] == "Grasp the dripper by its handle tab." and bare.metadata["hint"] is None

@@ -44,7 +44,8 @@ def cube_pick(trials: int = 5, seconds: float = 300.0, scorer: str = "operator",
                                                    "marker_half_m": 0.039, "cube_half_m": 0.019, "z_tol": 0.02,
                                                    "release_width": 0.05}),
         init_seed=0,
-        metadata={"layout": {"red_cube": [cube_x, cube_y, None], "target_marker": [target_x, target_y, None]},
+        metadata={"layout": {"red_cube": [cube_x, cube_y, None], "target_marker": [target_x, target_y, None],
+                             "v60_dripper": PARKED["v60_dripper"], "ycb_mug": PARKED["ycb_mug"]},
                   "jitter_m": jitter_m, "rubric": CUBE_LADDER},
     )
     common = dict(name="cube_pick", scenes=[scene], max_seconds=float(seconds),
@@ -107,12 +108,17 @@ def ladder_text(name: str) -> str:
     return "Stage ladder: " + "; ".join(spec["ladder"]) + ". " + _LADDER_RULE
 
 
+# Parking spots below the table's far corner for the sim assets a task does not use: an asset that a layout does
+# not list keeps its last pose across trials (a mug left on the mark after place_dripper sat in cube_pick's camera
+# scan), and two bodies dropped on the same point interpenetrate and get thrown, so each asset has its own spot.
+PARKED = {"red_cube": [0.85, 0.55, -0.6], "target_marker": [0.85, 0.75, -0.6],
+          "v60_dripper": [1.05, 0.55, -0.6], "ycb_mug": [1.05, 0.85, -0.6]}
+
 # sim layout of place_dripper: the dripper on the cube's mark, the mug on the target mark (28 cm apart), the cube
-# task's objects parked under the table. The sim mug is YCB 025 (93 mm rim, 81.3 mm tall, sim/assets/ycb_mug);
+# task's objects parked. The sim mug is YCB 025 (93 mm rim, 81.3 mm tall, sim/assets/ycb_mug);
 # the dripper is the parametric V60-02 (sim/assets/v60_dripper, 100 mm foot ring).
-UNDER_TABLE = [0.85, 0.55, -0.6]
 PLACE_DRIPPER_LAYOUT = {"v60_dripper": [CUBE_MARK[0], CUBE_MARK[1], None], "ycb_mug": [TARGET_MARK[0], TARGET_MARK[1], None],
-                        "red_cube": UNDER_TABLE, "target_marker": UNDER_TABLE}
+                        "red_cube": PARKED["red_cube"], "target_marker": PARKED["target_marker"]}
 PLACE_DRIPPER_TARGET = Target(kind="dripper_on_mug",
                               spec={"dripper": "v60_dripper/v60_dripper", "mug": "ycb_mug/ycb_mug", "mug_height_m": 0.0813,
                                     "xy_tol_m": 0.02, "z_tol_m": 0.012, "tilt_max_deg": 10.0, "release_width": 0.05,
@@ -121,8 +127,10 @@ PLACE_DRIPPER_TARGET = Target(kind="dripper_on_mug",
 
 @task("pour_over")
 def pour_over(subtask: str = "place_dripper", trials: int = 5, seconds: float | None = None, scorer: str = "operator",
-              jitter_m: float = 0.0) -> Task:
-    """One pour-over subtask (``-T subtask=NAME``); ``trials`` epochs.
+              jitter_m: float = 0.0, hint: str = "") -> Task:
+    """One pour-over subtask (``-T subtask=NAME``); ``trials`` epochs. ``hint`` is appended to the instruction
+    (e.g. ``-T hint="Grasp the dripper by its handle tab."``) and recorded in the task metadata, so a run with a
+    grasp hint is distinguishable from the bare benchmark.
 
     ``scorer="operator"`` (the arm): the operator judges with the stage ladder. ``scorer="auto"`` (simulation,
     ``place_dripper`` only so far): the sim places the dripper and the mug on the station marks (``jitter_m`` of
@@ -141,12 +149,13 @@ def pour_over(subtask: str = "place_dripper", trials: int = 5, seconds: float | 
         target = PLACE_DRIPPER_TARGET
     elif scorer != "operator":
         raise ValueError(f"scorer must be 'operator' or 'auto', got {scorer!r}")
-    scene = Scene(id=subtask, instruction=spec["instruction"], init_seed=0, target=target, metadata=metadata)
+    instruction = spec["instruction"] + (f" {hint.strip()}" if hint and hint.strip() else "")
+    scene = Scene(id=subtask, instruction=instruction, init_seed=0, target=target, metadata=metadata)
     common = dict(name=f"pour_over_{subtask}", scenes=[scene],
                   max_seconds=float(seconds if seconds is not None else spec["seconds"]),
                   epochs=Epochs(count=int(trials), reducer="mean"),
                   metadata={"benchmark": "pour_over", "subtask": subtask, "ladder": list(spec["ladder"]),
-                            "layout_frame": "robot base, metres"})
+                            "layout_frame": "robot base, metres", "hint": hint.strip() or None})
     if scorer == "auto":
         return Task(scorer=success_at_end(), **common)
     return Task(rubrics=[Rubric("stage", operator_scorer(), text=text)], **common)

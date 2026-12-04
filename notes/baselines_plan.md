@@ -694,3 +694,48 @@ and the orchestration scripts `finetune_pi05.sh` / `finetune_gr00t.sh` (source t
 datasets rsynced and transcoded to H.264, openpi config installed, one sample through repack + DroidInputs OK
 (state 8, actions 15x8, prompt), GR00T stats generated and the N1.7 loader opens the 13 episodes. The pinned lerobot
 raises if the deprecated LEROBOT_HOME is set (only HF_LEROBOT_HOME).
+
+### 2026-12-04, night: V60 dripper on the arm with the pointing tool; the gripper defects
+
+Real `pour_over place_dripper` trials through the Inspect Robots harness (`franka_eef`, `backend=real`, pointing on,
+ZED Mini wrist 640x360). Fable 5.2 (chat wire, so effort was the default, no prompt caching): pinched the rim wall
+from above, the pinch slid 9.2 -> 3.7 -> 0.2 mm during the lift (wedge: a vertical pinch on the 30 deg cone wall
+holds only above mu ~ tan 30 deg = 0.58), then went for the handle tab and the run errored at call 21 when the
+API credits ran out. 307,878 in / 25,085 out, uncached: about $3.47. Opus 5.5 next (`-P wire=messages`, effort
+medium, cache reads confirmed; input $4 / output $20 per M, a fifth of Fable): 181 steps, cancelled by Ende during
+the lift. Two partial grips were abandoned because the readback still showed the pre-command width, and the final
+wall grasp ejected the dripper.
+
+Hand tests on the real Hand (Ende, server terminal, 23:30-00:30): `grasp` at 40 mm closes to 0.3 mm (libfranka
+closes until something stops the fingers, whatever width it was given); a failed grasp does not release; a 1 s or
+0.2 s ramp of alternating grasp/move commands ends closed (a queued command waits for the running one); reading
+`width` while a command runs returns junk (2.167 m, 2.101 m); a grasp on the dripper wall settles at 4.6 mm.
+
+Four defects, fixed on `worktree-v60-dripper-sim`: (1) the harness's move_to returned before the Hand moved and the
+next state carried the stale width -> `gripper(..., wait=True)` blocks until the command finished (4 s cap) and
+returns done / holding / error / the width read afterwards; the embodiment uses it, so a grip change finishes before
+the next observation; (2) every narrowing move was a force grasp (full close) -> only grip <= 0.05 is a grasp, other
+openings are position moves; (3) the width poll could overlap a command that outran the 2.5 s timeout and cache
+2.1 m -> timeout 6 s, implausible reads dropped, `gripper_busy` flag; (4) gripper errors never reached the client ->
+`gripper_busy`, `gripper_width_age_s`, `gripper_result`, `gripper_error` in state. The _EEF_DOCS finger-axis line
+was wrong (fingers open along base y at the start orientation, measured in sim), rewritten with the grip semantics.
+`pour_over(hint=...)` appends a sentence to the instruction (e.g. "Grasp the dripper by its handle tab.") and records
+it in metadata. None of this makes a wall pinch firm: that is friction geometry; the handle tab, a ~30 deg roll so
+the pads sit flush on the cone, or the hint are the ways to a held dripper.
+
+Sim: the scripted dripper oracle succeeds when stepped directly but fails under the harness's delta-limit guard
+(1 cm per step): during the slow lift the dripper rotates in the pinch (tilt 4 -> 38 deg) and drops; same with the
+old gripper call, so a pre-existing marginal grasp, left failing (`test_oracle_places_the_dripper_on_the_mug...`).
+Unlisted assets keep their last pose across sim trials and two bodies placed on one point get thrown: each parked
+asset now has its own spot (`PARKED`); with it the pointing and DROID-name tests pass again (both failed in every
+baseline run at 3d547ec because the mug stayed on the mark). The fixture's sim server dies intermittently (a
+segfault, once a hang inside `home` with every handler waiting on the lock): 1 of 3 baseline runs at 3d547ec, 3 of
+7 runs on the branch, so pre-existing and not understood (gdb cannot attach here). The server now dumps all thread
+stacks on SIGUSR1 and the fixture sends it before killing a server that does not exit, so the next hang leaves a
+trace in the test output.
+
+Rerun plan (Ende at the station): server command unchanged; `inspect-robots run --task pour_over -T
+subtask=place_dripper --embodiment franka_eef -E backend=real -E pointing=true -E wrist_size=640x360 -P
+model=anthropic/claude-opus-5-5 -P wire=messages -P effort=medium -P images=on_demand -P max_llm_calls=40 -T
+seconds=480 --store-frames --log-dir logs/bench/pour_over`, optionally `-T hint="Grasp the dripper by its handle
+tab."`. The main checkout must carry the fixes first (ff-merge the branch): the server and plugin run from there.

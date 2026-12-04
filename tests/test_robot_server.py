@@ -506,3 +506,21 @@ def test_home_moves_again_when_an_end_of_move_reflex_leaves_the_arm_short_of_hom
     monkeypatch.setattr(g.robot, "recover", recover)
     st = g.home()
     assert calls == {"home": 2, "recover": 1} and np.allclose(st["q"], HOME_Q, atol=1e-6)
+
+
+def test_gripper_wait_returns_the_post_motion_width_and_state_carries_the_gripper_status():
+    """2026-12-04 on the arm: move_to returned before the Hand had moved, the policy read the pre-command width,
+    concluded the fingers had not responded and reopened. wait=True blocks until the command finished and reports
+    the width read afterwards; grasp is explicit (libfranka closes fully whatever width a grasp is given)."""
+    g = _fake()
+    r = g.gripper(0.04, grasp=False, wait=True)
+    assert r["grasp"] is False and r["done"] is True and r["error"] is None
+    assert abs(r["gripper_width"] - 0.04) < 0.003                 # the fingers are there when the call returns
+    assert abs(g.state()["gripper_width"] - 0.04) < 0.003
+    r = g.gripper(0.0, grasp=True, wait=True)
+    assert r["grasp"] is True and r["done"] is True and r["gripper_width"] < 0.003
+    st = g.state()
+    assert set(st) >= {"gripper_busy", "gripper_width_age_s", "gripper_result", "gripper_error"}
+    assert st["gripper_busy"] is False and st["gripper_error"] is None
+    # the non-blocking form is unchanged
+    assert set(g.gripper(0.08)) == {"width", "grasp"}
