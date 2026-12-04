@@ -60,7 +60,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from recorder import CONTROL_CODES, list_episodes, load_episode, read_video  # noqa: E402
+from recorder import CONTROL_CODES, CONTROL_NAMES, CORRECTION_CODES, list_episodes, load_episode, read_video  # noqa: E402
 
 CODEBASE_VERSION = "v2.1"
 CHUNK_SIZE = 1000
@@ -340,17 +340,34 @@ def write_parquet(path: str, frames: Dict[str, np.ndarray], ints: Dict[str, np.n
     pq.write_table(pa.table(cols), path)
 
 
-def human_segments(control: np.ndarray, idx: np.ndarray, min_frames: int) -> Optional[List[Tuple[int, np.ndarray]]]:
-    """Split the selected steps ``idx`` into runs the human drove (recorder ``control`` == human), numbered in order
-    and at least ``min_frames`` long. ``None`` when the episode has no human-driven step at all (not a takeover
-    episode); ``[]`` when every takeover was too short."""
-    human_code = CONTROL_CODES["human"]
-    is_h = np.asarray(control).reshape(-1)[idx] == human_code
+def human_segments(control: np.ndarray, idx: np.ndarray, min_frames: int,
+                   events: Optional[Sequence[Dict[str, Any]]] = None) -> Optional[List[Tuple[int, np.ndarray]]]:
+    """Split the selected steps ``idx`` into runs a correction drove (recorder ``control`` == human or expert),
+    numbered in order and at least ``min_frames`` long. ``None`` when the episode has no correction step at all (not
+    a takeover episode); ``[]`` when every takeover was too short. With the episode's ``events``, runs overlapping a
+    failed scripted correction (an ``expert`` end event with ok=False) are dropped: a missed grasp is not a lesson."""
+    is_h = np.isin(np.asarray(control).reshape(-1)[idx], CORRECTION_CODES)
     if not is_h.any():
         return None
     edges = np.flatnonzero(np.diff(np.concatenate([[False], is_h, [False]]).astype(np.int8)))
     runs = [idx[a:b] for a, b in zip(edges[::2], edges[1::2])]
+    runs = [r for r in runs if not any(lo <= r[-1] and r[0] <= hi for lo, hi in failed_correction_windows(events or []))]
     return [(k, run) for k, run in enumerate(runs) if len(run) >= max(2, int(min_frames))]
+
+
+def failed_correction_windows(events: Sequence[Dict[str, Any]]) -> List[Tuple[int, int]]:
+    """[first, last] recorder step of every scripted correction whose end event says ok=False."""
+    out, begin = [], None
+    for e in events:
+        if e.get("kind") != "expert":
+            continue
+        if e.get("phase") == "begin":
+            begin = int(e.get("step", 0))
+        elif e.get("phase") == "end":
+            if e.get("ok") is False:
+                out.append((begin if begin is not None else 0, int(e.get("step", 0))))
+            begin = None
+    return out
 
 
 def convert(root: str, out: str, fps: float = 15.0, trim_idle: bool = False, only_success: bool = False,
@@ -394,7 +411,7 @@ def convert(root: str, out: str, fps: float = 15.0, trim_idle: bool = False, onl
         idx = select_frames(ep["steps"], fps, trim_idle, list(cams))
         segments = [(None, idx)]
         if frames_mode == "human" and "control" in ep["steps"]:
-            segments = human_segments(ep["steps"]["control"], idx, min_segment_frames)
+            segments = human_segments(ep["steps"]["control"], idx, min_segment_frames, ep.get("events"))
             if segments is None:                 # no takeover in this episode: converted whole
                 segments = [(None, idx)]
             elif not segments:
@@ -433,11 +450,12 @@ def convert(root: str, out: str, fps: float = 15.0, trim_idle: bool = False, onl
             ep_rows.append({"episode_index": ep_i, "tasks": [task], "length": n,
                             "source_episode": m["episode_id"], "source": m.get("source"), "subtask": m.get("subtask"),
                             "start_state": m.get("start_state"), "success": m.get("success"),
-                            "control": "all" if seg_k is None else "human", "segment": seg_k,
+                            "control": "all" if seg_k is None else CONTROL_NAMES[int(np.bincount(np.asarray(ep["steps"]["control"]).reshape(-1)[idx].astype(int)).argmax())],
+                            "segment": seg_k,
                             "source_steps": [int(idx[0]), int(idx[-1]) + 1]})
             stats_rows.append({"episode_index": ep_i, "stats": st})
             if verbose:
-                what = f"{m['episode_id']}" + ("" if seg_k is None else f" human segment {seg_k} (steps {idx[0]}..{idx[-1]})")
+                what = f"{m['episode_id']}" + ("" if seg_k is None else f" correction segment {seg_k} (steps {idx[0]}..{idx[-1]})")
                 print(f"[lerobot] episode {ep_i:06d} <- {what}: {n} frames at {fps:g} Hz from {m['n_steps']} steps"
                       f"{' (idle trimmed)' if trim_idle else ''}; task {task!r}")
             total_frames += n

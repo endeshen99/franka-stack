@@ -353,6 +353,17 @@ quest` the server runs teleop's tracking and alignment checks before it serves (
 yawed headset frame is measured and the correction applied, 2026-12-04: -43 deg); a failed check refuses to start;
 `--no-takeover-checks` skips them.
 
+**Scripted corrections in the simulator** (`scripts/sim_expert.py`): the same takeover with a script instead of
+the Quest. `robot_server.py --backend sim --record --takeover script` watches the policy against the privileged
+scene and takes over on the failure modes seen on the arm (hovering over the cube or the mark without descending,
+a stall, a wrist tilt past 25 deg, leaving the workspace), performs one sub-task the way the 13 demonstrations did
+(their heights, speeds, approach radius and creep, sampled per correction from the demos' spread), verifies it with
+the sim (cube lifted / cube on the mark; a missed grasp is retried once, then the segment is marked failed and the
+converter drops it) and hands back; after 75 s of episode time it completes the task. Frames are labelled
+`control = expert` (code 3); `--frames human` converts human and expert segments alike. `scripts/sim_corrections.sh
+N [OUT] [POLICY_PORT]` runs N unattended trials with the served policy and converts them. Tests:
+`tests/test_sim_expert.py`.
+
 ```bash
 # station, terminal 1: the arm + cameras + the Quest (adb over USB, or --quest-ip); --takeover-dof 6 for orientation
 FRANKA_AT_STATION=1 .venv/bin/python scripts/robot_server.py --backend real --robot-run --record --takeover quest

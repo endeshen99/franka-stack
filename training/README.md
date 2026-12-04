@@ -135,6 +135,15 @@ worse at 2000), so the next data is corrections, not more hyper-parameters. The 
 Each round is ~25 min of training on the A100 for 500 steps, so with a separate serving box the round time is set
 by the recording, not the GPU.
 
+**Sim corrections (2026-12-04).** The policy fails the same way in the simulator as on the arm (hover over the cube,
+no descent), so the loop also runs unattended: `scripts/sim_corrections.sh 100 data/sim_corr_r1 8000` (README
+"Scripted corrections in the simulator") records 100 trials with the scripted expert correcting the served policy
+and leaves `data/sim_corr_r1/lerobot` (correction frames only). Co-train, never replace: the sim images are a
+different domain, the real demos stay in every run. The experiment that settles whether sim corrections transfer is
+three warm starts from the same checkpoint, scored by the replay metric and three arm trials each:
+real corrections + demos; sim corrections + demos; all three. Merge with `--episode` lists as above (the sim
+episodes live under `data/sim_corr_r1/episodes`).
+
 ## Known gaps
 
 - The GR00T flag spelling (hyphen vs underscore) follows the N1.7 docs; `--help` settles it if tyro rejects one.

@@ -41,6 +41,8 @@ class FrankaCubeDataConfig(DataConfigFactory):
 #   "openpi": openpi's LoRA default = PaliGemma LLM frozen with LoRA, action expert frozen with LoRA, and the SigLIP image
 #             encoder trained in FULL (get_freeze_filter only covers ".*llm.*"); what the 2026-12-04 baseline ran.
 #   "d":      the transfer-learning order: image encoder frozen, LLM LoRA, action expert trained in full (gemma_300m).
+#   "g":      "openpi" with the action expert unfrozen: image encoder full, LLM LoRA, action expert full (gemma_300m).
+#             D changed two things at once (encoder frozen + expert full) and lost on replay; G changes one.
 # Norm stats: "droid" reuses pi05-DROID's (our velocity actions are in its units); own stats (AssetsConfig()) are
 # computed by scripts/compute_norm_stats.py --config-name <name> and are REQUIRED for absolute joint targets.
 _FRANKA_CUBE_LORA_MODEL = pi0_config.Pi0Config(
@@ -64,6 +66,9 @@ def _franka_cube_config(name: str, dataset: str, *, freeze: str = "openpi", own_
     if freeze == "d":
         model = _FRANKA_CUBE_D_MODEL
         freeze_filter = nnx.Any(model.get_freeze_filter(), nnx.PathContains("img"))   # + freeze the image encoder
+    elif freeze == "g":
+        model = _FRANKA_CUBE_D_MODEL                     # action expert without LoRA: get_freeze_filter leaves it trainable
+        freeze_filter = model.get_freeze_filter()
     elif freeze == "openpi":
         model = _FRANKA_CUBE_LORA_MODEL
         freeze_filter = model.get_freeze_filter()
@@ -107,6 +112,9 @@ _FRANKA_CUBE_CONFIGS = [
     _franka_cube_config("pi05_franka_cube_abs_d", "cube_v1_abs", freeze="d", own_stats=True),
     # F: the baseline recipe at double the learning rate
     _franka_cube_config("pi05_franka_cube_lr2x", "cube_v1", peak_lr=2.5e-5),
+    # G (2026-12-04): F with the action expert trained in full (F hovers over the cube on the arm and in sim: the part
+    # that produces motion gets the capacity to learn the descent; the 2B VLM stays on LoRA)
+    _franka_cube_config("pi05_franka_cube_g", "cube_v1", freeze="g", peak_lr=2.5e-5),
     # correction loop (training/README.md section 7): the baseline recipe warm-started from one of our checkpoints on
     # the merged demos + corrections dataset; both come from the environment so each round is a change of two
     # variables, not a new config: FRANKA_CUBE_INIT=<checkpoint>/params (default: pi05-DROID, i.e. a cold start),

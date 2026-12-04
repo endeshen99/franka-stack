@@ -746,3 +746,15 @@ raises if the deprecated LEROBOT_HOME is set (only HF_LEROBOT_HOME).
   Two fixes: 4-DOF takeover now holds the arm's orientation at each grip instead of the session's first (the snap back
   to vertical was felt as uncommanded motion; 6-DOF takeover is the way to untwist), and the alignment check corrects a
   yaw >= 25 deg even when the moves pass (43 deg had passed; the arm moved diagonally under the hand).
+- Sim as a proxy (2026-12-04 afternoon): the server's bench scene had the pre-calibration shoulder camera and the D405
+  wrist FOV (fixed: calibrated pose in both scenes, ZED Mini 45.5 deg read from calibration.json). On the old cameras
+  F and the zero-shot base both hover over the cube in sim exactly as on the arm (6 trials, 0 placed; F descended and
+  closed on the cube once). Fidelity: kinematics, table plane and layout match to the mm; appearance does not (wavy
+  texture, checker floor, red cube). Two sim-server failures (a NaN reset at start-up, a segfault) coincided with
+  offline EGL renders running on the same GPU; do not render while a sim comparison runs.
+- Scripted expert for sim corrections built (scripts/sim_expert.py, `--takeover script`): the Quest takeover with a
+  script, shaped on the 13 demos (approach at home height, descent from 4-8 cm out at 0.06-0.11 m/s with a creep,
+  grasp table+0.021, lift 6-9 cm, carry arc peaking 0.11-0.20 m, place table+0.028, retreat 9 cm), triggers hover /
+  hover_mark / stall / tilt / out_of_box / finish, privileged verification, failed segments dropped by the converter.
+  Plan: real round first (sure thing), then the three-way warm-start experiment (real / sim / both) to see whether
+  sim corrections transfer.

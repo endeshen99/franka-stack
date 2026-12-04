@@ -592,22 +592,24 @@ class GuardedRobot:
             raise RuntimeError("the server was started without --record")
         with self._lock:
             self._operator_stop = False
-            self.recorder.set_control("human" if self._takeover_active else "policy")
+            self.recorder.set_control(getattr(self, "_takeover_who", "human") if self._takeover_active else "policy")
         d = self.recorder.start(task, subtask=subtask, start_state=start_state, source=source, note=note, extra=extra)
         return {"dir": d, **self.recorder.status()}
 
     # ----- takeover (--takeover): called from the controller's servo thread --------------------
-    def takeover_begin(self) -> None:
-        """The human squeezed the grip: client motion and gripper ops are refused until takeover_end; the command
-        references are dropped so the first client command after the hand-back is clamped from where the arm IS."""
+    def takeover_begin(self, who: str = "human") -> None:
+        """The human squeezed the grip (or the sim's scripted expert fired, ``who="expert"``): client motion and gripper
+        ops are refused until takeover_end; the command references are dropped so the first client command after the
+        hand-back is clamped from where the arm IS."""
         with self._lock:
             self._takeover_active = True
+            self._takeover_who = who
             self.takeover_count += 1
             self._cmd_pose = None
             self._cmd_q = None
             if self.recorder is not None:
-                self.recorder.set_control("human")
-        print(f"[robot_server] TAKEOVER {self.takeover_count}: the human drives; client commands refused", flush=True)
+                self.recorder.set_control(who)
+        print(f"[robot_server] TAKEOVER {self.takeover_count}: the {who} drives; client commands refused", flush=True)
 
     def takeover_end(self) -> None:
         with self._lock:
@@ -796,13 +798,21 @@ def attach_takeover(guarded: GuardedRobot, kind: str, quest_ip: Optional[str] = 
     """``--takeover quest`` (the headset over adb) or ``fake`` (teleop.FakeController: a scripted hand that grips
     from t = 1 s, for a plumbing check without hardware). With a real controller the tracking and alignment checks
     run before the server serves (``checks``; default on for quest, off for fake); a failed check refuses to start."""
+    if kind == "script":                  # the sim's scripted expert (scripts/sim_expert.py): no controller, no checks
+        from sim_expert import ScriptedTakeover
+        tk = ScriptedTakeover(guarded)
+        tk.start()
+        print(f"[robot_server] takeover enabled (script): the scripted expert corrects the policy's hover / stall / tilt "
+              f"in the simulator and completes the task after {tk.cfg.finish_after:.0f} s; its frames are labelled "
+              f"control=expert", flush=True)
+        return tk
     import teleop as T
     if kind == "quest":
         controller = T.QuestController(ip_address=quest_ip)
     elif kind == "fake":
         controller = T.FakeController()
     else:
-        raise ValueError(f"takeover must be quest or fake, got {kind!r}")
+        raise ValueError(f"takeover must be quest, fake or script, got {kind!r}")
     cfg = T.TeleopConfig(dof=int(dof), headset_yaw=math.radians(headset_yaw_deg))
     if axis_map:
         cfg.axis_map = axis_map
@@ -1042,10 +1052,11 @@ def build_parser() -> argparse.ArgumentParser:
                     help="enable episode recording (recorder.py) under DIR (default data/episodes); clients start / end "
                          "episodes with the record_start / record_stop ops (the harness: -E record=<label>)")
     ap.add_argument("--record-hz", type=float, default=30.0, help="--record: sampling rate")
-    ap.add_argument("--takeover", choices=("quest", "fake"), default=None,
+    ap.add_argument("--takeover", choices=("quest", "fake", "script"), default=None,
                     help="read the Quest right controller in this process: grip held = the human drives (client commands "
                          "refused), released = the policy resumes; with --record the steps are labelled policy / human. "
-                         "'fake' = teleop.FakeController (plumbing check)")
+                         "'fake' = teleop.FakeController (plumbing check); 'script' = the sim's scripted expert "
+                         "(scripts/sim_expert.py) corrects the policy's hover / stall / tilt, frames labelled expert")
     ap.add_argument("--takeover-dof", type=int, choices=(4, 6), default=4, help="--takeover: teleop DOF (teleop.py --dof)")
     ap.add_argument("--quest-ip", default=None, help="--takeover quest: headset IP for adb over wifi (default USB)")
     ap.add_argument("--axis-map", default=None, help="--takeover: headset -> workspace axis map (teleop.py --axis-map)")

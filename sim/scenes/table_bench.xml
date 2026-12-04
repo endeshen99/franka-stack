@@ -29,17 +29,19 @@
   </visual>
 
   <asset>
-    <texture type="skybox" builtin="gradient" rgb1="0.3 0.5 0.7" rgb2="0 0 0" width="512" height="3072"/>
-    <texture type="2d" name="groundplane" builtin="checker" mark="edge" rgb1="0.2 0.3 0.4" rgb2="0.1 0.2 0.3"
-      markrgb="0.8 0.8 0.8" width="300" height="300"/>
-    <material name="groundplane" texture="groundplane" texuniform="true" texrepeat="5 5" reflectance="0.2"/>
-    <texture type="2d" name="wood" file="assets/wood.png"/>
-    <material name="table_mat" texture="wood" texrepeat="6 6" texuniform="false" rgba="1 1 1 1" specular="0.1" shininess="0.2"/>
+    <!-- appearance (2026-12-04, for policies trained on station images): the office is dark around a light table,
+         the floor is dark wood, the table texture is a patch of the real table top photographed by the wrist camera
+         (assets/table_station.png, mirror-tiled), lights softened so the wrist view is not bleached -->
+    <texture type="skybox" builtin="gradient" rgb1="0.25 0.24 0.23" rgb2="0.05 0.05 0.05" width="512" height="3072"/>
+    <texture type="2d" name="groundplane" builtin="flat" rgb1="0.13 0.10 0.08" width="64" height="64"/>
+    <material name="groundplane" texture="groundplane" texuniform="true" texrepeat="1 1" reflectance="0.05"/>
+    <texture type="2d" name="wood" file="assets/table_station.png"/>
+    <material name="table_mat" texture="wood" texrepeat="3 3" texuniform="false" rgba="0.92 0.92 0.92 1" specular="0.05" shininess="0.1"/>
   </asset>
 
   <worldbody>
-    <light pos="0 0 1.5" dir="0 0 -1" directional="true"/>
-    <light pos="1.0 -0.8 1.2" dir="-0.5 0.4 -0.8" diffuse="0.5 0.5 0.5"/>
+    <light pos="0 0 1.5" dir="0 0 -1" directional="true" diffuse="0.24 0.24 0.24" specular="0.05 0.05 0.05"/>
+    <light pos="1.0 -0.8 1.2" dir="-0.5 0.4 -0.8" diffuse="0.22 0.22 0.22" specular="0.03 0.03 0.03"/>
     <geom name="floor" pos="0 0 -0.75" size="0 0 0.05" type="plane" material="groundplane"/>
 
     <camera name="scene_cam" pos="1.6 1.2 0.9" xyaxes="-0.7372 0.6757 0.0000 -0.2980 -0.3251 0.8975" fovy="45"/>

@@ -4,7 +4,8 @@
        without a <compiler meshdir> override (MuJoCo has one global meshdir). -->
   <asset>
     <texture name="red_cube_tex" type="2d" file="Scaniverse_2026_10_29_143001.png"/>
-    <material name="red_cube_mat" texture="red_cube_tex" specular="0.3" shininess="0.3"/>
+    <!-- rgba tints the scan toward the station cube's orange (2026-12-04) -->
+    <material name="red_cube_mat" texture="red_cube_tex" rgba="1.0 0.8 0.5 1" specular="0.2" shininess="0.2"/>
     <!-- scanned at 3.3 x 3.7 x 2.9 cm (the scan clipped it); the station cube is ~1.5 in, scaled per axis to 3.8 cm -->
     <mesh name="red_cube_visual" file="visual.obj" scale="1.1391 1.0308 1.3103"/>
     <mesh name="red_cube_c00" file="collision_00.obj" scale="1.1391 1.0308 1.3103"/>

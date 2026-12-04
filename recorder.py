@@ -48,7 +48,8 @@ FORMAT = "franka-episode/1"
 #: who holds control of the arm at a recorded step (``steps.npz`` column ``control``, int8): the harness client (a
 #: policy) or the human on the Quest controller (teleop, or a takeover inside the robot server). ``none``: nobody has
 #: said (recordings from before the column existed load as all-``none``).
-CONTROL_CODES = {"none": 0, "policy": 1, "human": 2}
+CONTROL_CODES = {"none": 0, "policy": 1, "human": 2, "expert": 3}   # expert: the sim's scripted corrections
+CORRECTION_CODES = (CONTROL_CODES["human"], CONTROL_CODES["expert"])  # frames a correction (not the policy) produced
 CONTROL_NAMES = {v: k for k, v in CONTROL_CODES.items()}
 DEFAULT_ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "episodes")
 #: recording sizes per (server-named) camera: the ZED left eye is 16:9, the D405 colour 4:3
@@ -411,9 +412,10 @@ class _Episode:
             "tick_ms": {"mean": round(float(tick.mean()), 2), "max": round(float(tick.max()), 2)},
             "fresh_frame_ratio": {name: round(float(np.mean(self.frame_new[name])), 3) if self.n else 0.0 for name in self._videos},
             "robot_errors": self.errors_seen,
-            "control_codes": CONTROL_CODES, "interventions": control_segments(arrays["control"], CONTROL_CODES["human"]),
+            "control_codes": CONTROL_CODES, "interventions": control_segments(arrays["control"], CORRECTION_CODES),
         })
-        self.meta["human_steps"] = int(sum(b - a for a, b in self.meta["interventions"]))
+        self.meta["human_steps"] = int(np.sum(arrays["control"] == CONTROL_CODES["human"]))
+        self.meta["expert_steps"] = int(np.sum(arrays["control"] == CONTROL_CODES["expert"]))
         if note:
             self.meta["note"] = (self.meta.get("note") + " | " if self.meta.get("note") else "") + note
         with open(os.path.join(self.dir, "meta.json"), "w") as f:
@@ -431,9 +433,10 @@ class _Episode:
         shutil.rmtree(self.dir, ignore_errors=True)
 
 
-def control_segments(control: np.ndarray, code: int) -> List[Tuple[int, int]]:
-    """[start, end) step ranges where the ``control`` column equals ``code`` (the human takeovers of an episode)."""
-    c = np.asarray(control).reshape(-1) == code
+def control_segments(control: np.ndarray, code) -> List[Tuple[int, int]]:
+    """[start, end) step ranges where the ``control`` column equals ``code`` (an int or a tuple of codes: the takeovers
+    of an episode, human and/or expert)."""
+    c = np.isin(np.asarray(control).reshape(-1), np.atleast_1d(code))
     if not c.size:
         return []
     edges = np.flatnonzero(np.diff(np.concatenate([[False], c, [False]]).astype(np.int8)))
