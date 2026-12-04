@@ -323,6 +323,10 @@ class Cameras:
                 print("[Cameras] ZED devices: " + ", ".join(f"{m} S/N {s}" for s, m in devs))
             ext_serial, mini_serial = pick_zed_serials(devs, zed_serial, wrist_serial)
             try:
+                if ext_serial is None and devs:
+                    # only a Mini is listed: opening "the first camera" would take the wrist camera as the shoulder
+                    raise RuntimeError("no exterior ZED in the SDK device list (ZED 2i unplugged, stuck, or held by "
+                                       "another process; replug it) - not using the Mini as the shoulder camera")
                 self.cams["zed_left"] = ZedSDK(zed_mode, serial=ext_serial)
                 z = self.cams["zed_left"]
                 print(f"[Cameras] {z.model} S/N {z.serial} through the SDK (exterior): rectified left {z.width}x{z.height} + depth "

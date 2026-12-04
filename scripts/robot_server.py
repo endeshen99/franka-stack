@@ -930,6 +930,13 @@ def make_backend(args) -> GuardedRobot:
                 common["image_sizes"]["wrist"] = (640, 360)
             print("[robot_server] wrist camera: ZED Mini (served 16:9); the pointing tool projects through the Mini's "
                   "own hand-eye (see the calibration line above)")
+        if cams is not None:
+            want = common.get("real_camera_map") or {"shoulder": "zed_left", "wrist": "realsense"}
+            missing = [f"{name} ({dev})" for name, dev in want.items() if dev not in cams.cams]
+            if missing:
+                raise SystemExit(f"[robot_server] camera(s) not opened: {', '.join(missing)}. A policy trial or a recording "
+                                 "needs both; replug the camera (ZED: check with pyzed's get_device_list) or pass --no-cameras "
+                                 "for a run without images.")
         return GuardedRobot(robot, "real", cameras=cams, **common)
     raise SystemExit(f"unknown backend {args.backend!r}")
 
