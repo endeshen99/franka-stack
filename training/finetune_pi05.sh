@@ -39,5 +39,5 @@ mkdir -p checkpoints
 LOG="checkpoints/${CONFIG}_${EXP}.log"           # PYTHONUNBUFFERED: the "Step N: loss=..." lines go to stdout through a pipe. NOT inside the checkpoint dir: --overwrite rmtree's it (an open file there breaks that on NFS)
 echo "=== training $CONFIG / $EXP (log: $OPENPI/$LOG)"
 PYTHONUNBUFFERED=1 XLA_PYTHON_CLIENT_MEM_FRACTION=${XLA_PYTHON_CLIENT_MEM_FRACTION:-0.9} \
-  uv run scripts/train.py "$CONFIG" --exp-name="$EXP" --overwrite 2>&1 | tee "$LOG"
+  uv run scripts/train.py "$CONFIG" --exp-name="$EXP" ${RESUME:+--resume} ${RESUME:---overwrite} 2>&1 | tee -a "$LOG"   # RESUME=1: continue from the last checkpoint of this exp
 echo "=== done. serve with: $HERE/openpi/serve_finetuned.sh $CONFIG $EXP [step]"

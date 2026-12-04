@@ -5,6 +5,9 @@ set -euo pipefail
 config=${1:-pi05_franka_cube_lora}; exp=${2:-cube_v1_lora}; step=${3:-}
 export OPENPI=${OPENPI:-$HOME/franka-pour-over/openpi}
 export OPENPI_DATA_HOME=${OPENPI_DATA_HOME:-$HOME/franka-pour-over/cache/openpi}
+[ -f "$HOME/franka-pour-over/env.sh" ] && source "$HOME/franka-pour-over/env.sh"
+export UV_PROJECT_ENVIRONMENT=${UV_PROJECT_ENVIRONMENT:-$HOME/venvs/openpi} GIT_LFS_SKIP_SMUDGE=1   # venv on the instance disk, like serve_pi05.sh
+export XLA_PYTHON_CLIENT_MEM_FRACTION=${XLA_PYTHON_CLIENT_MEM_FRACTION:-0.40}
 cd "$OPENPI"
 dir="checkpoints/$config/$exp"
 [ -n "$step" ] || step=$(ls "$dir" | grep -E '^[0-9]+$' | sort -n | tail -1)
