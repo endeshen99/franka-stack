@@ -330,6 +330,34 @@ frame per step. `.venv/bin/python recorder.py [root]` lists what is recorded.
 .venv312/bin/python scripts/episodes_to_lerobot.py data/episodes --out data/lerobot/cube --fps 15 --trim-idle --only-success --gr00t
 ```
 
+**Takeover (correction data for the fine-tuning loop).** `robot_server.py --takeover quest` reads the Quest right
+controller inside the server while a policy drives through the bench. Squeeze the side grip and the human has the
+arm (the same `teleop.Teleop` clutch, leashes and guards as `teleop.py`, relative-on-engage so nothing jumps at the
+switch; A / B grasp / release only while the grip is held); every client motion or gripper command is answered
+`{"takeover": true}` and not executed. Release the grip and the policy resumes at once (nothing is held). The
+joystick click asks the bench to end the trial. The recorder stamps each step with who was in control (`control`
+column: 1 policy, 2 human; `meta.json` `interventions` = the human step ranges) and logs the switches as `control`
+events. The bench side (`bench/franka_bench/embodiment.py`) stops sending while the grip is held and, after the
+hand-back, drops the policy's buffered actions that were planned before the human moved the arm (targets more than
+0.1 rad from the arm) until the next fresh chunk; the harness log shows `takeover` / `takeovers` / `resume_dropped`
+in the step info and trials end with `operator_stop` on the joystick click. This is human-gated DAgger with the
+clutch as the gate (RaC, Sirius and LeRobot's HIL-SERL all use the same shape); like them, train on the human
+segments, not on the policy's own frames: `episodes_to_lerobot.py --frames human` cuts each takeover (>= 1 s) out
+as its own dataset episode and converts episodes without a takeover whole. Protocol at the arm: let the policy
+run; the moment it heads off, squeeze, first bring the arm back onto the demonstrated path (recovery), then
+carry the motion forward (correction), release, repeat; click the joystick to end a trial early.
+
+```bash
+# station, terminal 1: the arm + cameras + the Quest (adb over USB, or --quest-ip); --takeover-dof 6 for orientation
+FRANKA_AT_STATION=1 .venv/bin/python scripts/robot_server.py --backend real --robot-run --record --takeover quest
+# terminal 2: the policy trial as usual, recorded (-E record=<label>)
+.venv312/bin/inspect-robots run ... --embodiment franka_joint -E backend=real -E record=pi05_r1 ...
+# the correction dataset: human segments only, 15 Hz (then merge with the demos on the training box)
+.venv312/bin/python scripts/episodes_to_lerobot.py data/episodes --out data/lerobot/cube_r1 --fps 15 --frames human
+# plumbing check without hardware: a scripted hand that grips from t = 1 s (the policy is refused from then on)
+.venv/bin/python scripts/robot_server.py --backend fake --record --takeover fake
+```
+
 The conversion resamples to `--fps`, stores `observation.state` = joints + gripper (DROID convention, 1 = closed)
 and `action` = DROID-normalised joint velocity ((q[t+1]-q[t]) / 0.2 rad) + gripper target by default
 (`--action joint_position` for absolute targets); every other action form (joint velocity in rad/s, next joint
@@ -523,7 +551,9 @@ the pointing tool on the arm too (the server loads `real2sim/calibration.json` f
 `-P transcript_echo=true` prints the same into terminal 2. The task's default layout is the station's taped marks; in sim the objects
 are placed there on the (tilted) table, and the sim shoulder/wrist cameras sit at the 2026-11-30 calibrated poses.
 
-Tests: `tests/test_robot_server.py` (robot venv) and `bench/tests` (harness venv; starts the sim server itself).
+Tests: `tests/test_robot_server.py` (robot venv) and `bench/tests` (harness venv; starts the sim server itself);
+`tests/test_takeover.py` covers the takeover (server side in the robot venv, bench side and the conversion in the
+harness venv).
 
 ## Practice loop (LLM writes the skill, sim scores it)
 

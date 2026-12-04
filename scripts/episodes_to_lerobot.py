@@ -60,7 +60,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from recorder import list_episodes, load_episode, read_video  # noqa: E402
+from recorder import CONTROL_CODES, list_episodes, load_episode, read_video  # noqa: E402
 
 CODEBASE_VERSION = "v2.1"
 CHUNK_SIZE = 1000
@@ -340,12 +340,32 @@ def write_parquet(path: str, frames: Dict[str, np.ndarray], ints: Dict[str, np.n
     pq.write_table(pa.table(cols), path)
 
 
+def human_segments(control: np.ndarray, idx: np.ndarray, min_frames: int) -> Optional[List[Tuple[int, np.ndarray]]]:
+    """Split the selected steps ``idx`` into runs the human drove (recorder ``control`` == human), numbered in order
+    and at least ``min_frames`` long. ``None`` when the episode has no human-driven step at all (not a takeover
+    episode); ``[]`` when every takeover was too short."""
+    human_code = CONTROL_CODES["human"]
+    is_h = np.asarray(control).reshape(-1)[idx] == human_code
+    if not is_h.any():
+        return None
+    edges = np.flatnonzero(np.diff(np.concatenate([[False], is_h, [False]]).astype(np.int8)))
+    runs = [idx[a:b] for a, b in zip(edges[::2], edges[1::2])]
+    return [(k, run) for k, run in enumerate(runs) if len(run) >= max(2, int(min_frames))]
+
+
 def convert(root: str, out: str, fps: float = 15.0, trim_idle: bool = False, only_success: bool = False,
             cameras: str = DEFAULT_CAMERAS, action_kind: str = "droid_velocity", gr00t: bool = False,
             robot_type: str = "franka_fr3_hand", use_ffmpeg: bool = False, task_override: Optional[str] = None,
-            episodes: Optional[Sequence[str]] = None, verbose: bool = True, layout: str = "openpi") -> Dict[str, Any]:
+            episodes: Optional[Sequence[str]] = None, verbose: bool = True, layout: str = "openpi",
+            frames_mode: str = "all", min_segment_frames: int = 15) -> Dict[str, Any]:
+    """``frames_mode="human"``: an episode recorded with takeovers (recorder ``control`` column) contributes only its
+    human-driven segments, each at least ``min_segment_frames`` long after resampling, as separate dataset episodes
+    (the correction data of the fine-tuning loop; the policy's own frames are left out, like HG-DAgger / RaC). An
+    episode without a takeover is converted whole as usual (``--only-success`` still applies)."""
     if action_kind not in ("droid_velocity", "joint_position"):
         raise ValueError("action must be droid_velocity or joint_position")
+    if frames_mode not in ("all", "human"):
+        raise ValueError("frames must be all or human")
     if layout not in ("openpi", "gr00t-droid"):
         raise ValueError("layout must be openpi or gr00t-droid")
     gr00t = gr00t or layout == "gr00t-droid"
@@ -372,44 +392,56 @@ def convert(root: str, out: str, fps: float = 15.0, trim_idle: bool = False, onl
             skipped.append((m["episode_id"], f"no camera(s) {missing}"))
             continue
         idx = select_frames(ep["steps"], fps, trim_idle, list(cams))
-        if len(idx) < 2:
-            skipped.append((m["episode_id"], "fewer than 2 usable frames"))
-            continue
+        segments = [(None, idx)]
+        if frames_mode == "human" and "control" in ep["steps"]:
+            segments = human_segments(ep["steps"]["control"], idx, min_segment_frames)
+            if segments is None:                 # no takeover in this episode: converted whole
+                segments = [(None, idx)]
+            elif not segments:
+                skipped.append((m["episode_id"], f"takeovers only shorter than {min_segment_frames} frames"))
+                continue
         task = task_override or m["task"]
-        if task not in tasks:
-            tasks[task] = len(tasks)
-        frames = episode_frames(ep, idx, fps, action_kind, layout)
-        n = len(idx)
-        chunk = ep_i // CHUNK_SIZE
-        for rec_name, out_name in cams.items():
-            src = os.path.join(p, m["cameras"][rec_name]["file"])
-            dst = os.path.join(out, "videos", f"chunk-{chunk:03d}", f"observation.images.{out_name}", f"episode_{ep_i:06d}.mp4")
-            nf, w, h, codec = write_video(src, idx, dst, fps, use_ffmpeg)
-            sizes.setdefault(rec_name, (w, h))
-        ints = {"frame_index": np.arange(n), "episode_index": np.full(n, ep_i), "index": np.arange(total_frames, total_frames + n),
-                "task_index": np.full(n, tasks[task])}
-        if layout == "gr00t-droid":
-            ints[GR00T_LANG_KEY] = np.full(n, tasks[task])
-        elif gr00t:
-            ints["annotation.human.action.task_description"] = np.full(n, tasks[task])
-        bools = {"next.done": np.arange(n) == n - 1}
-        frames["next.reward"] = np.zeros(n, dtype=np.float32)
-        write_parquet(os.path.join(out, "data", f"chunk-{chunk:03d}", f"episode_{ep_i:06d}.parquet"), frames, ints, bools)
-        st: Dict[str, Any] = {k: array_stats(v) for k, v in frames.items()}
-        for k, v in ints.items():
-            st[k] = array_stats(v)
-        st["next.done"] = array_stats(bools["next.done"].astype(float))
-        for rec_name, out_name in cams.items():
-            st[f"observation.images.{out_name}"] = image_stats(os.path.join(p, m["cameras"][rec_name]["file"]), idx)
-        ep_rows.append({"episode_index": ep_i, "tasks": [task], "length": n,
-                        "source_episode": m["episode_id"], "source": m.get("source"), "subtask": m.get("subtask"),
-                        "start_state": m.get("start_state"), "success": m.get("success")})
-        stats_rows.append({"episode_index": ep_i, "stats": st})
-        if verbose:
-            print(f"[lerobot] episode {ep_i:06d} <- {m['episode_id']}: {n} frames at {fps:g} Hz from {m['n_steps']} steps"
-                  f"{' (idle trimmed)' if trim_idle else ''}; task {task!r}")
-        total_frames += n
-        ep_i += 1
+        for seg_k, idx in segments:
+            if len(idx) < 2:
+                skipped.append((m["episode_id"] + ("" if seg_k is None else f"#{seg_k}"), "fewer than 2 usable frames"))
+                continue
+            if task not in tasks:
+                tasks[task] = len(tasks)
+            frames = episode_frames(ep, idx, fps, action_kind, layout)
+            n = len(idx)
+            chunk = ep_i // CHUNK_SIZE
+            for rec_name, out_name in cams.items():
+                src = os.path.join(p, m["cameras"][rec_name]["file"])
+                dst = os.path.join(out, "videos", f"chunk-{chunk:03d}", f"observation.images.{out_name}", f"episode_{ep_i:06d}.mp4")
+                nf, w, h, codec = write_video(src, idx, dst, fps, use_ffmpeg)
+                sizes.setdefault(rec_name, (w, h))
+            ints = {"frame_index": np.arange(n), "episode_index": np.full(n, ep_i), "index": np.arange(total_frames, total_frames + n),
+                    "task_index": np.full(n, tasks[task])}
+            if layout == "gr00t-droid":
+                ints[GR00T_LANG_KEY] = np.full(n, tasks[task])
+            elif gr00t:
+                ints["annotation.human.action.task_description"] = np.full(n, tasks[task])
+            bools = {"next.done": np.arange(n) == n - 1}
+            frames["next.reward"] = np.zeros(n, dtype=np.float32)
+            write_parquet(os.path.join(out, "data", f"chunk-{chunk:03d}", f"episode_{ep_i:06d}.parquet"), frames, ints, bools)
+            st: Dict[str, Any] = {k: array_stats(v) for k, v in frames.items()}
+            for k, v in ints.items():
+                st[k] = array_stats(v)
+            st["next.done"] = array_stats(bools["next.done"].astype(float))
+            for rec_name, out_name in cams.items():
+                st[f"observation.images.{out_name}"] = image_stats(os.path.join(p, m["cameras"][rec_name]["file"]), idx)
+            ep_rows.append({"episode_index": ep_i, "tasks": [task], "length": n,
+                            "source_episode": m["episode_id"], "source": m.get("source"), "subtask": m.get("subtask"),
+                            "start_state": m.get("start_state"), "success": m.get("success"),
+                            "control": "all" if seg_k is None else "human", "segment": seg_k,
+                            "source_steps": [int(idx[0]), int(idx[-1]) + 1]})
+            stats_rows.append({"episode_index": ep_i, "stats": st})
+            if verbose:
+                what = f"{m['episode_id']}" + ("" if seg_k is None else f" human segment {seg_k} (steps {idx[0]}..{idx[-1]})")
+                print(f"[lerobot] episode {ep_i:06d} <- {what}: {n} frames at {fps:g} Hz from {m['n_steps']} steps"
+                      f"{' (idle trimmed)' if trim_idle else ''}; task {task!r}")
+            total_frames += n
+            ep_i += 1
     if ep_i == 0:
         shutil.rmtree(out, ignore_errors=True)
         raise RuntimeError("no episodes converted" + (f"; skipped: {skipped}" if skipped else ""))
@@ -422,7 +454,8 @@ def convert(root: str, out: str, fps: float = 15.0, trim_idle: bool = False, onl
             "features": features,
             "franka_stack": {"layout": layout, "action": action_kind, "droid_velocity_scale_rad_per_step": DROID_VELOCITY_SCALE,
                              "gripper_convention": "1 = closed (DROID); width_m = (1 - g) * 0.08", "cameras": cams,
-                             "trim_idle": trim_idle, "source_root": os.path.abspath(root)}}
+                             "trim_idle": trim_idle, "source_root": os.path.abspath(root), "frames": frames_mode,
+                             "min_segment_frames": min_segment_frames if frames_mode == "human" else None}}
     with open(os.path.join(out, "meta", "info.json"), "w") as f:
         json.dump(info, f, indent=1)
     with open(os.path.join(out, "meta", "episodes.jsonl"), "w") as f:
@@ -473,11 +506,17 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--ffmpeg", action="store_true", help="encode H.264 with ffmpeg when it is on the PATH")
     ap.add_argument("--task", default=None, help="override every episode's task text")
     ap.add_argument("--episode", action="append", default=None, help="convert only these episode directories (repeatable)")
+    ap.add_argument("--frames", choices=("all", "human"), default="all",
+                    help="human: from a takeover episode (robot_server.py --takeover) keep only the human-driven segments, each "
+                         "as its own dataset episode; episodes without a takeover are converted whole")
+    ap.add_argument("--min-segment-frames", type=int, default=15,
+                    help="--frames human: shortest human segment kept, in dataset frames (15 = 1 s at 15 Hz)")
     args = ap.parse_args(argv)
     try:
         convert(args.root, args.out, fps=args.fps, trim_idle=args.trim_idle, only_success=args.only_success, cameras=args.cameras,
                 action_kind=args.action, gr00t=args.gr00t, robot_type=args.robot_type, use_ffmpeg=args.ffmpeg,
-                task_override=args.task, episodes=args.episode, layout=args.layout)
+                task_override=args.task, episodes=args.episode, layout=args.layout, frames_mode=args.frames,
+                min_segment_frames=args.min_segment_frames)
     except (RuntimeError, FileExistsError, ValueError) as exc:
         print(f"[lerobot] {exc}", file=sys.stderr)
         return 1

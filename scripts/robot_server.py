@@ -17,6 +17,15 @@ Guards (authoritative, applied to every command whatever the client asked for):
     real-time thread by default (--no-sim-realtime: sim time advances only inside commands, for deterministic
     tests), so, like the arm, it keeps converging on the reference while a policy thinks.
 
+Takeover (``--takeover quest``, correction data for the fine-tuning loop): the Quest right controller is read
+inside this process. While its side grip is squeezed the human drives the arm through teleop.Teleop (the same
+clutch, leashes and guards as teleop.py; relative-on-engage, so no alignment at the switch) and every client
+motion / gripper command is refused with ``{"takeover": true}``; releasing the grip hands control straight back
+to the client's policy (nothing is held). The episode recorder stamps each step with who was in control
+(``control`` column: policy / human) and logs the switches, so scripts/episodes_to_lerobot.py --frames human can
+cut the human segments out as training episodes. The joystick click asks the client to end the trial
+(``state()["operator_stop"]``). A/B (grasp / release) act only while the grip is held; the trigger-home is off.
+
 MOVES THE ARM with --backend real --robot-run: hand on the E-stop. Refuses without --robot-run; the remote-session
 guard in FrankaArm.connect() applies. One process per robot: check `pgrep -af 'arc run|franka|zed'` first.
 
@@ -223,6 +232,11 @@ class GuardedRobot:
         self._last_cmd_t = 0.0
         self._grip_cmd: Optional[float] = None
         self.clamp_count = 0
+        #: --takeover: the human holds the grip (client motion / gripper ops are refused meanwhile)
+        self.takeover: Optional["Takeover"] = None
+        self._takeover_active = False
+        self.takeover_count = 0
+        self._operator_stop = False        # joystick click on the takeover controller: the client should end the trial
 
     # ----- helpers --------------------------------------------------------------------
     def _after_send(self) -> None:
@@ -279,7 +293,9 @@ class GuardedRobot:
                     "cmd_pos": None if cmd is None else cmd[:3, 3].tolist(),
                     "cmd_quat": None if cmd is None else matrix_to_quat(cmd[:3, :3]).tolist(),
                     "grip_cmd": self._grip_cmd, "time": float(s.get("robot_time", time.time())),
-                    "clamp_count": self.clamp_count, "rt_lag_s": self.rt_lag_s()}
+                    "clamp_count": self.clamp_count, "rt_lag_s": self.rt_lag_s(),
+                    "takeover": self._takeover_active, "takeover_count": self.takeover_count,
+                    "operator_stop": self._operator_stop}
 
     def frames(self, cameras: Optional[Sequence[str]] = None, sizes: Optional[Dict[str, Sequence[int]]] = None,
                quality: int = 85, with_depth: bool = False) -> Dict[str, Any]:
@@ -408,6 +424,14 @@ class GuardedRobot:
         p = np.asarray(pos, dtype=float).reshape(3)
         R = quat_to_matrix(np.asarray(quat_xyzw, dtype=float).reshape(4))
         with self._lock:
+            if self._takeover_active:
+                refused = {"takeover": True, "clamped": False, "cmd_pos": None, "cmd_quat": None}
+            else:
+                refused = None
+        if refused is not None:
+            self._after_send()                      # keep the client paced while the human drives
+            return refused
+        with self._lock:
             ref = self._cmd_pose if self._cmd_pose is not None else self._measured_pose()
             clamped = False
             p_box = self.box.clamp(p)
@@ -438,6 +462,11 @@ class GuardedRobot:
         """Clamp a joint target (limits, per-call step) and stream it (JointMotion preemption / sim replanning)."""
         q = np.asarray(q, dtype=float).reshape(7)
         with self._lock:
+            refused = self._takeover_active
+        if refused:
+            self._after_send()
+            return {"takeover": True, "clamped": False, "cmd_q": None}
+        with self._lock:
             ref = self._cmd_q if self._cmd_q is not None else np.asarray(self._state_raw()["q"], dtype=float)
             q_lim = np.clip(q, self.q_min, self.q_max)
             q_step = np.clip(q_lim, ref - self.max_joint_step_rad, ref + self.max_joint_step_rad)
@@ -460,6 +489,8 @@ class GuardedRobot:
         """Non-blocking finger command: closing uses grasp() (holds with force), opening uses move()."""
         w = float(min(max(width, 0.0), GRIPPER_MAX_WIDTH))
         with self._lock:
+            if self._takeover_active:
+                return {"takeover": True, "width": None, "grasp": None}
             cur = float(self._state_raw()["gripper_width"])
             if grasp is None:
                 grasp = w < cur - 0.002
@@ -507,6 +538,9 @@ class GuardedRobot:
         "acceleration discontinuity" reflex fired as the homing move finished, arm already at HOME_Q), the error is
         recovered and homing counts as done; any other failure is raised."""
         with self._lock:
+            if self._takeover_active:
+                raise RuntimeError("takeover active (the grip is held): release it before homing")
+            self._operator_stop = False
             self.robot.stop()
             if self._state_raw().get("has_errors") and hasattr(self.robot, "recover"):
                 print("[robot_server] home: robot reports errors; recovering before the homing move")
@@ -556,8 +590,43 @@ class GuardedRobot:
         """Begin recording an episode (robot state, commands, cameras at the recorder's rate) until record_stop."""
         if self.recorder is None:
             raise RuntimeError("the server was started without --record")
+        with self._lock:
+            self._operator_stop = False
+            self.recorder.set_control("human" if self._takeover_active else "policy")
         d = self.recorder.start(task, subtask=subtask, start_state=start_state, source=source, note=note, extra=extra)
         return {"dir": d, **self.recorder.status()}
+
+    # ----- takeover (--takeover): called from the controller's servo thread --------------------
+    def takeover_begin(self) -> None:
+        """The human squeezed the grip: client motion and gripper ops are refused until takeover_end; the command
+        references are dropped so the first client command after the hand-back is clamped from where the arm IS."""
+        with self._lock:
+            self._takeover_active = True
+            self.takeover_count += 1
+            self._cmd_pose = None
+            self._cmd_q = None
+            if self.recorder is not None:
+                self.recorder.set_control("human")
+        print(f"[robot_server] TAKEOVER {self.takeover_count}: the human drives; client commands refused", flush=True)
+
+    def takeover_end(self) -> None:
+        with self._lock:
+            self._takeover_active = False
+            self._cmd_pose = None
+            self._cmd_q = None
+            try:
+                self._grip_cmd = float(self._state_raw()["gripper_width"])
+            except Exception:  # noqa: BLE001
+                pass
+            if self.recorder is not None:
+                self.recorder.set_control("policy")
+        print("[robot_server] takeover ended: control handed back to the client", flush=True)
+
+    def operator_stop_request(self) -> None:
+        """Joystick click on the takeover controller: reported in state() until the next home / record_start."""
+        with self._lock:
+            self._operator_stop = True
+        print("[robot_server] operator asked to end the trial (joystick click)", flush=True)
 
     def record_stop(self, success: Optional[bool] = None, note: Optional[str] = None, discard: bool = False) -> Dict[str, Any]:
         if self.recorder is None:
@@ -632,6 +701,8 @@ class GuardedRobot:
         return {"time": float(self.robot.sim_time)}
 
     def close(self) -> Dict[str, Any]:
+        if self.takeover is not None:
+            self.takeover.stop()
         with self._lock:
             try:
                 self.robot.stop()
@@ -653,6 +724,77 @@ class GuardedRobot:
         if fn is None:
             raise ValueError(f"unknown op {op!r}")
         return fn(**args)
+
+
+# --------------------------------------------------------------------------------------
+# takeover: the Quest controller inside the server
+# --------------------------------------------------------------------------------------
+class Takeover:
+    """teleop.Teleop on the server's robot, watched from its servo thread: the clutch flips the GuardedRobot
+    between client control and human control, the joystick click asks the client to end the trial.
+
+    The teleop runs with ``release_mode="free"`` (a released grip commands nothing: the policy resumes at once),
+    ``gripper_needs_clutch`` (A/B only while the grip is held) and no trigger-home. Its servo commands take the
+    GuardedRobot's lock, so a client command and a human command never reach the arm at the same instant."""
+
+    def __init__(self, guarded: GuardedRobot, controller, cfg, log_path: Optional[str] = None) -> None:
+        import teleop as T
+        cfg.release_mode, cfg.gripper_needs_clutch, cfg.home_hold_s = "free", True, 0.0
+        logger = T.TeleopLogger(log_path) if log_path else None
+        self.guarded, self.cfg = guarded, cfg
+        self.tp = T.Teleop(guarded.robot, controller, cfg, verbose=False, logger=logger, recorder=guarded.recorder)
+        self.tp.robot_lock = guarded._lock
+        self.tp.on_tick = self._tick
+        self._active = False
+        guarded.takeover = self
+
+    @property
+    def active(self) -> bool:
+        return self._active
+
+    def start(self) -> None:
+        self.tp.start()
+
+    def stop(self) -> None:
+        self.tp.on_tick = None
+        if self._active:
+            self._active = False
+            self.guarded.takeover_end()
+        self.tp.recorder = None            # the server's recorder is the server's to close
+        self.tp.shutdown()
+
+    def _tick(self, tp) -> None:
+        active = bool(tp.s.clutch)
+        if active != self._active:
+            self._active = active
+            if active:
+                self.guarded.takeover_begin()
+            else:
+                self.guarded.takeover_end()
+        if tp.s.stop_requested:
+            tp.s.stop_requested = False    # the teleop would otherwise stay stopped; here it only flags the client
+            self.guarded.operator_stop_request()
+
+
+def attach_takeover(guarded: GuardedRobot, kind: str, quest_ip: Optional[str] = None, dof: int = 4,
+                    axis_map: Optional[str] = None, headset_yaw_deg: float = 0.0, log: bool = True) -> Takeover:
+    """``--takeover quest`` (the headset over adb) or ``fake`` (teleop.FakeController: a scripted hand that grips
+    from t = 1 s, for a plumbing check without hardware)."""
+    import teleop as T
+    if kind == "quest":
+        controller = T.QuestController(ip_address=quest_ip)
+    elif kind == "fake":
+        controller = T.FakeController()
+    else:
+        raise ValueError(f"takeover must be quest or fake, got {kind!r}")
+    cfg = T.TeleopConfig(dof=int(dof), headset_yaw=math.radians(headset_yaw_deg))
+    if axis_map:
+        cfg.axis_map = axis_map
+    tk = Takeover(guarded, controller, cfg, log_path=T.default_log_path() if log else None)
+    tk.start()
+    print(f"[robot_server] takeover enabled ({kind}, {dof}-DOF): squeeze the side grip to drive, release to hand back, "
+          f"joystick click to end the trial" + (f"; servo log {tk.tp.logger.path}" if tk.tp.logger else ""), flush=True)
+    return tk
 
 
 # --------------------------------------------------------------------------------------
@@ -810,6 +952,11 @@ def serve(guarded: GuardedRobot, host: str, port: int) -> None:
         print("\n[robot_server] Ctrl-C: stopping the robot")
     finally:
         srv.shutdown()
+        if guarded.takeover is not None:
+            try:
+                guarded.takeover.stop()
+            except Exception as exc:  # noqa: BLE001
+                print(f"[robot_server] takeover stop at exit failed: {exc}")
         try:
             guarded.robot.stop()
         except Exception as exc:  # noqa: BLE001
@@ -869,6 +1016,14 @@ def build_parser() -> argparse.ArgumentParser:
                     help="enable episode recording (recorder.py) under DIR (default data/episodes); clients start / end "
                          "episodes with the record_start / record_stop ops (the harness: -E record=<label>)")
     ap.add_argument("--record-hz", type=float, default=30.0, help="--record: sampling rate")
+    ap.add_argument("--takeover", choices=("quest", "fake"), default=None,
+                    help="read the Quest right controller in this process: grip held = the human drives (client commands "
+                         "refused), released = the policy resumes; with --record the steps are labelled policy / human. "
+                         "'fake' = teleop.FakeController (plumbing check)")
+    ap.add_argument("--takeover-dof", type=int, choices=(4, 6), default=4, help="--takeover: teleop DOF (teleop.py --dof)")
+    ap.add_argument("--quest-ip", default=None, help="--takeover quest: headset IP for adb over wifi (default USB)")
+    ap.add_argument("--axis-map", default=None, help="--takeover: headset -> workspace axis map (teleop.py --axis-map)")
+    ap.add_argument("--headset-yaw", type=float, default=0.0, metavar="DEG", help="--takeover: teleop.py --headset-yaw")
     ap.add_argument("--shoulder-size", default="640x360", help="WxH served for the shoulder camera (ZED left eye, 16:9)")
     ap.add_argument("--wrist-size", default="640x480", help="WxH served for the wrist camera (D405 colour, 4:3)")
     return ap
@@ -882,6 +1037,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"[robot_server] episode recording enabled -> {rec.root} at {args.record_hz:g} Hz, cameras "
               f"{', '.join(f'{k} {v[0]}x{v[1]}' for k, v in rec.camera_sizes.items()) if rec.frame_source else 'none'} "
               f"(ops record_start / record_stop / record_status)")
+    if args.takeover:
+        attach_takeover(guarded, args.takeover, quest_ip=args.quest_ip, dof=args.takeover_dof, axis_map=args.axis_map,
+                        headset_yaw_deg=args.headset_yaw)
     serve(guarded, args.host, args.port)
     return 0
 

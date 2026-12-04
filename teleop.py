@@ -675,6 +675,9 @@ class TeleopConfig:
     gripper_tap_s: float = 0.15        # a press shorter than this is a tap (full action on release); longer = jog
     gripper_debounce_s: float = 0.3    # a second tap within this of the previous command is ignored
     controller_timeout_s: float = 0.5  # stale pose => clutch released
+    release_mode: str = "hold"         # grip released: "hold" serves the frozen target through the leashes until the next
+                                       # latch (standalone teleop); "free" commands nothing (takeover mode: the policy resumes)
+    gripper_needs_clutch: bool = False # A/B act only while the grip is held (takeover mode: the policy owns the fingers otherwise)
 
 
 @dataclass
@@ -750,6 +753,11 @@ class Teleop:
         #: recorder.EpisodeRecorder (optional): every served Cartesian target and every gripper command is reported to
         #: it; episodes are started / ended from the terminal (see ``run``) and the trigger-home marks a reset
         self.recorder = recorder
+        #: takeover mode (scripts/robot_server.py --takeover): ``on_tick(teleop)`` runs at the end of every servo tick
+        #: (the server watches the clutch there); ``robot_lock`` is held around every servo command so the server's
+        #: client ops and the controller never command the arm at the same instant
+        self.on_tick: Optional[Callable[["Teleop"], None]] = None
+        self.robot_lock = threading.RLock()
         self.task: str = ""                  # language instruction for the next recorded episode
         self.subtask: Optional[str] = None
         if cfg.dof not in (4, 6):
@@ -844,7 +852,7 @@ class Teleop:
         s.ctrl_read_ms_max = max(s.ctrl_read_ms_max, s.ctrl_read_ms_last)
         if pose is None or not buttons:
             if s.clutch and now - s.last_pose_change_t > self.cfg.controller_timeout_s:
-                s.clutch, s.hold = False, True
+                self._release()
             return
         s.input_count += 1
         s.last_buttons = buttons
@@ -888,7 +896,7 @@ class Teleop:
             self._latch(ctrl_pos, ctrl_rot)
             s.clutch = True
         elif not grip and s.clutch:
-            s.clutch, s.hold = False, True       # the frozen target is served through the leashes until the next latch
+            self._release()                      # hold mode: the frozen target is served through the leashes until the next latch
         if s.clutch:
             s.raw_target = self._compute_raw_target(ctrl_pos, ctrl_rot)
 
@@ -899,6 +907,9 @@ class Teleop:
         # cannot be interrupted at all, see the module docstring). A while holding does nothing. The trigger is
         # not read. Nothing else opens the fingers (not a clutch drop, a guard trip or the stop).
         a_down, b_down = bool(buttons.get("A", False)), bool(buttons.get("B", False))
+        if self.cfg.gripper_needs_clutch and not s.clutch:
+            s.a_was_down, s.b_was_down = a_down, b_down     # tracked, not acted on: a release later fires no edge
+            return
         a_edge, b_edge = a_down and not s.a_was_down, b_down and not s.b_was_down
         a_up, b_up = (not a_down) and s.a_was_down, (not b_down) and s.b_was_down
         s.a_was_down, s.b_was_down = a_down, b_down
@@ -954,6 +965,16 @@ class Teleop:
                         self.recorder.set_command(gripper=s.gripper_jog_w, grasp=False)
             except Exception as exc:  # gripper errors must not kill teleop
                 print(f"[teleop] gripper command failed: {exc}")
+
+    def _release(self) -> None:
+        """Grip released (or the controller went stale). Hold mode keeps serving the frozen target through the
+        leashes; free mode (takeover) drops it so nothing is commanded until the next latch."""
+        s = self.s
+        s.clutch = False
+        if self.cfg.release_mode == "free":
+            s.hold, s.raw_target, s.target = False, None, None
+        else:
+            s.hold = True
 
     def _clear_robot_errors_for_grip(self, now: float) -> bool:
         """Called on a grip press before the latch. True = go ahead. If the robot is in an error state:
@@ -1413,7 +1434,8 @@ class Teleop:
             if zclamp:
                 s.zmin_clamp_count += 1
         t0 = time.perf_counter()
-        self.robot.servo(new)
+        with self.robot_lock:
+            self.robot.servo(new)
         self._tm["servo_ms"] = (time.perf_counter() - t0) * 1000.0
         if self.recorder is not None:
             self.recorder.set_command(ee_pose=new)
@@ -1507,6 +1529,11 @@ class Teleop:
         self._check_robot_errors(st)
         if self.logger is not None:
             self._log_row(time.time(), st)
+        if self.on_tick is not None:
+            try:
+                self.on_tick(self)
+            except Exception as exc:  # noqa: BLE001 - the server's bookkeeping must not stop the servo loop
+                print(f"[teleop] on_tick hook failed: {exc}")
 
     def _check_robot_errors(self, st: Dict) -> None:
         has = bool(st.get("has_errors", False))

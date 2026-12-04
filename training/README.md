@@ -112,6 +112,24 @@ on the bench side (not done yet).
 `training/overnight_queue.sh` runs A1, D, B, C, A2 back to back in tmux, evaluates each, and serves the best pi05;
 `~/queue/summary.txt` and `~/queue/results.tsv` on the box hold the outcome.
 
+## 7. Correction loop (takeover data)
+
+None of the recipe variants beat the baseline on the 13 demos (replay error 1.03 deg at 2999 steps; D/B/C/E/F all
+worse at 2000), so the next data is corrections, not more hyper-parameters. The loop, one round at a time:
+
+1. Serve the current best checkpoint (`openpi/serve_finetuned.sh`), run trials on the arm with the server started
+   `--record --takeover quest` (README "Takeover"), squeeze the grip when the policy drifts, recover onto the
+   demonstrated path, correct forward, release. ~10 takeovers per round.
+2. `scripts/episodes_to_lerobot.py data/episodes --out data/lerobot/cube_r<N> --fps 15 --frames human --episode <the
+   round's dirs>`: the human segments become dataset episodes; rsync to `$FS/datasets/`, transcode (section 2).
+3. Train on the demos + every round so far (not the corrections alone: the policy forgets the clean behaviour), warm-
+   started from the previous checkpoint with a short schedule (500-1000 steps, short warmup): a config with
+   `weight_loader=CheckpointWeightLoader(<previous checkpoint>/params)` on a merged dataset. Replay-evaluate (section 6)
+   on the two or three episodes held out of training, then serve and go again.
+
+Each round is ~25 min of training on the A100 for 500 steps, so with a separate serving box the round time is set
+by the recording, not the GPU.
+
 ## Known gaps
 
 - The GR00T flag spelling (hyphen vs underscore) follows the N1.7 docs; `--help` settles it if tyro rejects one.

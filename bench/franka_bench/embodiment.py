@@ -42,6 +42,12 @@ _Q_MIN = np.array([-2.7501, -1.7918, -2.9065, -3.0481, -2.8101, -0.54092, -3.019
 _Q_MAX = np.array([2.7501, 1.7918, 2.9065, -0.1458, 2.8101, 4.5205, 3.0196]) - 0.05
 GRIPPER_MAX_WIDTH = 0.08
 MORPHOLOGY = "fr3-franka-hand-nt"
+#: after a takeover hands control back, the policy's buffered chunk was planned from a state the human has since
+#: moved away from: joint targets further than this from the arm are dropped (the replan that follows plans from
+#: the fresh state; a fresh chunk's first target is within a step of the arm), at most _RESUME_MAX_DROPS of them
+_RESUME_TOL_RAD = 0.10
+_RESUME_TOL_M = 0.03
+_RESUME_MAX_DROPS = 40
 _GRIP_DEADBAND = 0.1          # normalized; a smaller change in the commanded grip sends no new finger command
 
 _EEF_DOCS = """Franka FR3 arm with the two-finger Franka Hand on a table. Coordinates are metres and radians in the \
@@ -183,6 +189,11 @@ class FrankaEmbodiment(EmbodimentBase):
         #: ends. Privileged sim success is written; on the arm the operator's score lives in the harness log.
         self.record = str(record or "").strip()
         self._recording = False
+        #: robot_server.py --takeover: the human holds the grip (client commands refused) / the chunk gate after it
+        self._takeover = False
+        self._takeovers = 0
+        self._resume_pending = False
+        self._resume_dropped = 0
         sim = backend != "real"
         cameras = tuple(CameraSpec(self.alias[name], *((wh[0], wh[1]) if self.rotate.get(name, 0) in (90, 270) else (wh[1], wh[0])), 3)
                         for name, wh in self.image_sizes.items())
@@ -415,6 +426,7 @@ class FrankaEmbodiment(EmbodimentBase):
         self._R0 = quat_to_matrix(st["ee_quat"])
         self._grip_sent = None
         self._steps = 0
+        self._takeover, self._takeovers, self._resume_pending, self._resume_dropped = False, 0, False, 0
         self._trial_t0 = time.monotonic()            # after the gates: the budget starts when the policy does
         self._last_images, self._last_image_times = {}, {}
         self._record_stop(None)                      # a trial that never ended through step()/park()
@@ -427,26 +439,73 @@ class FrankaEmbodiment(EmbodimentBase):
         if a.shape != space.shape:
             raise ValueError(f"action has shape {a.shape}, expected {space.shape}")
         a = np.clip(a, space.low, space.high)
-        try:
-            if self.mode == "eef":
-                R = rotvec_to_matrix(a[3:6]) @ self._R0
-                self._link.call("servo_pose", pos=a[:3].tolist(), quat_xyzw=matrix_to_quat(R).tolist())
-                grip = float(a[6])
+        info: Dict[str, Any] = {}
+        send = True
+        if self._takeover or self._resume_pending:
+            # the human had the arm at the last step: look before sending anything. Still held: this action is
+            # swallowed (the server would refuse it anyway) and the loop stays paced. Just released: the buffered
+            # actions were planned before the human moved the arm; drop those far from where it is now
+            st = self._link.call("state")
+            self._takeover = bool(st.get("takeover"))
+            if self._takeover:
+                send = False
+                time.sleep(1.0 / self.hz)
             else:
-                self._link.call("servo_joints", q=a[:7].tolist())
-                grip = float(a[7])
-        except RobotLinkError as exc:
-            if "reflex" not in str(exc).lower():
-                raise
-            return self._end_on_reflex(exc)
-        if self._grip_sent is None or abs(grip - self._grip_sent) >= _GRIP_DEADBAND:
-            self._link.call("gripper", width=grip * GRIPPER_MAX_WIDTH)
-            self._grip_sent = grip
+                self._resume_pending = True
+                if self._far_from_arm(a, st):
+                    self._resume_dropped += 1
+                    send = False
+                    time.sleep(1.0 / self.hz)
+                    if self._resume_dropped > _RESUME_MAX_DROPS:
+                        self._say(f"no action within reach of the arm {_RESUME_MAX_DROPS} steps after the hand-back; ending the trial")
+                        self._link.call("stop")
+                        self._record_stop(None, note="resume_failed")
+                        return StepResult(observation=self._observe(st, None), truncated=True, termination_reason="resume_failed",
+                                          info={"takeovers": self._takeovers, "resume_dropped": self._resume_dropped})
+                else:
+                    self._resume_pending = False
+                    info["resume_dropped"] = self._resume_dropped
+                    self._grip_sent = None                  # the human may have moved the fingers: send the policy's width again
+        if send:
+            try:
+                if self.mode == "eef":
+                    R = rotvec_to_matrix(a[3:6]) @ self._R0
+                    r = self._link.call("servo_pose", pos=a[:3].tolist(), quat_xyzw=matrix_to_quat(R).tolist())
+                    grip = float(a[6])
+                else:
+                    r = self._link.call("servo_joints", q=a[:7].tolist())
+                    grip = float(a[7])
+            except RobotLinkError as exc:
+                if "reflex" not in str(exc).lower():
+                    raise
+                return self._end_on_reflex(exc)
+            if isinstance(r, dict) and r.get("takeover"):
+                if not self._takeover:
+                    self._takeovers += 1
+                    self._resume_dropped = 0
+                    self._say(f"takeover {self._takeovers}: the operator drives; the policy's actions are not sent")
+                self._takeover = True
+            elif self._grip_sent is None or abs(grip - self._grip_sent) >= _GRIP_DEADBAND:
+                self._link.call("gripper", width=grip * GRIPPER_MAX_WIDTH)
+                self._grip_sent = grip
         self._steps += 1
         st = self._link.call("state")
+        if bool(st.get("takeover")) and not self._takeover:
+            self._takeovers += 1
+            self._resume_dropped = 0
+            self._say(f"takeover {self._takeovers}: the operator drives; the policy's actions are not sent")
+        self._takeover = bool(st.get("takeover"))
         obs = self._observe(st, None)
-        info: Dict[str, Any] = {"clamp_count": st.get("clamp_count", 0)}
+        info.update({"clamp_count": st.get("clamp_count", 0)})
+        if self._takeovers:
+            info.update({"takeover": self._takeover, "takeovers": self._takeovers})
         terminated, reason = False, None
+        if st.get("operator_stop"):
+            self._say("operator ended the trial from the controller (joystick click)")
+            self._link.call("stop")
+            self._record_stop(None, note="operator_stop")
+            info["wall_s"] = round(time.monotonic() - self._trial_t0, 1)
+            return StepResult(observation=obs, truncated=True, termination_reason="operator_stop", info=info)
         if self.sim_scene and self._scene is not None and self._scene.target is not None:
             ok, detail = self._privileged_success(self._scene.target, st)
             info.update(detail)
@@ -484,6 +543,12 @@ class FrankaEmbodiment(EmbodimentBase):
             obs = Observation(images=dict(self._last_images), state={}, image_times=dict(self._last_image_times))
         return StepResult(observation=obs, terminated=True, termination_reason="collision",
                           info={"fault": detail, "clamp_count": 0})
+
+    def _far_from_arm(self, a: np.ndarray, st: Mapping[str, Any]) -> bool:
+        """Is this action's target further from the measured arm than a fresh chunk's first step could be?"""
+        if self.mode == "eef":
+            return float(np.max(np.abs(a[:3] - np.asarray(st["ee_pos"], dtype=float)))) > _RESUME_TOL_M
+        return float(np.max(np.abs(a[:7] - np.asarray(st["q"], dtype=float)[:7]))) > _RESUME_TOL_RAD
 
     def close(self) -> None:
         self._link.close()

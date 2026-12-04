@@ -716,3 +716,19 @@ raises if the deprecated LEROBOT_HOME is set (only HF_LEROBOT_HOME).
   Predicting no motion scores 1.25. So the fit is still weak at 3000 steps on this data; the 15-step/15 Hz chunks are
   mostly near-zero motion. Next: trial with 2999 and `-P replan_interval=4`; a 5 Hz variant of the dataset; correction
   data (takeover mode) with varied cube positions and off-nominal starts.
+
+### 2026-12-04 — takeover mode (correction data) built
+- Overnight on the A100 (queue `training/overnight_queue.sh` + `queue_e.sh` + `queue_f.sh`): no recipe variant beat the
+  baseline's replay error (2999 steps 1.03°; at 2000 steps baseline 1.17°, D img-frozen/expert-full 1.40°, B 5 Hz 1.42°,
+  C absolute 1.32°, E 5 Hz+abs 1.75°; F = baseline at 2× learning rate pending). GR00T A1 (projector + head, backbone
+  frozen) MAE 0.0078 → 0.0018 over 500 → 2000 steps; A2 (5 Hz) 0.0155; A3 (tune LLM) OOMs on 40 GB. Zero-shot
+  pi05-DROID replays at 17.97°. Conclusion: data-limited; the next data is corrections.
+- Takeover mode (`scripts/robot_server.py --takeover quest`, README "Takeover"): the Quest grip hands the arm from the
+  policy to the human and back inside the server (teleop.Teleop with release_mode free, gripper gated by the clutch, no
+  trigger-home; its servo takes the server's lock); client ops answer `{"takeover": true}` meanwhile; the recorder stamps
+  `control` (1 policy / 2 human) per step and `interventions` in meta; the bench drops the policy's stale chunk after a
+  hand-back (targets > 0.1 rad from the arm) and ends a trial on the joystick click (`operator_stop`);
+  `episodes_to_lerobot.py --frames human` cuts the human segments out as dataset episodes. Design after RaC (Quest clutch
+  as the gate, recover-then-correct, train on the human segments), Sirius (per-frame control label) and LeRobot's
+  HIL-SERL (teleop action recorded on intervention frames). Tested on FakeRobot end to end (`tests/test_takeover.py`); not
+  yet run on the arm.

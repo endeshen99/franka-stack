@@ -45,6 +45,11 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 
 FORMAT = "franka-episode/1"
+#: who holds control of the arm at a recorded step (``steps.npz`` column ``control``, int8): the harness client (a
+#: policy) or the human on the Quest controller (teleop, or a takeover inside the robot server). ``none``: nobody has
+#: said (recordings from before the column existed load as all-``none``).
+CONTROL_CODES = {"none": 0, "policy": 1, "human": 2}
+CONTROL_NAMES = {v: k for k, v in CONTROL_CODES.items()}
 DEFAULT_ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "episodes")
 #: recording sizes per (server-named) camera: the ZED left eye is 16:9, the D405 colour 4:3
 DEFAULT_RECORD_SIZES: Dict[str, Tuple[int, int]] = {"shoulder": (640, 360), "wrist": (640, 480)}
@@ -139,6 +144,7 @@ class EpisodeRecorder:
         self.verbose = verbose
         self._lock = threading.RLock()
         self._cmd: Dict[str, Any] = {"ee_pose": None, "q": None, "gripper": None, "grasp": None, "t": None}
+        self._control = CONTROL_CODES["none"]
         self._ep: Optional[_Episode] = None
         self._thread: Optional[threading.Thread] = None
         self._reset_pending = True           # a homing move since the last episode -> the next start is a "reset"
@@ -160,6 +166,20 @@ class EpisodeRecorder:
                 self._cmd["t_grip"] = now
                 if self._ep is not None:
                     self._ep.event("gripper", width=float(gripper), grasp=grasp, t=now)
+
+    def set_control(self, who: str) -> None:
+        """Who commands the arm from now on ("policy" / "human" / "none"): stamped on every step sampled until the
+        next call and logged as a ``control`` event in the running episode (a takeover and its hand-back)."""
+        code = CONTROL_CODES[who]
+        with self._lock:
+            changed = code != self._control
+            self._control = code
+            if changed and self._ep is not None:
+                self._ep.event("control", who=who)
+
+    @property
+    def control(self) -> str:
+        return CONTROL_NAMES[self._control]
 
     def mark_reset(self) -> None:
         """The arm was homed: the next episode starts from a clean reset (unless start() says otherwise)."""
@@ -200,6 +220,7 @@ class EpisodeRecorder:
             self._reset_pending = False
             meta = {"format": FORMAT, "task": str(task).strip(), "subtask": subtask, "source": source or self.source,
                     "start_state": start_state, "note": note, "backend": self.backend, "hz": self.hz,
+                    "control_start": CONTROL_NAMES[self._control],
                     "git_sha": git_sha(), "robot": type(self.robot).__name__ if self.robot is not None else None,
                     **self.extra_meta, **(extra or {})}
             ep = _Episode(self.root, meta, self.camera_sizes, self.hz)
@@ -249,6 +270,7 @@ class EpisodeRecorder:
     def _snapshot_cmd(self, now: float) -> Dict[str, Any]:
         with self._lock:
             c = dict(self._cmd)
+            c["control"] = self._control
         c["age"] = math.nan if c.get("t") is None else now - c["t"]
         return c
 
@@ -288,7 +310,7 @@ class _Episode:
         self.tick_ms: List[float] = []
         self.cols: Dict[str, List[Any]] = {k: [] for k in ("t", "t_robot", "q", "dq", "ee_pos", "ee_quat", "gripper_width", "f_ext",
                                                             "has_errors", "cmd_ee_pos", "cmd_ee_quat", "cmd_q", "cmd_gripper",
-                                                            "cmd_grasp", "cmd_age_s")}
+                                                            "cmd_grasp", "cmd_age_s", "control")}
         self.frame_ts: Dict[str, List[float]] = {}
         self.frame_new: Dict[str, List[bool]] = {}
         self._videos: Dict[str, _Video] = {}
@@ -340,6 +362,7 @@ class _Episode:
         gr = cmd.get("grasp")
         c["cmd_grasp"].append(-1 if g is None else (1 if gr else 0))
         c["cmd_age_s"].append(float(cmd.get("age", math.nan)))
+        c["control"].append(int(cmd.get("control", 0)))
         # cameras: every known camera gets one video frame per step; a camera without a new frame repeats its last
         for name, fr in frames.items():
             if name not in self._videos:
@@ -373,7 +396,7 @@ class _Episode:
         for k, v in self.cols.items():
             if k in ("has_errors",):
                 arrays[k] = np.asarray(v, dtype=bool)
-            elif k == "cmd_grasp":
+            elif k in ("cmd_grasp", "control"):
                 arrays[k] = np.asarray(v, dtype=np.int8)
             else:
                 arrays[k] = np.asarray(v, dtype=np.float64) if v else np.zeros((0,))
@@ -388,7 +411,9 @@ class _Episode:
             "tick_ms": {"mean": round(float(tick.mean()), 2), "max": round(float(tick.max()), 2)},
             "fresh_frame_ratio": {name: round(float(np.mean(self.frame_new[name])), 3) if self.n else 0.0 for name in self._videos},
             "robot_errors": self.errors_seen,
+            "control_codes": CONTROL_CODES, "interventions": control_segments(arrays["control"], CONTROL_CODES["human"]),
         })
+        self.meta["human_steps"] = int(sum(b - a for a, b in self.meta["interventions"]))
         if note:
             self.meta["note"] = (self.meta.get("note") + " | " if self.meta.get("note") else "") + note
         with open(os.path.join(self.dir, "meta.json"), "w") as f:
@@ -404,6 +429,15 @@ class _Episode:
         with self._ev_lock:
             self._events.close()
         shutil.rmtree(self.dir, ignore_errors=True)
+
+
+def control_segments(control: np.ndarray, code: int) -> List[Tuple[int, int]]:
+    """[start, end) step ranges where the ``control`` column equals ``code`` (the human takeovers of an episode)."""
+    c = np.asarray(control).reshape(-1) == code
+    if not c.size:
+        return []
+    edges = np.flatnonzero(np.diff(np.concatenate([[False], c, [False]]).astype(np.int8)))
+    return [(int(a), int(b)) for a, b in zip(edges[::2], edges[1::2])]
 
 
 def _jsonable(o: Any) -> Any:
