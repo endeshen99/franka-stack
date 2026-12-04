@@ -43,7 +43,7 @@
     <geom name="floor" pos="0 0 -0.75" size="0 0 0.05" type="plane" material="groundplane"/>
 
     <camera name="scene_cam" pos="1.6 1.2 0.9" xyaxes="-0.7372 0.6757 0.0000 -0.2980 -0.3251 0.8975" fovy="45"/>
-    <camera name="shoulder" pos="0.2483 0.6083 0.7079" xyaxes="-0.8815 -0.4580 -0.1150 0.2341 -0.6352 0.7360" fovy="67.91"
+    <camera name="shoulder" pos="0.6861 0.5722 0.5167" xyaxes="-0.9997 -0.0166 -0.0184 -0.0024 -0.6753 0.7376" fovy="67.91"
       resolution="1280 720"/>
 
     <!-- table from the 2026-11-30 fingertip touches (real2sim/station_points.json): top z = -0.0010 +0.0281 x +0.0011 y in the base frame

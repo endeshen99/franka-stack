@@ -111,7 +111,22 @@ def wrist_camera_pose(calib_path: Optional[str] = None) -> tuple:
         except (OSError, ValueError) as exc:  # a broken file must not break the sim
             print(f"[SimRobot] ignoring unreadable calibration {path}: {exc}")
     return tuple(WRIST_CAM_POS), tuple(WRIST_CAM_QUAT), "nominal"
-WRIST_CAM_FOVY = 58.0          # datasheet vertical FOV (see above); replace with 2*atan(h/2/fy) once recorded
+WRIST_CAM_FOVY = 58.0          # D405 datasheet vertical FOV: the fallback when calibration.json has no measured value
+
+
+def wrist_camera_fovy(calib_path: Optional[str] = None) -> float:
+    """Vertical FOV [deg] of the wrist camera: ``sim.wrist_cam_fovy_deg`` from real2sim/calibration.json (written by
+    calibrate.py --apply-to-sim from the camera's own intrinsics; 45.5 for the ZED Mini) else WRIST_CAM_FOVY."""
+    path = os.environ.get("FRANKA_CALIBRATION_JSON", CALIBRATION_JSON) if calib_path is None else calib_path
+    if path and os.path.exists(path):
+        try:
+            with open(path) as f:
+                v = json.load(f).get("sim", {}).get("wrist_cam_fovy_deg")
+            if v is not None and 10.0 < float(v) < 150.0:
+                return float(v)
+        except (OSError, ValueError) as exc:
+            print(f"[SimRobot] ignoring unreadable calibration {path}: {exc}")
+    return WRIST_CAM_FOVY
 WRIST_CAM_RES = (1280, 720)
 WRIST_DEPTH_RANGE = (0.07, 0.50)
 CAMERAS = {"shoulder": "ZED 2i, tabletop, nominal pose", "wrist": "RealSense D405 on the hand, nominal pose"}
@@ -172,7 +187,7 @@ def build_model(scene_path: str = SCENE_PATH, with_hand: bool = True, extra_asse
                    size=[0.005, 0.005, 0.005], rgba=[0, 1, 0, 0.5], group=4)
     if with_hand:
         cam_pos, cam_quat, _ = wrist_camera_pose()
-        cam = spec.body("hand/hand").add_camera(name="wrist", pos=list(cam_pos), quat=list(cam_quat), fovy=WRIST_CAM_FOVY)
+        cam = spec.body("hand/hand").add_camera(name="wrist", pos=list(cam_pos), quat=list(cam_quat), fovy=wrist_camera_fovy())
         cam.resolution = list(WRIST_CAM_RES)
     for key in list(spec.keys):   # Menagerie's 7-dof keyframe no longer matches nq
         spec.delete(key)

@@ -83,6 +83,7 @@ RESIDUAL_MAX_DEG = 1.0
 CALIB_PATH = os.path.join(HERE, "calibration.json")
 BOARD_POSE_PATH = os.path.join(HERE, "board_pose.json")
 SCENE_XML = os.path.join(REPO, "sim", "scenes", "table_cup.xml")
+BENCH_XML = os.path.join(REPO, "sim", "scenes", "table_bench.xml")   # the server's bench scene: rewritten too
 EE_OFFSET_HAND = 0.1034            # sim: EE site is this far along the hand body's z (sim/sim_robot.py EE_OFFSET)
 HANDEYE_METHODS = ("daniilidis", "tsai", "park")
 
@@ -1386,7 +1387,10 @@ def latest_wrist_key(data: Dict[str, Any]) -> Optional[str]:
     return max(keys, key=lambda k: float(data.get(k, {}).get("timestamp", 0.0)), default=None)
 
 
-def apply_to_sim(calib_path: str, xml_path: str, log=print, wrist_serial: Optional[str] = None) -> None:
+def apply_to_sim(calib_path: str, xml_path, log=print, wrist_serial: Optional[str] = None) -> None:
+    """``xml_path``: one scene file or a list of them (2026-12-04: the bench scene had kept the pre-calibration
+    shoulder camera because only table_cup.xml was rewritten)."""
+    xml_paths = [xml_path] if isinstance(xml_path, str) else list(xml_path)
     data = load_calibration(calib_path)
     mats = data.get("matrices", {})
     shoulder = mats.get(f"{ZED_SERIAL}_left")
@@ -1394,9 +1398,10 @@ def apply_to_sim(calib_path: str, xml_path: str, log=print, wrist_serial: Option
     wrist = mats.get(wrist_key) if wrist_key else None
     sim = data.setdefault("sim", {})
     if shoulder:
-        tag = apply_shoulder_to_scene(xml_path, np.asarray(shoulder["T"], dtype=float))
-        sim["shoulder_scene_camera"] = tag
-        log(f"[calib] {os.path.relpath(xml_path, REPO)}: {tag}")
+        for xp in xml_paths:
+            tag = apply_shoulder_to_scene(xp, np.asarray(shoulder["T"], dtype=float))
+            sim["shoulder_scene_camera"] = tag
+            log(f"[calib] {os.path.relpath(xp, REPO)}: {tag}")
     if wrist:
         sim.update(wrist_sim_pose(np.asarray(wrist["T"], dtype=float)))
         sim["wrist_cam_serial"] = wrist_key.replace("_left", "")
@@ -1565,7 +1570,8 @@ def main(argv=None) -> int:
     ap.add_argument("--max-deg", type=float, default=RESIDUAL_MAX_DEG)
     ap.add_argument("--out", default=CALIB_PATH, help="calibration.json path")
     ap.add_argument("--touch-out", default=BOARD_POSE_PATH)
-    ap.add_argument("--scene", default=SCENE_XML, help="--apply-to-sim: scene XML whose shoulder camera is rewritten")
+    ap.add_argument("--scene", nargs="+", default=[SCENE_XML, BENCH_XML],
+                    help="--apply-to-sim: scene XML(s) whose shoulder camera is rewritten (default: both scenes)")
     ap.add_argument("--apply-to-sim", action="store_true", help="after a successful write, update the sim scene / sim block")
     ap.add_argument("--save-frames", default=None, metavar="DIR", help="write every captured frame as PNG")
     ap.add_argument("--no-write", action="store_true", help="compute and report only")
