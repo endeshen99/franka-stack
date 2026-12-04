@@ -817,7 +817,16 @@ class Teleop:
         self.s.ref_ctrl_pos = ctrl_pos.copy()
         self.s.ref_ctrl_rot = ctrl_rot.copy()
         # latch the current *actual* EE pose so the clutch never jumps
-        actual = np.asarray(self.robot.get_state()["ee_pose"], dtype=float).copy()
+        state = self.robot.get_state()
+        actual = np.asarray(state["ee_pose"], dtype=float).copy()
+        w = state.get("gripper_width")
+        if w is not None and np.isfinite(float(w)):
+            # A/B act on the gripper as it IS: in a takeover the policy may have opened or closed it since the last
+            # grip (2026-12-04: four A presses did nothing because teleop still believed its own last close)
+            was = self.s.gripper_closed
+            self.s.gripper_closed = float(w) < 0.06
+            if self.s.gripper_closed != was:
+                self.s.gripper_jog = ""
         if self.s.target is not None:
             self.s.last_latch_jump_m = float(np.linalg.norm(self.s.target[:3, 3] - actual[:3, 3]))
         if self.cfg.dof == 4:

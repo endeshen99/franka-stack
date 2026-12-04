@@ -494,6 +494,17 @@ class GuardedRobot:
             cur = float(self._state_raw()["gripper_width"])
             if grasp is None:
                 grasp = w < cur - 0.002
+            if not grasp and getattr(self, "hold_guard", False) and 0.015 < cur < 0.055:
+                z = float(self._measured_pose()[2, 3])
+                if z > float(self.box.lo[2]) + 0.05:
+                    # correction rounds: the policy asked to open while carrying something well above the table
+                    # (2026-12-04: twice, 8 s after the hand-back, the cube dropped). Not sent; the policy's own frames
+                    # are not training data, and the human places or takes over to place.
+                    now = time.time()
+                    if now - getattr(self, "_hold_said", 0.0) > 5.0:
+                        self._hold_said = now
+                        print(f"[robot_server] HOLD GUARD: client open refused while holding (width {cur:.3f}, z {z:.2f})", flush=True)
+                    return {"held": True, "width": cur, "grasp": False}
             if grasp:
                 self.robot.gripper_grasp(w, force=self.gripper_force, speed=self.gripper_speed)
             else:
@@ -798,6 +809,7 @@ def attach_takeover(guarded: GuardedRobot, kind: str, quest_ip: Optional[str] = 
     """``--takeover quest`` (the headset over adb) or ``fake`` (teleop.FakeController: a scripted hand that grips
     from t = 1 s, for a plumbing check without hardware). With a real controller the tracking and alignment checks
     run before the server serves (``checks``; default on for quest, off for fake); a failed check refuses to start."""
+    guarded.hold_guard = True          # a correction round: the client may not drop what the human (or the expert) grasped
     if kind == "script":                  # the sim's scripted expert (scripts/sim_expert.py): no controller, no checks
         from sim_expert import ScriptedTakeover
         tk = ScriptedTakeover(guarded)
