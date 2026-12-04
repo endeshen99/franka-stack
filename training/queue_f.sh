@@ -5,7 +5,7 @@ set -uo pipefail
 T=${T:-$HOME/franka-pour-over/franka-stack-training}; FS=${FS:-$HOME/franka-pour-over}; source "$FS/env.sh"
 Q=${Q:-$HOME/queue}; S=$Q/summary.txt; STEPS=${STEPS:-2000}; LAST=$((STEPS - 1))
 log() { echo "=== $(date '+%m-%d %H:%M') $*" | tee -a "$S"; }
-while tmux has-session -t queue 2>/dev/null || tmux has-session -t queue_e 2>/dev/null; do sleep 60; done
+while tmux has-session -t =queue 2>/dev/null || tmux has-session -t =queue_e 2>/dev/null; do sleep 60; done
 log "queue_f start"
 tmux kill-session -t serve 2>/dev/null; sleep 5
 for c in 500 1000 1500; do

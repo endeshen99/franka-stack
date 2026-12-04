@@ -6,7 +6,7 @@ set -uo pipefail
 T=${T:-$HOME/franka-pour-over/franka-stack-training}; FS=${FS:-$HOME/franka-pour-over}; source "$FS/env.sh"
 Q=${Q:-$HOME/queue}; S=$Q/summary.txt; STEPS=${STEPS:-2000}; LAST=$((STEPS - 1))
 log() { echo "=== $(date '+%m-%d %H:%M') $*" | tee -a "$S"; }
-while tmux has-session -t queue 2>/dev/null; do sleep 60; done
+while tmux has-session -t =queue 2>/dev/null; do sleep 60; done   # =name: exact match (tmux otherwise matches prefixes, e.g. queue_f)
 log "queue_e start (queue session ended)"
 BASELINE_DISP=$(awk -F'\t' '$1=="baseline"{print $4}' "$Q/results.tsv"); D_DISP=$(awk -F'\t' '$1=="d" && $3=="'"$LAST"'" {print $4}' "$Q/results.tsv")
 SUFFIX=""; if [ -n "${D_DISP:-}" ] && awk "BEGIN{exit !($D_DISP < $BASELINE_DISP)}"; then SUFFIX="_d"; fi
