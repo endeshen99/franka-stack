@@ -810,3 +810,35 @@ raises if the deprecated LEROBOT_HOME is set (only HF_LEROBOT_HOME).
   candidate for the next arm round; the batch-32 three-way (real / sim / both, `~/queue_night.sh`) runs after G32.
 - Deployment follow-up still owed: execute 8 steps per chunk (or prefetch the next chunk) and send 224 px images,
   since the arm moves only ~27 % of the time at 4 steps per 0.6-1.2 s round trip.
+- Normalisation finding (2026-12-04 evening): every fine-tune so far (D, F, G, H, W) normalised actions with DROID's
+  stats. DROID's action q99 per joint is 0.45-0.80 (its joint velocities are rad/s, commanded, about 4.3x our
+  (q[t+1]-q[t])/0.2 units); cube_v1 actions have q99 0.07-0.14 and the correction frames 0.01-0.07. Our targets sat in
+  the inner tenth of the normalised range, the corrections in the inner few percent, so the loss barely weighted the
+  fine motions; W learned magnitude but not direction. Fix: `own_stats=True` (AssetsConfig(), NORM_STATS=1 computes
+  them from the dataset; q99 0.07-0.14 per joint). Inference un-normalises with the checkpoint's stats, so adapter
+  units are unchanged. Four reruns queued the same night (`~/queue_own.sh`, batch 32, 2000 steps, server down).
+- W arm trials (2026-12-04 15:09 local, replan_interval 15, 3 unassisted): 0/3 placed, arm moving 11-20 % of the time,
+  18 gripper closes in a trial; hesitation, not only the chunk gap. The bench executes 8 of 15 steps by default (not 4
+  as written above), bursts of 8 over 0.53 s then a 1.1 s pause; images 224 px. Pipelined action manager still owed.
+- Own-stats results (2026-12-05, Lambda box, replay through the own_v2 config; demo frames = cube_v2 episodes 0,6,12,
+  correction segments = 13,20,30,40; error deg / cosine / magnitude):
+
+  | run | recipe | data | demo frames | correction segments |
+  |---|---|---|---|---|
+  | F | LoRA head, lr 2.5e-5, DROID stats | cube_v1 | 0.93 / 0.74 / 1.91 | 0.88 / 0.25 / 2.16 |
+  | W | F warm-started, DROID stats | cube_v2 | 0.96 / 0.74 / 1.89 | 0.54 / 0.19 / 1.49 |
+  | 1 `own` | F recipe, own stats | cube_v1 | **0.56 / 0.78** / 1.3-2.0 | 0.98 / 0.25 / 4.98 (slow frames) |
+  | 2 `own_v2` | + corrections | cube_v2 | 0.81 / 0.72 / 1.09 | 0.31 / 0.46 / 1.00 |
+  | 3 `own_g` | + corrections, action head fully trained | cube_v2 | 0.70 / 0.76 / 1.5 | **0.25 / 0.56** / 1.4 |
+  | 4 `own_lr1` | + corrections, lr 1.25e-5 | cube_v2 | stopped at step 1020 (checkpoint 1000 saved) | - |
+
+  Zero motion: 1.25 (demos), 0.46 (corrections). Own stats alone cut the demo-frame error 40 % (run 1 vs F). The
+  corrections only register under own stats (run 2 vs W, same data); they cost demo fit with the LoRA head, and the
+  fully trained head recovers most of it (run 3 beats run 2 on both sets). Run 3's checkpoint loads only through its own
+  config `pi05_franka_cube_own_g` (the shared LoRA eval config fails with a PyTree mismatch). Next arm round: run 1 and
+  run 3, three unassisted trials each, then correction round 2 collected on whichever wins. The instance was shut down
+  2026-12-05 06:10 UTC with run 4 at step 1020; `$FS/RESUME.md` and `$FS/resume_own_lr1.sh` on the Lambda filesystem
+  hold the bring-up and resume steps; logs are in `$FS/queue_logs/`.
+- Side notes: sim correction generation r2 died because the episode wall clock ended during an expert takeover and
+  `home` refused ("takeover active"); fix before the next sim run. nt-box's RTX 5060 is unusable until the NVIDIA module
+  is built for the realtime kernel (dkms install for 7.0.0-43-realtime + reboot; admin task).

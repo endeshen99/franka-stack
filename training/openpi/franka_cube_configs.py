@@ -121,6 +121,13 @@ _FRANKA_CUBE_CONFIGS = [
     # DROID co-training: F's recipe on cube_v1 repeated 7x + 100 DROID episodes (about 50/50 by frames), built by
     # training/droid_mix.py on the box (DROID actions recomputed as (q[t+1]-q[t])/0.2 to match the cube convention)
     _franka_cube_config("pi05_franka_cube_mix", "cube_v1_droidmix", peak_lr=2.5e-5),
+    # Own normalisation stats (2026-12-04 evening finding: DROID's action quantiles are 5-10x wider than ours, so every
+    # run above trained on actions squashed into the inner tenth of the normalised range; the corrections into the inner
+    # few percent). Same recipes, stats computed from the dataset itself (NORM_STATS=1 in finetune_pi05.sh).
+    _franka_cube_config("pi05_franka_cube_own", "cube_v1", peak_lr=2.5e-5, own_stats=True),                 # run 1: F recipe
+    _franka_cube_config("pi05_franka_cube_own_v2", "cube_v2", peak_lr=2.5e-5, own_stats=True),              # run 2: + corrections
+    _franka_cube_config("pi05_franka_cube_own_g", "cube_v2", peak_lr=2.5e-5, own_stats=True, freeze="g"),   # run 3: head unfrozen
+    _franka_cube_config("pi05_franka_cube_own_lr1", "cube_v2", peak_lr=1.25e-5, own_stats=True),            # run 4: original lr
     # correction loop (training/README.md section 7): the baseline recipe warm-started from one of our checkpoints on
     # the merged demos + corrections dataset; both come from the environment so each round is a change of two
     # variables, not a new config: FRANKA_CUBE_INIT=<checkpoint>/params (default: pi05-DROID, i.e. a cold start),
