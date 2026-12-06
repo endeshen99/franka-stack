@@ -830,13 +830,14 @@ raises if the deprecated LEROBOT_HOME is set (only HF_LEROBOT_HOME).
   | 1 `own` | F recipe, own stats | cube_v1 | **0.56 / 0.78** / 1.3-2.0 | 0.98 / 0.25 / 4.98 (slow frames) |
   | 2 `own_v2` | + corrections | cube_v2 | 0.81 / 0.72 / 1.09 | 0.31 / 0.46 / 1.00 |
   | 3 `own_g` | + corrections, action head fully trained | cube_v2 | 0.70 / 0.76 / 1.5 | **0.25 / 0.56** / 1.4 |
-  | 4 `own_lr1` | + corrections, lr 1.25e-5 | cube_v2 | stopped at step 1020 (checkpoint 1000 saved) | - |
+  | 4 `own_lr1` | + corrections, lr 1.25e-5 | cube_v2 | 0.94 / 0.68 / 1.4 | 0.40 / 0.38 / 1.9 |
 
   Zero motion: 1.25 (demos), 0.46 (corrections). Own stats alone cut the demo-frame error 40 % (run 1 vs F). The
   corrections only register under own stats (run 2 vs W, same data); they cost demo fit with the LoRA head, and the
   fully trained head recovers most of it (run 3 beats run 2 on both sets). Run 3's checkpoint loads only through its own
   config `pi05_franka_cube_own_g` (the shared LoRA eval config fails with a PyTree mismatch). Next arm round: run 1 and
-  run 3, three unassisted trials each, then correction round 2 collected on whichever wins. The instance was shut down
+  run 3, three unassisted trials each, then correction round 2 collected on whichever wins. Run 4 (finished 2026-12-06 on a new instance, 129.213.27.213, resumed from step 1000) is the
+  weakest of the four: the halved learning rate under-fits at 2000 steps, so lr 2.5e-5 stays. The instance was shut down
   2026-12-05 06:10 UTC with run 4 at step 1020; `$FS/RESUME.md` and `$FS/resume_own_lr1.sh` on the Lambda filesystem
   hold the bring-up and resume steps; logs are in `$FS/queue_logs/`.
 - Side notes: sim correction generation r2 died because the episode wall clock ended during an expert takeover and
