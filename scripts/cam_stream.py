@@ -6,6 +6,14 @@
     .venv/bin/python scripts/cam_stream.py --no-zed     # wrist only (leaves the ZED free)
     .venv/bin/python scripts/cam_stream.py --no-wrist   # ZED only
     .venv/bin/python scripts/cam_stream.py --no-wrist --zed-serial 15750990   # the ZED Mini on the wrist (left | depth)
+    .venv/bin/python scripts/cam_stream.py --no-wrist --overlay data/episodes/ep_20261203_141336_623c
+                                                        # re-seat the shoulder camera: http://<nt-box>:8080/align
+
+``--overlay`` takes an episode directory (its first shoulder frame; ``--overlay-frame N`` for another, ``--overlay-camera
+wrist`` for the wrist video), a video file or an image, and adds ``/align``: the live image with the reference's edges
+drawn in green and the reference blended at ``--overlay-alpha`` (double edges = misaligned), next to the absolute
+difference (black = identical). The estimated shift between the two in pixels is written on both; nudge the mount
+until it reads under 2 px and the edges are single. Then re-run the shoulder calibration.
 
 URLs: ``/`` both cameras side by side (each pair shrunk to 1280x360); ``/zed`` and ``/wrist`` those pairs as
 MJPEG; ``/zed/left``, ``/zed/depth``, ``/wrist/color``, ``/wrist/depth`` one image each at the camera's own
@@ -42,7 +50,17 @@ img{width:100%%;display:block}.row{padding:0 12px 8px}small{color:#999}a{color:#
 <div class="row"><h3>RealSense D405 (wrist) &mdash; colour | depth <small>%(wrist)s &middot; full size:
 <a href="/wrist/color.jpg">colour</a> <a href="/wrist/depth.jpg">depth</a> (stills) &middot;
 <a href="/wrist/color">colour</a> <a href="/wrist/depth">depth</a> (live)</small></h3><img src="/wrist"></div>
-<div class="row"><small><a href="/status">/status</a> &middot; Ctrl-C the script to release the cameras</small></div>
+<div class="row"><small><a href="/status">/status</a>%(align)s &middot; Ctrl-C the script to release the cameras</small></div>
+</body></html>"""
+ALIGN_PAGE = """<!doctype html><html><head><meta charset="utf-8"><title>align camera</title>
+<style>body{margin:0;background:#111;color:#eee;font-family:sans-serif}h3{margin:8px 12px 4px}
+img{width:100%%;display:block}.row{padding:0 12px 8px}small{color:#999}a{color:#8ab}</style></head><body>
+<div class="row"><h3>%(cam)s: live + reference <small>reference %(ref)s &middot; green = the reference's edges, blended at
+alpha %(alpha).2f; double edges = misaligned; the number is the estimated shift of the live image against the reference
+(x right, y down, in pixels of the live image; the reference is %(w)dx%(h)d and is scaled to it)</small></h3><img src="/%(feed)s/align"></div>
+<div class="row"><h3>absolute difference <small>black = identical; static scene only (the robot and your hands show up too)</small></h3>
+<img src="/%(feed)s/diff"></div>
+<div class="row"><small><a href="/">cameras</a> &middot; <a href="/%(feed)s/align.jpg">still</a></small></div>
 </body></html>"""
 
 
@@ -58,7 +76,47 @@ class Feed:
         self.t_last = 0.0
         self.error: Optional[str] = None
         self.info = ""
+        self.overlay: Optional[np.ndarray] = None        # reference image (BGR) for /align, see set_overlay
+        self.overlay_alpha = 0.4
+        self.overlay_name = ""
+        self._ov_cache: Dict[Tuple[int, int], Tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+        self.shift: Optional[Tuple[float, float, float]] = None   # (dx, dy, response) of the last /align frame
         self.placeholder("starting...")
+
+    def set_overlay(self, ref: np.ndarray, name: str, alpha: float) -> None:
+        self.overlay, self.overlay_name, self.overlay_alpha = ref, name, alpha
+
+    def _ov_for(self, w: int, h: int):
+        """Reference resized to the live size, its edge mask (green), and the grayscale used for the shift estimate."""
+        key = (w, h)
+        if key not in self._ov_cache:
+            ref = cv2.resize(self.overlay, (w, h), interpolation=cv2.INTER_AREA)
+            gray = cv2.cvtColor(ref, cv2.COLOR_BGR2GRAY)
+            edges = cv2.Canny(cv2.GaussianBlur(gray, (5, 5), 0), 60, 150)
+            edges = cv2.dilate(edges, np.ones((2, 2), np.uint8))
+            self._ov_cache[key] = (ref, edges > 0, cv2.resize(gray, (640, int(640 * h / w))))
+        return self._ov_cache[key]
+
+    def align_views(self, live: np.ndarray) -> Dict[str, np.ndarray]:
+        """/align (edges + blend + shift text) and /diff for one live frame against the reference."""
+        h, w = live.shape[:2]
+        ref, edge_mask, ref_small = self._ov_for(w, h)
+        a = self.overlay_alpha
+        blend = cv2.addWeighted(live, 1.0 - a, ref, a, 0.0)
+        blend[edge_mask] = (0, 255, 0)
+        diff = cv2.absdiff(live, ref)
+        live_small = cv2.resize(cv2.cvtColor(live, cv2.COLOR_BGR2GRAY), (ref_small.shape[1], ref_small.shape[0]))
+        try:                                             # translation of live vs reference, sub-pixel, on a 640-wide copy
+            (dx, dy), resp = cv2.phaseCorrelate(np.float32(ref_small), np.float32(live_small), cv2.createHanningWindow(ref_small.shape[::-1], cv2.CV_32F))
+            k = w / ref_small.shape[1]
+            self.shift = (dx * k, dy * k, resp)
+            text = f"shift x {dx * k:+.1f} px  y {dy * k:+.1f} px  (confidence {resp:.2f})"
+        except cv2.error:
+            text = "shift: n/a"
+        for img in (blend, diff):
+            cv2.putText(img, text, (16, 34), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 0, 0), 5, cv2.LINE_AA)
+            cv2.putText(img, text, (16, 34), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (80, 255, 80), 2, cv2.LINE_AA)
+        return {"align": blend, "diff": diff}
 
     def placeholder(self, text: str) -> None:
         img = np.full((self.size[1], self.size[0], 3), 40, np.uint8)
@@ -77,6 +135,10 @@ class Feed:
         j = self._enc(pair)
         if j is not None:
             self.jpg = j
+        if parts and self.overlay is not None:
+            live = parts.get("left", parts.get("color"))
+            if live is not None:
+                parts = {**parts, **self.align_views(live)}
         if parts:
             for k, img in parts.items():
                 pj = self._enc(img)
@@ -112,7 +174,7 @@ def zed_uvc_grabber(feed: Feed, fps_cap: float, why: str, mode: str, parts_on: b
             r = cam.read()
             if r is not None:
                 left = cv2.cvtColor(r[0], cv2.COLOR_RGB2BGR)
-                feed.push(np.hstack([left, right]), {"left": left} if parts_on else None)
+                feed.push(np.hstack([left, right]), {"left": left} if parts_on or feed.overlay is not None else None)
             dt = time.time() - t0
             if dt < min_dt:
                 time.sleep(min_dt - dt)
@@ -154,7 +216,7 @@ def zed_grabber(feed: Feed, depth_mode: str, fps_cap: float, mode: str, parts_on
                 cam.retrieve_image(depth, sl.VIEW.DEPTH)
                 l = cv2.cvtColor(left.get_data(), cv2.COLOR_BGRA2BGR)
                 d = cv2.cvtColor(depth.get_data(), cv2.COLOR_BGRA2BGR)
-                feed.push(np.hstack([l, d]), {"left": l, "depth": d} if parts_on else None)
+                feed.push(np.hstack([l, d]), {"left": l, "depth": d} if parts_on or feed.overlay is not None else None)
             dt = time.time() - t0
             if dt < min_dt:
                 time.sleep(min_dt - dt)
@@ -213,7 +275,7 @@ def wrist_grabber(feed: Feed, max_depth_m: float, fps_cap: float, full: bool, pa
                 z = np.asanyarray(d.get_data())
                 dm = cv2.applyColorMap(cv2.convertScaleAbs(z, alpha=alpha), cv2.COLORMAP_JET)
                 dm[z == 0] = 0                                   # no return = black
-                feed.push(np.hstack([color, dm]), {"color": color, "depth": dm} if parts_on else None)
+                feed.push(np.hstack([color, dm]), {"color": color, "depth": dm} if parts_on or feed.overlay is not None else None)
             dt = time.time() - t0
             if dt < min_dt:
                 time.sleep(min_dt - dt)
@@ -260,7 +322,24 @@ def make_handler(feeds: Dict[str, Feed], t_start: float):
         def do_GET(self):
             path = self.path.split("?")[0].strip("/")
             if path == "":
-                body = PAGE % {k: (f.info if f.error is None else "(unavailable)") for k, f in feeds.items()}
+                ov = [k for k, f in feeds.items() if f.overlay is not None]
+                body = PAGE % {**{k: (f.info if f.error is None else "(unavailable)") for k, f in feeds.items()},
+                               "align": (' &middot; <a href="/align">align the camera against the reference</a>' if ov else "")}
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.end_headers()
+                self.wfile.write(body.encode())
+                return
+            if path == "align":
+                ov = [k for k, f in feeds.items() if f.overlay is not None]
+                if not ov:
+                    self.send_response(404)
+                    self.end_headers()
+                    self.wfile.write(b"no reference image: start with --overlay <episode dir | video | image>\n")
+                    return
+                f = feeds[ov[0]]
+                h, w = f.overlay.shape[:2]
+                body = ALIGN_PAGE % {"cam": f.name, "ref": f.overlay_name, "alpha": f.overlay_alpha, "feed": ov[0], "w": w, "h": h}
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.end_headers()
@@ -272,7 +351,8 @@ def make_handler(feeds: Dict[str, Feed], t_start: float):
                     age = (time.time() - f.t_last) if f.t_last else float("nan")
                     nat = ", ".join(f"{p} {w}x{h}" for p, (w, h) in f.native.items()) or "no native-size images (--full)"
                     lines.append(f"{k}: {f.info or '-'}; frames={f.frames} last_frame_age={age:.1f}s; {nat}"
-                                 + (f" ERROR: {f.error}" if f.error else ""))
+                                 + (f" ERROR: {f.error}" if f.error else "")
+                                 + (f"; shift vs {f.overlay_name}: x {f.shift[0]:+.1f} y {f.shift[1]:+.1f} px (confidence {f.shift[2]:.2f})" if f.shift else ""))
                 self.send_response(200)
                 self.send_header("Content-Type", "text/plain; charset=utf-8")
                 self.end_headers()
@@ -298,6 +378,28 @@ def make_handler(feeds: Dict[str, Feed], t_start: float):
     return H
 
 
+def load_reference(path: str, frame: int, camera: str) -> Tuple[np.ndarray, str]:
+    """Reference image for --overlay: an episode directory (its shoulder.avi / wrist.avi at `frame`), a video or an image."""
+    src = path
+    if os.path.isdir(path):
+        src = os.path.join(path, "shoulder.avi" if camera == "zed" else "wrist.avi")
+    if src.lower().endswith((".avi", ".mp4", ".mkv", ".mov")):
+        cap = cv2.VideoCapture(src)
+        if frame:
+            cap.set(cv2.CAP_PROP_POS_FRAMES, frame)
+        ok, img = cap.read()
+        cap.release()
+        if not ok:
+            raise SystemExit(f"--overlay: could not read frame {frame} of {src}")
+        name = f"{os.path.basename(os.path.dirname(src) if os.path.isdir(path) else src)} frame {frame}"
+    else:
+        img = cv2.imread(src, cv2.IMREAD_COLOR)
+        if img is None:
+            raise SystemExit(f"--overlay: could not read {src}")
+        name = os.path.basename(src)
+    return img, name
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--port", type=int, default=8080)
@@ -314,10 +416,20 @@ def main() -> int:
                          "model on first use, which can take minutes and needs write access to the SDK's resources)")
     ap.add_argument("--wrist-max-m", type=float, default=1.0, help="far end of the wrist depth colour map [m] (D405 ideal range 7-50 cm; 1 m shows the table from home)")
     ap.add_argument("--fps", type=float, default=15.0, help="encode at most this many frames/s per camera")
+    ap.add_argument("--overlay", default=None, metavar="EPISODE_DIR|VIDEO|IMAGE",
+                    help="reference image for /align (re-seating a camera): an episode directory (its recorded shoulder or "
+                         "wrist video), a video file or an image")
+    ap.add_argument("--overlay-frame", type=int, default=0, help="frame index of the reference video (default 0)")
+    ap.add_argument("--overlay-camera", choices=("zed", "wrist"), default="zed", help="which live camera /align compares (default zed)")
+    ap.add_argument("--overlay-alpha", type=float, default=0.4, help="weight of the reference in the blend (default 0.4)")
     args = ap.parse_args()
     zed_mode = args.zed_mode or ("2k" if args.full else "720p")
 
     feeds = {"zed": Feed("zed"), "wrist": Feed("wrist")}
+    if args.overlay:
+        ref, ref_name = load_reference(args.overlay, args.overlay_frame, args.overlay_camera)
+        feeds[args.overlay_camera].set_overlay(ref, ref_name, args.overlay_alpha)
+        print(f"[align] reference {ref_name} {ref.shape[1]}x{ref.shape[0]} on the {args.overlay_camera} camera: http://0.0.0.0:{args.port}/align")
     if args.no_zed:
         feeds["zed"].fail("disabled with --no-zed")
     else:
