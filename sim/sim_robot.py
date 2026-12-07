@@ -402,6 +402,14 @@ class SimRobot:
             self._place_body(f"{name}/{name}_free", pos, quat_wxyz)
             mujoco.mj_forward(self.model, self.data)
 
+    def place_fixed_body(self, body_id: int, pos: Sequence[float]) -> None:
+        """Move a fixed (jointless) body such as a marker to ``pos`` now, under the physics lock: a bare
+        ``model.body_pos`` write plus ``mj_forward`` from a request thread races the stepping thread's
+        ``mj_step`` and has crashed inside libmujoco."""
+        with self._lock:
+            self.model.body_pos[body_id] = np.asarray(pos, dtype=float).reshape(3)
+            mujoco.mj_forward(self.model, self.data)
+
     @property
     def sim_time(self) -> float:
         return float(self.data.time)

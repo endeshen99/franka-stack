@@ -669,7 +669,6 @@ class GuardedRobot:
         body, which then settles), using the measured plane when the server has one."""
         if not self.sim:
             raise RuntimeError("place() is simulation-only; on the real robot the operator places the objects")
-        import mujoco
         pos = list(pos)
         with self._lock:
             m = self.robot.model
@@ -691,8 +690,7 @@ class GuardedRobot:
                     raise KeyError(f"no asset or body named {name!r} in the scene")
                 if pos[2] is None:
                     pos[2] = self.plane.top_z(pos[0], pos[1]) if self.plane else 0.0
-                m.body_pos[body] = np.asarray(pos, dtype=float).reshape(3)
-                mujoco.mj_forward(m, self.robot.data)
+                self.robot.place_fixed_body(body, pos)
             return {"placed": name, "pos": list(map(float, pos))}
 
     def bodies(self, names: Sequence[str]) -> Dict[str, List[float]]:
