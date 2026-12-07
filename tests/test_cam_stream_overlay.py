@@ -71,6 +71,6 @@ def test_views_when_aligned_and_when_shifted():
     al = views["align"]
     assert count(al, (255, 255, 255)) > 1000                              # the edges coincide: white
     assert count(al, (0, 255, 0)) + count(al, (255, 0, 255)) < 0.2 * count(al, (255, 255, 255))
-    al2 = feed.align_views(scene(shift=(15, 0)))["align"]
+    al2 = feed.align_views(scene(shift=(15, 9)))["align"]          # both axes, so no edge stays put
     assert count(al2, (0, 255, 0)) > 1000 and count(al2, (255, 0, 255)) > 1000     # split into green and magenta
     assert count(al2, (255, 255, 255)) < count(al, (255, 255, 255)) * 0.5
