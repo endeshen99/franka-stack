@@ -221,15 +221,20 @@ def zed_grabber(feed: Feed, depth_mode: str, fps_cap: float, mode: str, parts_on
     print(f"[zed] open: S/N {info.serial_number}, {res_name} {res.width}x{res.height} @ {fps} fps, depth {depth_mode}")
     left, depth = sl.Mat(), sl.Mat()
     rt = sl.RuntimeParameters()
+    no_depth = depth_mode.lower() == "none"
     min_dt = 1.0 / fps_cap
     try:
         while True:
             t0 = time.time()
             if cam.grab(rt) == sl.ERROR_CODE.SUCCESS:
                 cam.retrieve_image(left, sl.VIEW.LEFT)
-                cam.retrieve_image(depth, sl.VIEW.DEPTH)
                 l = cv2.cvtColor(left.get_data(), cv2.COLOR_BGRA2BGR)
-                d = cv2.cvtColor(depth.get_data(), cv2.COLOR_BGRA2BGR)
+                if no_depth:                            # depth off (--zed-depth none): the right half is a placeholder
+                    d = np.full_like(l, 40)
+                    cv2.putText(d, "depth off (--zed-depth none)", (20, 60), cv2.FONT_HERSHEY_SIMPLEX, 1.2, (200, 200, 200), 2, cv2.LINE_AA)
+                else:
+                    cam.retrieve_image(depth, sl.VIEW.DEPTH)
+                    d = cv2.cvtColor(depth.get_data(), cv2.COLOR_BGRA2BGR)
                 feed.push(np.hstack([l, d]), {"left": l, "depth": d} if parts_on or feed.overlay is not None else None)
             dt = time.time() - t0
             if dt < min_dt:
