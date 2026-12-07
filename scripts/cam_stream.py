@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import socket
 import sys
 import threading
 import time
@@ -139,8 +140,8 @@ class Feed:
         self.jpg = self._enc(img)
 
     @staticmethod
-    def _enc(bgr: np.ndarray) -> Optional[bytes]:
-        ok, jpg = cv2.imencode(".jpg", bgr, [cv2.IMWRITE_JPEG_QUALITY, JPEG_Q])
+    def _enc(bgr: np.ndarray, q: int = JPEG_Q) -> Optional[bytes]:
+        ok, jpg = cv2.imencode(".jpg", bgr, [cv2.IMWRITE_JPEG_QUALITY, q])
         return jpg.tobytes() if ok else None
 
     def push(self, pair: np.ndarray, parts: Optional[Dict[str, np.ndarray]] = None) -> None:
@@ -155,7 +156,7 @@ class Feed:
                 parts = {**parts, **self.align_views(live)}
         if parts:
             for k, img in parts.items():
-                pj = self._enc(img)
+                pj = self._enc(img, 65 if k in ("align", "anaglyph", "diff") else JPEG_Q)   # the alignment views: smaller, fast over Wi-Fi
                 if pj is not None:
                     self.parts[k] = pj
                     self.native[k] = (img.shape[1], img.shape[0])
@@ -310,6 +311,14 @@ def make_handler(feeds: Dict[str, Feed], t_start: float):
             pass
 
         def _mjpeg(self, get_jpg) -> None:
+            # A small send buffer makes a slow link (Wi-Fi with power save) drop frames instead of queueing them: the
+            # write blocks until the client has taken the last frame, then the loop sends the newest one. Seen 2026-12-06:
+            # 200-600 KB queued per stream to a laptop on Wi-Fi, several seconds behind the camera.
+            try:
+                self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 32768)
+                self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            except OSError:
+                pass
             self.send_response(200)
             self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
             self.send_header("Cache-Control", "no-cache")
