@@ -125,12 +125,15 @@ class Feed:
             (dx, dy), resp = cv2.phaseCorrelate(np.float32(ref_small), np.float32(live_small), cv2.createHanningWindow(ref_small.shape[::-1], cv2.CV_32F))
             k = w / ref_small.shape[1]
             self.shift = (dx * k, dy * k, resp)
-            text = f"shift x {dx * k:+.1f} px  y {dy * k:+.1f} px  (confidence {resp:.2f})"
+            sx, sy = dx * k, dy * k                      # the scene moves opposite to the camera: picture right = camera aimed left
+            text = (f"live is {abs(sx):.1f} px {'right' if sx > 0 else 'left'}, {abs(sy):.1f} px {'down' if sy > 0 else 'up'}"
+                    f" of the reference -> turn camera {'right' if sx > 0 else 'left'}, tilt {'down' if sy > 0 else 'up'}"
+                    f"  (confidence {resp:.2f})")
         except cv2.error:
             text = "shift: n/a"
         for img in (blend, anaglyph, diff):
-            cv2.putText(img, text, (16, 34), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 0, 0), 5, cv2.LINE_AA)
-            cv2.putText(img, text, (16, 34), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (80, 255, 80), 2, cv2.LINE_AA)
+            cv2.putText(img, text, (12, 26), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 0, 0), 4, cv2.LINE_AA)
+            cv2.putText(img, text, (12, 26), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (80, 255, 80), 1, cv2.LINE_AA)
         return {"align": blend, "anaglyph": anaglyph, "diff": diff}
 
     def placeholder(self, text: str) -> None:
