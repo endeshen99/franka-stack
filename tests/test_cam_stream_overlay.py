@@ -58,12 +58,19 @@ def test_align_views_recover_a_shift():
     assert abs(feed.shift[0] - 10) < 1.5                                 # 20 px at 1280 wide = 10 px at 640
 
 
-def test_diff_is_black_when_aligned_and_edges_are_green():
+def test_views_when_aligned_and_when_shifted():
     feed = cam_stream.Feed("zed")
     feed.set_overlay(scene(), "ref", 0.4)
     views = feed.align_views(scene())
-    diff = views["diff"][60:, :]                                       # below the text line
-    assert diff.mean() < 1.0
-    align = views["align"]
-    green = (align[..., 1] == 255) & (align[..., 0] == 0) & (align[..., 2] == 0)
-    assert 1000 < green.sum() < 0.1 * green.size                        # edge pixels, not the whole image
+    assert set(views) == {"align", "anaglyph", "diff"}
+    assert views["diff"][60:, :].mean() < 1.0                            # below the text line: identical images
+    ana = views["anaglyph"][60:, :].astype(int)
+    assert np.abs(ana[..., 2] - ana[..., 0]).mean() < 1.0                # red == cyan channel: plain grey
+    def count(img, bgr):
+        return np.all(img[60:, :] == bgr, axis=-1).sum()
+    al = views["align"]
+    assert count(al, (255, 255, 255)) > 1000                              # the edges coincide: white
+    assert count(al, (0, 255, 0)) + count(al, (255, 0, 255)) < 0.2 * count(al, (255, 255, 255))
+    al2 = feed.align_views(scene(shift=(15, 0)))["align"]
+    assert count(al2, (0, 255, 0)) > 1000 and count(al2, (255, 0, 255)) > 1000     # split into green and magenta
+    assert count(al2, (255, 255, 255)) < count(al, (255, 255, 255)) * 0.5

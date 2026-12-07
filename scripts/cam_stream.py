@@ -11,8 +11,8 @@
 
 ``--overlay`` takes an episode directory (its first shoulder frame; ``--overlay-frame N`` for another, ``--overlay-camera
 wrist`` for the wrist video), a video file or an image, and adds ``/align``: the live image with the reference's edges
-drawn in green and the reference blended at ``--overlay-alpha`` (double edges = misaligned), next to the absolute
-difference (black = identical). The estimated shift between the two in pixels is written on both; nudge the mount
+in green and the live image's edges in magenta (white where they coincide), a red/cyan anaglyph of the two (grey when
+aligned), and the absolute difference (black = identical). The estimated shift between the two in pixels is written on both; nudge the mount
 until it reads under 2 px and the edges are single. Then re-run the shoulder calibration.
 
 URLs: ``/`` both cameras side by side (each pair shrunk to 1280x360); ``/zed`` and ``/wrist`` those pairs as
@@ -55,12 +55,16 @@ img{width:100%%;display:block}.row{padding:0 12px 8px}small{color:#999}a{color:#
 ALIGN_PAGE = """<!doctype html><html><head><meta charset="utf-8"><title>align camera</title>
 <style>body{margin:0;background:#111;color:#eee;font-family:sans-serif}h3{margin:8px 12px 4px}
 img{width:100%%;display:block}.row{padding:0 12px 8px}small{color:#999}a{color:#8ab}</style></head><body>
-<div class="row"><h3>%(cam)s: live + reference <small>reference %(ref)s &middot; green = the reference's edges, blended at
-alpha %(alpha).2f; double edges = misaligned; the number is the estimated shift of the live image against the reference
-(x right, y down, in pixels of the live image; the reference is %(w)dx%(h)d and is scaled to it)</small></h3><img src="/%(feed)s/align"></div>
+<div class="row"><h3>%(cam)s: edges <small>reference %(ref)s &middot; <span style="color:#0f0">green</span> = reference edges,
+<span style="color:#f0f">magenta</span> = live edges, <b>white</b> = both: nudge until the green and magenta merge into white.
+The number is the estimated shift of the live image against the reference (x right, y down, in pixels of the live image; the
+reference is %(w)dx%(h)d and is scaled to it)</small></h3><img src="/%(feed)s/align"></div>
+<div class="row"><h3>anaglyph <small><span style="color:#f55">red</span> = live, <span style="color:#5ff">cyan</span> = reference;
+aligned = plain grey, misaligned = coloured fringes</small></h3><img src="/%(feed)s/anaglyph"></div>
 <div class="row"><h3>absolute difference <small>black = identical; static scene only (the robot and your hands show up too)</small></h3>
 <img src="/%(feed)s/diff"></div>
-<div class="row"><small><a href="/">cameras</a> &middot; <a href="/%(feed)s/align.jpg">still</a></small></div>
+<div class="row"><small><a href="/">cameras</a> &middot; stills: <a href="/%(feed)s/align.jpg">edges</a>
+<a href="/%(feed)s/anaglyph.jpg">anaglyph</a> <a href="/%(feed)s/diff.jpg">diff</a></small></div>
 </body></html>"""
 
 
@@ -101,9 +105,16 @@ class Feed:
         """/align (edges + blend + shift text) and /diff for one live frame against the reference."""
         h, w = live.shape[:2]
         ref, edge_mask, ref_small = self._ov_for(w, h)
-        a = self.overlay_alpha
-        blend = cv2.addWeighted(live, 1.0 - a, ref, a, 0.0)
+        live_gray = cv2.cvtColor(live, cv2.COLOR_BGR2GRAY)
+        live_edges = cv2.dilate(cv2.Canny(cv2.GaussianBlur(live_gray, (5, 5), 0), 60, 150), np.ones((2, 2), np.uint8)) > 0
+        # edge view: the live image dimmed, reference edges GREEN, live edges MAGENTA, WHITE where they coincide
+        blend = (live * self.overlay_alpha).astype(np.uint8)
         blend[edge_mask] = (0, 255, 0)
+        blend[live_edges] = (255, 0, 255)
+        blend[edge_mask & live_edges] = (255, 255, 255)
+        # anaglyph: live in red, reference in cyan; aligned = grey, misaligned = red / cyan fringes
+        ref_gray = cv2.cvtColor(ref, cv2.COLOR_BGR2GRAY)
+        anaglyph = cv2.merge([ref_gray, ref_gray, live_gray])
         diff = cv2.absdiff(live, ref)
         live_small = cv2.resize(cv2.cvtColor(live, cv2.COLOR_BGR2GRAY), (ref_small.shape[1], ref_small.shape[0]))
         try:                                             # translation of live vs reference, sub-pixel, on a 640-wide copy
@@ -113,10 +124,10 @@ class Feed:
             text = f"shift x {dx * k:+.1f} px  y {dy * k:+.1f} px  (confidence {resp:.2f})"
         except cv2.error:
             text = "shift: n/a"
-        for img in (blend, diff):
+        for img in (blend, anaglyph, diff):
             cv2.putText(img, text, (16, 34), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 0, 0), 5, cv2.LINE_AA)
             cv2.putText(img, text, (16, 34), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (80, 255, 80), 2, cv2.LINE_AA)
-        return {"align": blend, "diff": diff}
+        return {"align": blend, "anaglyph": anaglyph, "diff": diff}
 
     def placeholder(self, text: str) -> None:
         img = np.full((self.size[1], self.size[0], 3), 40, np.uint8)
@@ -421,7 +432,7 @@ def main() -> int:
                          "wrist video), a video file or an image")
     ap.add_argument("--overlay-frame", type=int, default=0, help="frame index of the reference video (default 0)")
     ap.add_argument("--overlay-camera", choices=("zed", "wrist"), default="zed", help="which live camera /align compares (default zed)")
-    ap.add_argument("--overlay-alpha", type=float, default=0.4, help="weight of the reference in the blend (default 0.4)")
+    ap.add_argument("--overlay-alpha", type=float, default=0.4, help="brightness of the live image under the edge view (default 0.4)")
     args = ap.parse_args()
     zed_mode = args.zed_mode or ("2k" if args.full else "720p")
 
