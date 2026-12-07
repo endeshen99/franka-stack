@@ -52,6 +52,12 @@ def test_align_views_recover_a_shift():
         dx, dy, resp = feed.shift
         assert abs(dx - shift[0]) < 1.5 and abs(dy - shift[1]) < 1.5, (shift, feed.shift)
         assert resp > 0.2
+    # a live image larger than the reference is matched at the reference's size; the shift is in reference pixels
+    small = cam_stream.Feed("zed")
+    small.set_overlay(cv2.resize(scene(), (640, 360)), "ref640", 0.4)
+    small.push(np.zeros((360, 1280, 3), np.uint8), {"left": scene(shift=(20, 0))})
+    assert small.native["align"] == (640, 360)
+    assert abs(small.shift[0] - 10) < 1.5
     # the live image can arrive at another size than the reference
     feed.push(np.zeros((360, 1280, 3), np.uint8), {"left": cv2.resize(scene(shift=(20, 0)), (640, 360))})
     assert feed.native["align"] == (640, 360)

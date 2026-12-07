@@ -6,7 +6,7 @@
     .venv/bin/python scripts/cam_stream.py --no-zed     # wrist only (leaves the ZED free)
     .venv/bin/python scripts/cam_stream.py --no-wrist   # ZED only
     .venv/bin/python scripts/cam_stream.py --no-wrist --zed-serial 15750990   # the ZED Mini on the wrist (left | depth)
-    .venv/bin/python scripts/cam_stream.py --no-wrist --overlay data/episodes/ep_20261203_141336_623c
+    .venv/bin/python scripts/cam_stream.py --no-wrist --zed-depth none --overlay data/episodes/ep_20261203_141336_623c
                                                         # re-seat the shoulder camera: http://<nt-box>:8080/align
 
 ``--overlay`` takes an episode directory (its first shoulder frame; ``--overlay-frame N`` for another, ``--overlay-camera
@@ -57,8 +57,8 @@ ALIGN_PAGE = """<!doctype html><html><head><meta charset="utf-8"><title>align ca
 img{width:100%%;display:block}.row{padding:0 12px 8px}small{color:#999}a{color:#8ab}</style></head><body>
 <div class="row"><h3>%(cam)s: edges <small>reference %(ref)s &middot; <span style="color:#0f0">green</span> = reference edges,
 <span style="color:#f0f">magenta</span> = live edges, <b>white</b> = both: nudge until the green and magenta merge into white.
-The number is the estimated shift of the live image against the reference (x right, y down, in pixels of the live image; the
-reference is %(w)dx%(h)d and is scaled to it)</small></h3><img src="/%(feed)s/align"></div>
+The number is the estimated shift of the live image against the reference (x right, y down, in pixels at the reference's %(w)dx%(h)d;
+the views are computed at that size)</small></h3><img src="/%(feed)s/align"></div>
 <div class="row"><h3>anaglyph <small><span style="color:#f55">red</span> = live, <span style="color:#5ff">cyan</span> = reference;
 aligned = plain grey, misaligned = coloured fringes</small></h3><img src="/%(feed)s/anaglyph"></div>
 <div class="row"><h3>absolute difference <small>black = identical; static scene only (the robot and your hands show up too)</small></h3>
@@ -103,6 +103,9 @@ class Feed:
 
     def align_views(self, live: np.ndarray) -> Dict[str, np.ndarray]:
         """/align (edges + blend + shift text) and /diff for one live frame against the reference."""
+        rh, rw = self.overlay.shape[:2]
+        if live.shape[1] > rw:                           # work at the reference's size (the recorded 640x360): a quarter of
+            live = cv2.resize(live, (rw, rh), interpolation=cv2.INTER_AREA)   # the CPU and bandwidth, no detail the policy sees
         h, w = live.shape[:2]
         ref, edge_mask, ref_small = self._ov_for(w, h)
         live_gray = cv2.cvtColor(live, cv2.COLOR_BGR2GRAY)
