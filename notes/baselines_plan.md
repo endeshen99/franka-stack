@@ -843,3 +843,51 @@ raises if the deprecated LEROBOT_HOME is set (only HF_LEROBOT_HOME).
 - Side notes: sim correction generation r2 died because the episode wall clock ended during an expert takeover and
   `home` refused ("takeover active"); fix before the next sim run. nt-box's RTX 5060 is unusable until the NVIDIA module
   is built for the realtime kernel (dkms install for 7.0.0-43-realtime + reboot; admin task).
+
+### 2026-12-06 — run 3 on the arm, camera re-seat tool, sim three-way on the Lambda box, checkpoint prune
+
+- New Lambda instance `ubuntu@129.213.27.213` (same persistent filesystem); run 4 finished and replayed there (row above).
+  Served run 3 from tmux `serve` (`serve_finetuned.sh pi05_franka_cube_own_g own_g 1999`, 11.8 GB); tunnel from nt-box
+  `ssh -f -N -L 8000:127.0.0.1:8000 ubuntu@129.213.27.213`.
+- Shoulder camera re-seat: the camera had been moved since the demos. `scripts/cam_stream.py --overlay <episode dir>`
+  serves `/align` (reference frame 0 of the episode under the live image: green/magenta edges, anaglyph, abs-diff, and a
+  phase-correlation shift in px with the turn direction written on the image). Reference = arm at HOME_Q, cube on the
+  demo spot. Final residual x -0.1 / y -1.2 px. Lessons: the scene moves opposite to the camera (picture right -> turn the
+  camera right); keep depth off and 640x360 views, nt-box's Wi-Fi uplink (power save, -78 dBm) plus admin's rsync
+  transfers made the stream lag until the server was given a 32 kB send buffer per client. Tests in
+  `tests/test_cam_stream_overlay.py`.
+- `scripts/goto_mark.py [place|grasp]` streams the arm over the demos' release point (black tape) or grasp point (white
+  marker, cube start) through the server at 4 cm/s so the marks can be put back after the table is cleared.
+- Run 3 on the arm, three unassisted trials before the re-seat (`cube-pick_8fafc953.json`): 0/3; it descended to
+  z 0.055-0.062 over the cube in two trials (2.3-3 cm above grasp height), never closed the gripper, with a consistent
+  offset dx -0.018 / dy -0.051..-0.056 m (robot's right). The cube was confirmed on the demo spot from the wrist camera,
+  so the miss is the policy's, with the camera shift as a plausible part. After the re-seat (`cube-pick_dda19aca.json`,
+  `cube-pick_cbc8999f.json`, tag own_g_r2): both n; the first descended to z 0.055 with dy -0.031 and closed the gripper
+  on air, then open/close chatter at z 0.07. Reading: run 3 tracks the cube visually, keeps a 3 cm lateral bias and
+  stalls in the last 3 cm. Thirteen demos from one cube position is brittle; the next data round is ~40 more teleop
+  demos with the cube spread over ~10 cm around the marker (50-demo convention), then a run-3-driven correction round.
+- Sim three-way (2026-12-07 02:00-03:28 UTC, sim robot server and bench moved to the Lambda box: `~/franka-stack` copy,
+  venv `~/venvs/sim` with mujoco 3.17 + inspect-robots + the bench plugin, software EGL at 18 ms/frame, policy round
+  trip 0.1 s; over nt-box's Wi-Fi the same run timed out at 3 s per round trip). 10 trials each, auto scorer, cube
+  jitter 2 cm, 130 s cap, 8 of 15 steps executed. Placed: run 3 0/10, F 0/10, zero-shot pi05-DROID 0/10. Stage
+  breakdown by replaying the commanded joints through the sim kinematics (`~/sim_stage.py` on the box; nominal cube
+  (0.472, -0.084)):
+
+  | sim | run 3 `own_g` | F | pi05-DROID zero-shot |
+  |---|---|---|---|
+  | trials staying within 17 cm of the cube column | 9 | 0 | 0 (all 19-35 cm off) |
+  | descents below 10 cm | 1 (z 0.07, 1 cm off, no close) | 1 (z -0.03, 17 cm off: into the table) | 3 (z 0.01-0.10; closed within 1.7 and 2.9 cm twice) |
+  | gripper | open throughout | chatter, half-closed | closed on 3 descents |
+
+  Reading: none of the three finishes the sim task (the fine-tunes never saw a rendered image), so the sim cannot score
+  them; as a ranking it says run 3 hovers over the right spot but rarely commits, F wanders off, and DROID zero-shot
+  descends and closes more readily but in the wrong place. Use sim only as a regression check until the rendered scene
+  matches the real one.
+- Sim server race fixed (f82d509): the fixed-body branch of `place` (the tape marker) wrote `model.body_pos` and ran
+  `mj_forward` from the request thread while the physics thread was in `mj_step`; segfault inside libmujoco three
+  times on the fast box (never seen on nt-box). Now goes through `SimRobot.place_fixed_body` under the physics lock.
+  `tests/test_robot_server.py::test_locate_in_sim_hits_the_cube_top_from_both_cameras` fails before and after (bare-table
+  locate returns -0.785 m; pre-existing, open).
+- Lambda filesystem pruned from 796 GB to 187 GB: every openpi run keeps only its final step (1999 / 2999 / w 999),
+  the two GR00T runs keep only the merged root model (trainer-state `checkpoint-*` dirs deleted). F and DROID servers
+  stopped after the sim run; run 3 keeps serving (11.8 GB), so a batch-16 training run fits beside it, batch 32 does not.
