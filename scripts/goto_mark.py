@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
-"""Move the arm over the place mark so the tape can be put back where the demonstrations placed the cube.
+"""Move the arm over the place mark (black tape) or the cube's start spot (white marker) so a mark can be put back
+where the demonstrations had it.
 
-    .venv/bin/python scripts/goto_mark.py [data/episodes/ep_20261203_141336_623c] [--port 7447]
+    .venv/bin/python scripts/goto_mark.py place           # where the demo released the cube (black tape)
+    .venv/bin/python scripts/goto_mark.py grasp           # where the demo closed on the cube (white marker)
+                                          [--episode data/episodes/ep_...] [--port 7447]
 
-Needs the robot server running (scripts/robot_server.py). Takes the place point from the episode's final gripper
-release (default: the Dec 3 demo whose mark the policies were trained on), streams the arm there through the server's
-``servo_pose`` in two legs (over the point at 15 cm, then down to 3 cm above the release height) at about 4 cm/s,
-and waits. Re-tape the mark under the fingertips, press Enter, and it homes the arm the same way. MOVES THE ARM:
-station only, E-stop in hand, Desk closed.
+Needs the robot server running (scripts/robot_server.py). Takes the point from the episode's gripper events (default
+episode: the Dec 3 demo the policies were trained on), streams the arm there through the server's ``servo_pose`` in
+two legs (over the point at 15 cm, then down to 3 cm above the recorded height) at about 4 cm/s, and waits. Put the
+mark back under the fingertips, press Enter, and it homes the arm the same way. MOVES THE ARM: station only, E-stop
+in hand, Desk closed.
 """
 from __future__ import annotations
 
@@ -29,15 +32,20 @@ SPEED = 0.04              # m/s along the path
 HZ = 15.0
 
 
-def release_pose(ep_dir: str):
-    """EE position and orientation (xyzw) at the episode's last gripper release (closed -> open)."""
+def mark_pose(ep_dir: str, which: str):
+    """EE position and orientation (xyzw) at the episode's first grasp (open -> closed on the cube) or last release
+    (closed -> open)."""
     z = np.load(os.path.join(ep_dir, "steps.npz"))
     g = z["gripper_width"]
     closed = g < 0.05
-    idx = [i for i in range(1, len(g)) if closed[i - 1] and not closed[i]]
-    if not idx:
-        raise SystemExit(f"{ep_dir}: no gripper release in the episode")
-    i = idx[-1]
+    if which == "grasp":
+        idx = [i for i in range(1, len(g)) if not closed[i - 1] and closed[i]]
+        i = idx[0] if idx else None
+    else:
+        idx = [i for i in range(1, len(g)) if closed[i - 1] and not closed[i]]
+        i = idx[-1] if idx else None
+    if i is None:
+        raise SystemExit(f"{ep_dir}: no gripper {which} in the episode")
     return np.asarray(z["ee_pos"][i], dtype=float), np.asarray(z["ee_quat"][i], dtype=float)
 
 
@@ -63,12 +71,15 @@ def stream_to(call, target, quat, speed=SPEED, hz=HZ) -> np.ndarray:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("episode", nargs="?", default=DEFAULT_EP)
+    ap.add_argument("which", nargs="?", choices=("place", "grasp"), default="place",
+                    help="place = the release point (black tape), grasp = where the cube was picked (white marker)")
+    ap.add_argument("--episode", default=DEFAULT_EP)
     ap.add_argument("--port", type=int, default=7447)
     ap.add_argument("--no-wait", action="store_true", help="do not wait for Enter / do not home (tests)")
     args = ap.parse_args()
-    pos, quat = release_pose(args.episode)
-    print(f"place mark from {os.path.basename(args.episode)}: x {pos[0]:.3f} y {pos[1]:.3f} z {pos[2]:.3f} m (release)")
+    pos, quat = mark_pose(args.episode, args.which)
+    label = "place mark (release)" if args.which == "place" else "cube start (grasp)"
+    print(f"{label} from {os.path.basename(args.episode)}: x {pos[0]:.3f} y {pos[1]:.3f} z {pos[2]:.3f} m")
     call = ServerClient("127.0.0.1", args.port)
     info = call("info")
     print(f"server: backend {info.get('backend')}, max step {info.get('max_step_m')} m per command")
@@ -79,13 +90,13 @@ def main() -> int:
     print(f"leg 1: over the mark at z {TRANSIT_Z:.2f} ...", flush=True)
     reached = stream_to(call, over, quat)
     print(f"  at {np.round(reached, 3).tolist()}")
-    print(f"leg 2: down to {HOVER_M * 100:.0f} cm above the release height ...", flush=True)
+    print(f"leg 2: down to {HOVER_M * 100:.0f} cm above the recorded height ...", flush=True)
     reached = stream_to(call, hover, quat)
     err = float(np.linalg.norm(reached - hover))
     print(f"  at {np.round(reached, 3).tolist()} ({err * 1000:.1f} mm from the target)")
     if args.no_wait:
         return 0 if err < 0.01 else 1
-    print("\nThe fingertips are over the place mark. Put the tape back under them, then press Enter to home the arm.")
+    print(f"\nThe fingertips are over the {label}. Put the mark back under them, then press Enter to home the arm.")
     try:
         input()
     except (EOFError, KeyboardInterrupt):
