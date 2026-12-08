@@ -455,6 +455,9 @@ def convert(root: str, out: str, fps: float = 15.0, trim_idle: bool = False, onl
         if only_success and m.get("success") is not True:
             skipped.append((m["episode_id"], f"success={m.get('success')}"))
             continue
+        if m.get("exclude"):                      # flagged after the fact (frozen camera, accidental recording, ...)
+            skipped.append((m["episode_id"], "exclude=true" + (f" ({m['note']})" if m.get("note") else "")))
+            continue
         missing = [c for c in cams if c not in m.get("cameras", {})]
         if missing:
             skipped.append((m["episode_id"], f"no camera(s) {missing}"))
@@ -572,7 +575,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--out", required=True, help="output dataset directory (must not exist or be empty)")
     ap.add_argument("--fps", type=float, default=15.0, help="frame rate of the dataset (DROID checkpoints: 15)")
     ap.add_argument("--trim-idle", action="store_true", help="drop still frames at both ends of each episode")
-    ap.add_argument("--only-success", action="store_true", help="skip episodes not marked success=true")
+    ap.add_argument("--only-success", action="store_true", help="skip episodes not marked success=true (episodes with exclude=true in meta.json are always skipped)")
     ap.add_argument("--cameras", default=DEFAULT_CAMERAS, help="recorder camera -> dataset image name map")
     ap.add_argument("--action", choices=("droid_velocity", "joint_position"), default="droid_velocity",
                     help="what the main 'action' column holds (all kinds are stored under their own names too)")
