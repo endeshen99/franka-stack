@@ -130,7 +130,8 @@ def test_teleop_reports_served_targets_and_gripper_taps_to_the_recorder(tmp_path
     assert "no task" in tp.record_command("r")
     assert tp.record_command("t pick up the red cube").endswith("'pick up the red cube'")
     assert tp.record_command("u grasp") and tp.subtask == "grasp"
-    assert tp.record_command("r").startswith("[record] recording")
+    msg_r = tp.record_command("r")
+    assert "REC #1 this session" in msg_r and "[record] recording ->" in msg_r
     assert rec.recording and tp.record_command("?") == tp.RECORD_HELP
     t = 1000.0
     ctrl.buttons["RG"] = True
@@ -163,7 +164,8 @@ def test_teleop_reports_served_targets_and_gripper_taps_to_the_recorder(tmp_path
     assert tp.record_command("c").startswith("[record] the next episode")
     tp.record_command("r")
     assert rec.status()["recording"]
-    assert tp.record_command("f").startswith("[record] saved") and rec.episodes[-1]["start_state"] == "continued"
+    msg_f = tp.record_command("f")
+    assert "[record] saved" in msg_f and "#2 this session" in msg_f and rec.episodes[-1]["start_state"] == "continued"
     assert rec.episodes[-1]["success"] is False
     tp.shutdown()
 

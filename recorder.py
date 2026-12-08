@@ -422,7 +422,8 @@ class _Episode:
             json.dump(self.meta, f, indent=1, default=_jsonable)
         return {"episode_id": self.id, "dir": self.dir, "n_steps": self.n, "seconds": self.meta["seconds"], "success": success,
                 "task": self.meta["task"], "subtask": self.meta.get("subtask"), "start_state": self.meta["start_state"],
-                "cameras": sorted(self._videos), "late_ticks": self.late}
+                "cameras": sorted(self._videos), "late_ticks": self.late,
+                "fresh_frame_ratio": self.meta.get("fresh_frame_ratio", {})}
 
     def delete(self) -> None:
         import shutil

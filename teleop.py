@@ -254,6 +254,7 @@ CTRL_JUMP_M = 0.05           # --ctrl-jump-m: raw controller displacement betwee
 CTRL_JUMP_DEG = 20.0         # --ctrl-jump-deg: same for the controller rotation
 CTRL_JUMP_MAX_TICKS = 10.0   # the jump thresholds scale with the elapsed input ticks when the input thread was late, up to this
 STALL_MS = 60.0              # tracking report: a servo tick spaced more than this from the previous one is a stall
+HOME_TRIGGER_TOL_RAD = math.radians(5.0)   # trigger-home: "at HOME_Q" after a recovered motion-generator reflex (per joint)
 HOME_DYN = 2.0               # --home-first / trigger-home: per-motion dynamics factor of the homing JointMotion (x --robot-dyn;
                              # 0.2 of full dynamics at the default --robot-dyn 0.1: HOME from the table in 5-6 s, was 22 s at 0.5)
 HOME_FIRST_COUNTDOWN_S = 3.0 # --home-first: seconds of countdown before the homing move (Ctrl-C aborts); --home-confirm asks instead
@@ -1178,15 +1179,14 @@ class Teleop:
             print(f"[teleop] HOME: JointMotion to HOME_Q at dynamics {cfg.home_dyn:g} x the robot's factor; keep the "
                   "trigger held, release = stop where it is")
             self.robot.stop()                     # ends the impedance tracker; servo() starts a new one afterwards
-            self.robot.home(blocking=False, dynamics=cfg.home_dyn)
-            t0, stopped = time.time(), False
-            while self.robot.is_moving():
-                if not s.rtr_held or s.stop_requested or time.time() - t0 > HOME_MOTION_TIMEOUT_S:
-                    self.robot.stop()
-                    stopped = True
-                    break
-                time.sleep(0.02)
-            self.robot.wait(5.0)                  # join: re-raises a motion error, returns at once after stop()
+            wait_still(self.robot)                # the JointMotion assumes a standing arm (see _joint_motion_to_home)
+            if not s.rtr_held or s.stop_requested:
+                print("[teleop] HOME cancelled (trigger released after the lift); the arm stays where it is")
+                return
+            t0 = time.time()
+            stopped = self._joint_motion_to_home()
+            if stopped is None:                   # a motion-generator reflex that recover() cleared: one more try
+                stopped = self._joint_motion_to_home(retry=True)
             with self._lock:
                 s.target, s.raw_target, s.hold = None, None, False
             if stopped:
@@ -1203,6 +1203,49 @@ class Teleop:
         finally:
             s.homing = False
             s.rtr_held_since = None
+
+    def _joint_motion_to_home(self, retry: bool = False) -> Optional[bool]:
+        """The trigger-home's JointMotion to HOME_Q, hold-to-run, polled until it finishes. Returns False when it
+        completed, True when it was stopped (trigger released / stop / timeout), and None when libfranka aborted it
+        with a motion-generator discontinuity reflex that ``robot.recover()`` cleared and the arm is NOT at HOME_Q
+        yet (the caller issues the move once more; a second abort is raised like any other error). When the reflex
+        fired with the arm already at HOME_Q the move counts as completed.
+
+        2026-12-08 (three times in 30 min of recording): ``joint_motion_generator_acceleration_discontinuity`` /
+        ``..._velocity_discontinuity``, twice at the very end of the move with control_command_success_rate 0.94
+        ("Motion finished commanded, but the robot is still moving"), once at its start with success rate 1.0 while
+        joint 4 was still moving from the lift. Each cost a Desk visit to clear. Start-up homing (home_with_recovery)
+        waits for standstill and recovers from exactly this, and never faulted; this is the same treatment."""
+        s, cfg = self.s, self.cfg
+        self.robot.home(blocking=False, dynamics=cfg.home_dyn)
+        t0, stopped = time.time(), False
+        while self.robot.is_moving():
+            if not s.rtr_held or s.stop_requested or time.time() - t0 > HOME_MOTION_TIMEOUT_S:
+                self.robot.stop()
+                stopped = True
+                break
+            time.sleep(0.02)
+        try:
+            self.robot.wait(5.0)                  # join: re-raises a motion error, returns at once after stop()
+        except Exception as exc:  # noqa: BLE001
+            msg = str(exc)
+            generator_reflex = "motion_generator" in msg and "discontinuity" in msg
+            if stopped or retry or not generator_reflex or not hasattr(self.robot, "recover"):
+                raise
+            print(f"[teleop] HOME: the JointMotion ended in a motion-generator reflex ({msg[:140]}); recovering")
+            if not self.robot.recover():
+                raise
+            wait_still(self.robot)
+            q = np.asarray(self.robot.get_state()["q"], dtype=float).reshape(7)
+            if bool(np.all(np.abs(q - HOME_Q) <= HOME_TRIGGER_TOL_RAD)):
+                print("[teleop] HOME: recovered; the arm is at HOME_Q, counting the move as done")
+                return False
+            if not s.rtr_held or s.stop_requested:
+                print("[teleop] HOME: recovered, arm not at HOME_Q, trigger released; the arm stays where it is")
+                return True
+            print("[teleop] HOME: recovered, arm not at HOME_Q: one more JointMotion (keep the trigger held)")
+            return None
+        return stopped
 
     def _servo_step(self, st: Optional[Dict] = None) -> Optional[np.ndarray]:
         s, cfg = self.s, self.cfg
@@ -1701,11 +1744,12 @@ class Teleop:
                     return "[record] no task set: 't <text>' first (or --task on the command line)"
                 d = rec.start(self.task, subtask=self.subtask, start_state="continued" if getattr(self, "_continue_next", False) else None)
                 self._continue_next = False
-                return f"[record] recording -> {d}"
+                n = len(rec.episodes) + 1
+                return f"\n[record] ======== REC #{n} this session ========\n[record] recording -> {d}"
             if cmd in ("d", "done", "s", "success"):
-                return "[record] " + _summary_line(rec.stop(success=True))
+                return _saved_block(rec, rec.stop(success=True))
             if cmd in ("f", "fail", "failure"):
-                return "[record] " + _summary_line(rec.stop(success=False))
+                return _saved_block(rec, rec.stop(success=False))
             if cmd in ("x", "discard"):
                 eid = rec.discard()
                 return f"[record] discarded {eid}" if eid else "[record] not recording"
@@ -1793,6 +1837,42 @@ class Teleop:
 def _summary_line(s: Dict) -> str:
     return (f"saved {s['episode_id']}: {s['n_steps']} steps / {s['seconds']:.1f} s, success={s['success']}, "
             f"{s['start_state']}" + (f", {s['late_ticks']} late ticks" if s.get("late_ticks") else ""))
+
+
+STALE_CAMERA_RATIO = 0.8   # a camera that delivered a new frame on fewer than this share of steps froze or stalled
+
+
+def count_usable_episodes(root: str) -> int:
+    """Successful teleop episodes under ``root`` that are not flagged ``exclude`` in their meta.json (what the dataset
+    build keeps)."""
+    n = 0
+    for name in os.listdir(root) if os.path.isdir(root) else []:
+        mp = os.path.join(root, name, "meta.json")
+        if not os.path.isfile(mp):
+            continue
+        try:
+            with open(mp) as f:
+                m = json.load(f)
+        except (OSError, ValueError):
+            continue
+        if m.get("source") == "teleop" and m.get("success") and not m.get("exclude"):
+            n += 1
+    return n
+
+
+def _saved_block(rec, s: Dict) -> str:
+    """The lines printed after d / f: the summary, the session and on-disk counts, and a loud warning when a camera
+    stopped delivering frames during the episode (2026-12-08: the wrist ZED Mini's USB 3 link dropped mid-episode and
+    the last 17 s of wrist.avi were one stale frame; nothing else in the console said so)."""
+    n_session = len(rec.episodes)
+    lines = ["[record] " + _summary_line(s),
+             f"[record] ======== #{n_session} this session; {count_usable_episodes(rec.root)} usable successes on disk ========"]
+    stale = {c: r for c, r in (s.get("fresh_frame_ratio") or {}).items() if r < STALE_CAMERA_RATIO}
+    if stale:
+        lines.append("[record] !!!!!!!! CAMERA STALE: " + ", ".join(f"{c} delivered new frames on only {r:.0%} of steps" for c, r in stale.items())
+                     + " -- the video is frozen for part of this episode; check the camera (lsusb -d 2b03:f682 for the "
+                       "ZED Mini) and consider 'x'-ing / excluding it !!!!!!!!")
+    return "\n".join(lines) + "\n"
 
 
 # --------------------------------------------------------------------------------------

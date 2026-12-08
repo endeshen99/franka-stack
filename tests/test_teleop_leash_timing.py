@@ -983,3 +983,58 @@ def test_quest_awake_reports_not_awake_and_failed_commands(tmp_path):
     assert rc == 2 and "mWakefulness=Asleep" in out and "not Awake" in err and len(calls) == 6
     rc, out, err, calls = _run_quest(tmp_path, "cmdfail")
     assert rc == 1 and "adb exited 255" in err and len(calls) == 3, "stops at the failing command"
+
+
+def test_trigger_home_recovers_from_a_motion_generator_reflex_and_retries_once():
+    """2026-12-08: libfranka aborted the trigger-home's JointMotion three times with a motion-generator discontinuity
+    reflex (twice at the end of the move, once at its start while the arm was still moving from the lift). The
+    sequence now waits for standstill, and when the move still ends in that reflex it recovers and either accepts
+    (arm at HOME_Q) or issues the move once more; a second abort is reported like before."""
+    robot = FakeRobot(verbose=False, servo_alpha=0.5).connect()
+    robot, ctrl, tp = make(robot, home_hold_s=1.0, home_countdown_s=0.0, home_lift_m=0.10, qlim_soft_deg=0.0, sing_soft_deg=0.0)
+    real_wait, real_home = robot.wait, robot.home
+    far = np.array(R.HOME_Q) + 0.3
+    fails = {"n": 1}
+
+    def home(blocking=True, dynamics=1.0):
+        real_home(blocking=blocking, dynamics=dynamics)
+        if fails["n"]:
+            robot._q = far.copy()                    # the aborted first move leaves the arm short of home
+
+    def wait(timeout=None):
+        real_wait(timeout)
+        if fails["n"]:
+            fails["n"] -= 1
+            raise RuntimeError('libfranka: Move command aborted: motion aborted by reflex! '
+                               '["joint_motion_generator_acceleration_discontinuity"]')
+        return True
+    robot.home, robot.wait = home, wait
+
+    def request_home():
+        tp.s.home_requested = False; tp.s.rtr_held_since = None
+        ctrl.buttons["RTr"] = True
+        t0 = time.time()
+        tp._input_step(t0); tp._input_step(t0 + 0.1); tp._input_step(t0 + 1.3)
+        assert tp.s.home_requested
+        robot.log.clear()
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            tp._servo_step()
+        return out.getvalue()
+    # case 1: abort, recovered, arm short of home -> one more move, which completes
+    text = request_home()
+    assert "ended in a motion-generator reflex" in text and "one more JointMotion" in text and "HOME: done" in text
+    assert sum("recover()" in line for line in robot.log) == 1 and sum("home(blocking=False" in line for line in robot.log) == 2
+    assert tp.s.home_count == 1 and not tp.s.grip_blocked
+    # case 2: abort at the very end, recovered with the arm already at HOME_Q -> counts as done, no second move
+    fails["n"] = 1
+    robot.home = real_home
+    text = request_home()
+    assert "counting the move as done" in text and "HOME: done" in text
+    assert sum("recover()" in line for line in robot.log) == 1 and sum("home(blocking=False" in line for line in robot.log) == 1
+    assert tp.s.home_count == 2 and not tp.s.grip_blocked
+    # a reflex that is NOT a motion-generator discontinuity is still reported and blocks the grip
+    def wait_other(timeout=None):
+        real_wait(timeout); raise RuntimeError("libfranka: Move command aborted: motion aborted by reflex! [\"joint_position_limits_violation\"]")
+    robot.wait = wait_other
+    text = request_home()
+    assert "HOME failed" in text and tp.s.grip_blocked and tp.s.home_count == 2
