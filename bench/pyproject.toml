@@ -19,6 +19,8 @@ franka_joint = "franka_bench.embodiment:franka_joint"
 
 [project.entry-points."inspect_robots.policies"]
 gr00t_droid = "franka_bench.gr00t:gr00t_droid"
+pipelined = "franka_bench.pipelined:pipelined"
+openpi_jpeg = "franka_bench.pipelined:openpi_jpeg"
 
 [project.entry-points."inspect_robots.tasks"]
 cube_pick = "franka_bench.tasks:cube_pick"
