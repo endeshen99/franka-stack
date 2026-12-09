@@ -31,6 +31,9 @@ def main() -> int:
     ap.add_argument("--vel-scale", type=float, default=0.2, help="rad per step per unit of DROID velocity (adapter)")
     ap.add_argument("--cpu", action="store_true")
     ap.add_argument("--absolute", action="store_true", help="the action column holds absolute joint targets (q[t+1]), not DROID velocities")
+    ap.add_argument("--dataset", default=None,
+                    help="score on this dataset (name under $DATASETS, e.g. cube_v3_eval: held-out demos) instead of the one the config "
+                         "trained on; the checkpoint's own norm stats are kept")
     a = ap.parse_args()
     if a.cpu:
         os.environ["JAX_PLATFORMS"] = "cpu"
@@ -40,6 +43,12 @@ def main() -> int:
     from openpi.policies import policy_config as _pc
 
     cfg = _config.get_config(a.config)
+    if a.dataset:
+        import dataclasses
+        asset_id = cfg.data.assets.asset_id or cfg.data.repo_id          # the stats the checkpoint was trained with
+        cfg = dataclasses.replace(cfg, data=dataclasses.replace(
+            cfg.data, repo_id=f"ende/franka_{a.dataset}",
+            assets=dataclasses.replace(cfg.data.assets, asset_id=asset_id)))
     dc = cfg.data.create(cfg.assets_dirs, cfg.model)
     ds = _dl.create_torch_dataset(dc, cfg.model.action_horizon, cfg.model)
     H = cfg.model.action_horizon
@@ -53,7 +62,7 @@ def main() -> int:
     episodes = sorted(set(int(e) for e in ep_col))
     if a.episodes:
         episodes = [int(e) for e in a.episodes.split(",")]
-    print(f"config {a.config}, checkpoint {a.ckpt}, horizon {H}, episodes {episodes}, {a.frames_per_episode} frames each, "
+    print(f"config {a.config}, checkpoint {a.ckpt}, dataset {cfg.data.repo_id}, horizon {H}, episodes {episodes}, {a.frames_per_episode} frames each, "
           f"{'absolute targets' if a.absolute else f'velocities x {a.vel_scale}'}, {a.exec_steps} executed steps")
     policy = _pc.create_trained_policy(cfg, a.ckpt, repack_transforms=dc.repack_transforms)
 

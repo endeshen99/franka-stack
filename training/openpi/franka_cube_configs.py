@@ -128,6 +128,13 @@ _FRANKA_CUBE_CONFIGS = [
     _franka_cube_config("pi05_franka_cube_own_v2", "cube_v2", peak_lr=2.5e-5, own_stats=True),              # run 2: + corrections
     _franka_cube_config("pi05_franka_cube_own_g", "cube_v2", peak_lr=2.5e-5, own_stats=True, freeze="g"),   # run 3: head unfrozen
     _franka_cube_config("pi05_franka_cube_own_lr1", "cube_v2", peak_lr=1.25e-5, own_stats=True),            # run 4: original lr
+    # 2026-12-09, cube_v3: run 3's recipe on the 2026-12-08 collection: 63 demos (49 on the marker + 14 with the cube
+    # spread up to 10 cm around it) + the 13 correction episodes of cube_v2, clutch pauses and standstills trimmed
+    # (converter --trim-clutch --trim-still); 4 demos held out as cube_v3_eval (eval_offline.py --dataset). Five times
+    # run 3's frames, so 4000 steps with a checkpoint every 1000 and the held-out replay picks the step.
+    _franka_cube_config("pi05_franka_cube_v3", "cube_v3", peak_lr=2.5e-5, own_stats=True, freeze="g", steps=4_000, save_interval=1_000),
+    # the same on the 49 marker-spot demos only (+ corrections): does the position variation help or cost at the marker?
+    _franka_cube_config("pi05_franka_cube_v3_marker", "cube_v3_marker", peak_lr=2.5e-5, own_stats=True, freeze="g", steps=3_000, save_interval=1_000),
     # correction loop (training/README.md section 7): the baseline recipe warm-started from one of our checkpoints on
     # the merged demos + corrections dataset; both come from the environment so each round is a change of two
     # variables, not a new config: FRANKA_CUBE_INIT=<checkpoint>/params (default: pi05-DROID, i.e. a cold start),
