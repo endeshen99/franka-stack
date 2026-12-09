@@ -10,7 +10,8 @@ the current chunk is still being played, and when it is asked for actions it ret
 action that matches the wall clock*: a chunk planned from the observation at time t0 and arriving L seconds later
 starts at row round(L * hz). The arm never waits for the network as long as inference takes less than one chunk
 (15 steps at 15 Hz = 1 s); beyond that it holds the last target and counts the starvation in the chunk meta.
-It declares ``replan_interval`` 2 so the harness's default action manager asks again every two steps.
+It declares ``replan_interval`` 2 so the harness's default action manager asks again every two steps, and snaps the
+gripper column to open or closed (the demos only ever commanded those; see ``_snap_gripper``).
 
 ``openpi_jpeg`` is the openpi policy with the images sent as JPEG bytes (about 15-25 kB each instead of 150 kB raw)
 to a server started with ``training/openpi/serve_jpeg.py``, which decodes them before the policy's own transforms.
@@ -84,6 +85,21 @@ class _Plan:
 
     def __post_init__(self) -> None:
         self.t_ref = self.t_obs
+
+
+GRIPPER_COL = 7
+
+
+def _snap_gripper(data) -> np.ndarray:
+    """Copy of an 8-D action with the gripper column snapped to fully open (1) or fully closed (0).
+
+    The demos only ever commanded those two (grasp or open); a regressed in-between value such as 0.7 would part-open
+    the fingers from the cube's 33 mm to 56 mm and drop it (2026-12-09 arm round: 12 of 474 steps). Other action
+    widths pass through unchanged."""
+    out = np.array(data, dtype=float, copy=True)
+    if out.ndim == 1 and out.shape[0] == GRIPPER_COL + 1:
+        out[GRIPPER_COL] = 1.0 if out[GRIPPER_COL] >= 0.5 else 0.0
+    return out
 
 
 class PipelinedPolicy:
@@ -207,7 +223,7 @@ class PipelinedPolicy:
         rows = list(self._plan.chunk.actions)[offset:]
         meta = {**dict(self._plan.chunk.meta), "pipelined": True, "offset": offset, "starved": starved,
                 "inference_s": round(self._plan.latency_s, 3)}
-        return ActionChunk(actions=[Action(data=np.array(a.data, copy=True)) for a in rows],
+        return ActionChunk(actions=[Action(data=_snap_gripper(a.data)) for a in rows],
                            control_hz=self._plan.chunk.control_hz, terminal=self._plan.chunk.terminal,
                            inference_latency_s=self._plan.latency_s if fresh else None, meta=meta)
 

@@ -199,13 +199,21 @@ def test_gripper_commands_run_on_the_worker_and_results_are_cached():
         arm.close()
 
 
-def test_second_command_supersedes_an_unfinished_one():
+def test_commands_run_one_at_a_time_and_only_the_newest_request_waits():
+    """2026-12-09: a policy flipping open/close every few steps must not pile moves up in the Hand, and every sent
+    command must complete so the width is re-read (the policy had read an open hand while holding the cube)."""
     arm = _arm(read_s=0.0, poll_s=10.0)
     try:
-        f1 = arm.gripper_open()
-        f2 = arm.gripper_move(0.05)
-        assert f2.wait(2.0) and f2.get() is True
-        assert f1.done() and f1.get() is False and "superseded" in f1.error
+        n0 = arm.gripper_read_count
+        f1 = arm.gripper_move(0.04)           # in flight for 0.15 s
+        f2 = arm.gripper_move(0.06)           # waits
+        f3 = arm.gripper_grasp(0.0)           # replaces f2
+        assert f3.wait(2.0) and f3.get() is True
+        assert f1.done() and f1.get() is True, "the command in flight runs to completion"
+        assert f2.done() and f2.get() is False and "superseded" in f2.error
+        assert [c[:2] for c in arm._gripper.cmds] == [("move", 0.04), ("grasp", 0.0)], "f2 never reached the Hand"
+        assert arm.gripper_read_count >= n0 + 1, "the width was re-read between the two commands"
+        assert arm.gripper_wait(1.0) is True
     finally:
         arm.close()
 

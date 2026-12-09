@@ -714,6 +714,7 @@ class FrankaArm:
         #                                      std::async future blocks in its destructor until its task ends, so
         #                                      dropping the running move's future here would stall this thread (and
         #                                      the stop it is about to send) until the Hand finished the move
+        waiting = None                       # newest (fn, GripperFuture) received while a command is in flight
         next_poll = time.monotonic()
         failures = 0
         while not self._gripper_stop.is_set():
@@ -726,18 +727,31 @@ class FrankaArm:
                     except Exception:  # noqa: BLE001
                         pass
                 superseded = still
-            # 1. commands: run on this thread, never on the caller's
+            # 1. commands: run on this thread, never on the caller's, and one at a time. The Hand executes
+            #    commands strictly in order and cannot drop one, so sending the next before the current one
+            #    finished only queued it in the Hand (2026-12-09: a policy flipping open/close every few steps
+            #    left a backlog of finger moves that played out after the episode ended) and, since no command
+            #    ever counted as complete here, the width was never refreshed: the policy kept reading an open
+            #    hand while it held the cube. Now a request that arrives while one is in flight waits (only the
+            #    newest is kept) and is sent after the width has been re-read.
             try:
-                timeout = 0.02 if pending is not None else max(0.0, next_poll - time.monotonic())
+                if pending is not None:
+                    timeout = 0.02
+                elif waiting is not None:
+                    timeout = 0.0
+                else:
+                    timeout = max(0.0, next_poll - time.monotonic())
                 job = self._gripper_cmds.get(timeout=timeout)
             except queue.Empty:
                 job = None
+            if job is not None and pending is not None:
+                if waiting is not None:
+                    waiting[1].set(False, "superseded by a newer gripper command")
+                waiting, job = job, None
+            if job is None and pending is None and waiting is not None:
+                job, waiting = waiting, None
             if job is not None:
                 fn, gfut = job
-                if pending is not None:
-                    pending[1].set(False, "superseded by a newer gripper command")
-                    superseded.append(pending[0])
-                    pending = None
                 try:
                     with self._gripper_io_lock:
                         new_fut = fn(self._gripper)
@@ -779,6 +793,8 @@ class FrankaArm:
                     if failures in (1, 10, 100):
                         print(f"[FrankaArm] gripper width read failed ({failures}x): {exc}")
                 next_poll = time.monotonic() + self.gripper_poll_s
+        if waiting is not None:
+            waiting[1].set(False, "gripper thread stopped")
 
     def _submit_gripper(self, fn: Callable[[Any], Any]) -> "GripperFuture":
         if self._gripper is None:
