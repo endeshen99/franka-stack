@@ -990,3 +990,33 @@ opens too high over the target (20 cm, 7 cm) instead of setting the cube down. S
 recovered): the home motion starts while the last servo target is still being tracked.
 Next: a correction round on exactly these two states (hand over the cube, hand over the target) with the Quest, which
 the data pipeline already supports (`--takeover quest`, `--frames human`), and more demos; sim eval of v3/3000 below.
+
+Round 3 (`cube-pick_b0b98786.json` + `cube-pick_c95d9f94.json`, episodes `v3_3000_r3`, 7 trials, after the deadline
+pacing fix `b92df27`): **1 success, 2 partial, 4 n**. Same two failure modes: the first close lands 1.6-3.5 cm off the
+cube (six of seven to the robot's left, dy +0.02..+0.035) and 4-6 cm up, so three trials closed on air and chattered
+(29-46 flips); when it holds (4 of 7), it carries to within 2-6 cm of the target and opens at 22-26 cm (twice) or 7 cm
+(the success). Day total for v3/3000: 2 successes + 3 partials in 12 trials.
+
+Timing, measured from the 30 Hz recordings (command arrival from `cmd_age_s`):
+- Pacing: command interval 67 ms median / 73 p90 (74 / 76 before the fix); peak |acc| p95 33-63 cm/s^2 (63-69 before).
+  Delta-limit clamps unchanged, 19-61 per trial: the chunk-switch seams remain (a crossfade would address them).
+- Stalls unchanged: 14-29 gaps > 150 ms per trial (mostly 0.15-0.3 s, none > 0.9 s; 4-9 s per trial). Structural:
+  latency through the Wi-Fi tunnel is 0.5 s mean (max 1.0-1.2 s every trial) = half the 1 s chunk, so on average the
+  next chunk arrives as the current one runs out and any jitter starves the arm. Payload is not it (a real 224 px pair
+  is ~21 kB at JPEG 85); of the 0.5 s about 0.18 is GPU (A10), the rest the 137 ms RTT and Wi-Fi jitter. Options in
+  order: a USB Ethernet uplink for nt-box (eno1 is the robot network), two staggered inferences in flight, a crossfade
+  at chunk switches, a longer action horizon (retrain from the DROID base, 15 rows = 1 s is the model's).
+- The server prints "gripper command unfinished after 1 s" on every finger command: the Hand tops out near 65 mm/s,
+  so a full 80 mm travel takes ~1.2 s; the timeout is what refreshes the width, behaviour is right, message is noise.
+- Homing after a trial ended in a reflex (velocity/acceleration discontinuity) three more times, each recovered with a
+  second homing move: the home motion starts while the last servo target is still tracked. To fix in the server.
+
+Sim eval of v3/3000 on the box (`sim_eval_2026-12-09`, 10 trials, 2 cm jitter, auto scorer, 130 s cap, 0.19 s round
+trip): 0/10, all at the wall, the delta-limit guard clamping ~95 % of steps. Same as run 3 and zero-shot DROID on Dec 6:
+a policy that is clearly better on the real table is invisible in the sim, so the sim is a ceiling, not a ranking,
+for real-camera policies (appearance gap). Keep it for data and plumbing; the arm round + held-out replay is the eval.
+
+Decision (evening): leave the client/server timing as is; next is a Quest correction round at the two failing moments
+(grasp 2-3 cm left and high, release 7-26 cm up), 15-20 episodes, then retrain; buy a USB Ethernet adapter. Before the
+round, check whether the leftward grasp bias tracks the shoulder-camera offset across the three rounds. Instance
+704af49e (A10, $1.29/h, ~1.3 h) terminated 15:40 UTC; Lambda logs mirrored to nt-box `logs/lambda/` (git-ignored).
