@@ -3,8 +3,8 @@
 #   0  run 3 (own_g/1999, the best checkpoint so far) replayed on the 4 held-out demos of the new collection (cube_v3_eval)
 #   1  pi05_franka_cube_v3        63 demos + corrections, clutch + still trimmed, 4000 steps; replay at 1000/2000/3000/3999
 #   2  pi05_franka_cube_v3_marker 49 marker-spot demos + corrections, 3000 steps; replay at 1000/2000/2999
-#   then: summary table; the instance terminates itself when both training stages succeeded (~/terminate.sh), else it
-#   stays up for a fix. Run:  tmux new -d -s queue ~/franka-pour-over/franka-stack-training/queue_v3.sh
+#   then: summary table and the line 'QUEUE DONE'. The instance is terminated by the 20-min check from nt-box once
+#   everything is done (or by this script with TERMINATE=1 and both stages ok). Run:  tmux new -d -s queue ~/franka-pour-over/franka-stack-training/queue_v3.sh
 # Prereqs: datasets cube_v3, cube_v3_marker, cube_v3_eval under $FS/datasets (transcoded to H.264), the openpi venv,
 # ~/.lambda_api_key + ~/terminate.sh.
 set -uo pipefail
@@ -53,9 +53,7 @@ column -t -s $'\t' "$Q/results.tsv" | tee -a "$S"
 BEST=$(awk -F'\t' 'NR>1 && $1!="own_g" && $4<999 {print $4"\t"$1"\t"$3}' "$Q/results.tsv" | sort -n | head -1)
 log "best new checkpoint by displacement: ${BEST:-none}"
 cp "$S" "$Q/results.tsv" "$FS/queue_logs/" 2>/dev/null; cp "$Q"/*.log "$FS/queue_logs/" 2>/dev/null
-if [ $OK1 = 1 ] && [ $OK2 = 1 ]; then
-  log "both training stages ok: terminating this instance in 5 min (tmux kill-session -t queue to stop that)"
-  sleep 300; ~/terminate.sh | tee -a "$S"
-else
-  log "a training stage FAILED: instance left running for a fix"
+log "QUEUE DONE: train_v3 ok=$OK1 train_v3_marker ok=$OK2"
+if [ "${TERMINATE:-0}" = 1 ] && [ $OK1 = 1 ] && [ $OK2 = 1 ]; then      # TERMINATE=1: self-terminate; default: the 20-min check from nt-box decides
+  log "TERMINATE=1 and both stages ok: terminating this instance in 5 min"; sleep 300; ~/terminate.sh | tee -a "$S"
 fi

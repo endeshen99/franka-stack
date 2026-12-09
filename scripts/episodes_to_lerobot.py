@@ -691,7 +691,10 @@ def convert(root: str, out: str, fps: float = 15.0, trim_idle: bool = False, onl
                 src = os.path.join(p, m["cameras"][rec_name]["file"])
                 dst = os.path.join(out, "videos", f"chunk-{chunk:03d}", f"observation.images.{out_name}", f"episode_{ep_i:06d}.mp4")
                 nf, w, h, codec = write_video(src, idx, dst, fps, use_ffmpeg, bad=glitches.get(rec_name))
-                sizes.setdefault(rec_name, (w, h))
+                if sizes.setdefault(rec_name, (w, h)) != (w, h):
+                    raise RuntimeError(f"{m['episode_id']}: camera {rec_name} is {w}x{h} but the dataset's first episode has "
+                                       f"{sizes[rec_name][0]}x{sizes[rec_name][1]} (openpi's norm-stats loader stacks raw frames and "
+                                       f"fails on mixed sizes); exclude the episode or convert it separately")
                 glitch_frames_replaced += int(sum(1 for i in idx if int(i) in glitches.get(rec_name, ())))
             ints = {"frame_index": np.arange(n), "episode_index": np.full(n, ep_i), "index": np.arange(total_frames, total_frames + n),
                     "task_index": np.full(n, tasks[task])}
