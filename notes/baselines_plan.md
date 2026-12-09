@@ -891,3 +891,40 @@ raises if the deprecated LEROBOT_HOME is set (only HF_LEROBOT_HOME).
 - Lambda filesystem pruned from 796 GB to 187 GB: every openpi run keeps only its final step (1999 / 2999 / w 999),
   the two GR00T runs keep only the merged root model (trainer-state `checkpoint-*` dirs deleted). F and DROID servers
   stopped after the sim run; run 3 keeps serving (11.8 GB), so a batch-16 training run fits beside it, batch 32 does not.
+
+### 2026-12-08/09 — 16 varied demos, clutch + still trims, video glitch repair, cube_v3 overnight, pipelined client
+
+- Collection (2026-12-08 afternoon): 16 more teleop demos with the cube 5-10 cm off the marker (right 4, back 3,
+  left 4, forward 5). Three (20a3, 1c3d, 0222) excluded: the wrist ZED Mini's USB link delivered row-streaked
+  frames from the carry on (the same failing link as the earlier drops; the frames arrived on time, so CAMERA STALE
+  did not fire). Also excluded e95f (Dec 2 pipeline proof: D405 wrist at 640x480; every later demo is the ZED Mini
+  at 640x360). Usable: 66 = 50 marker + 16 varied; 4 more varied wanted (1 right, 2 back, 1 left). Re-seat / swap
+  the ZED Mini USB-C cable before the next session.
+- Trims (converter `--trim-clutch --trim-still`, `7afbd95`, `3399bb1`): the recorded clutch state (new steps.npz
+  column; teleop CSV logs for the older episodes) cuts the grip-release pauses, keeping the arm's settling toward
+  the frozen target so the cut leaves no speed spike; `--trim-still` cuts clutched standstills >= 0.33 s under
+  10 mm/s except within 0.5 s of a gripper command. 70 demos: 383 release pauses (13 % of active frames) + 152
+  hovers -> ~2 gripper dwells per demo; e.g. 3099: 411 -> 329 -> 300 frames, acd9: 336 -> 297 -> 265. What is left
+  moves at ~70 mm/s mean; the 18 % still frames are 70 % gripper dwell. Decision: train on clutch + still trimmed
+  data only (no ablation), judge on the arm; time-warp augmentation rejected (speeds the arm never produced).
+- Video glitches (`3399bb1`): both ZEDs deliver one shifted/streaked frame about once in a thousand; the converter
+  replaces one- or two-frame glitches (jump on both sides; neighbours agree or the stream settles right after) by
+  the nearest good frame and skips episodes with a garbled stream (>= 12 abrupt frames and > 2 %); recorder counts
+  abrupt frames (meta `abrupt_frames`), teleop prints CAMERA GARBLED. Converter also refuses mixed camera sizes.
+- Datasets (`8dbaf0c`, `dc751dd`): cube_v3 = 62 demos (48 marker + 14 varied) + the 13 cube_v2 correction
+  episodes (31 human segments), 93 episodes / 20421 frames; cube_v3_marker = 48 marker demos + corrections,
+  79 / 16920; cube_v3_eval = 4 held-out demos (2 marker: 8a4a, 1317; 2 varied: ea19, ce35), 1081 frames.
+  `eval_offline.py --dataset cube_v3_eval` replays any checkpoint on the held-out demos with its own norm stats.
+- Overnight queue (`training/queue_v3.sh`, A100 40 GB 150.136.146.217, started 05:18 UTC; first attempt died in
+  compute_norm_stats on the mixed wrist size, hence the e95f exclusion): run 3 own_g/1999 on cube_v3_eval
+  = 1.22 deg / cos +0.81 / magnitude 0.93 (marker demos 0.69 and 1.89, varied 1.13 and 1.17: the varied spots are
+  not out of distribution for it). Then pi05_franka_cube_v3 (run 3 recipe, 4000 steps, replay at every 1000) and
+  pi05_franka_cube_v3_marker (3000 steps). Results table below when done; the box is terminated by the 20-min
+  check from nt-box when all replays are in (kill switch `$FS/terminate.sh`, tested).
+- Why run 3 stopped and went on the arm, measured: mean inference latency 2.7 s per chunk with 8 of 15 steps
+  played; nt-box's Wi-Fi uplink is ~2 Mbit/s (2 MB in 7.7 s, RTT 137 ms, power save on, -72 dBm) and each
+  request carried two raw 224x224 images (300 kB). Fix (`6ae0e10`, bench): `-p pipelined -P inner=openpi_jpeg`:
+  images as JPEG (~20 kB each) to `serve_jpeg.py` (serve_finetuned.sh default), and a wrapper that keeps one
+  inference in flight and serves the newest chunk from the wall-clock row (replan every 2 steps; starvation held
+  and counted). Tested end to end on the fake arm with the mock server in JPEG mode. nt-box's RTX 5060 (8 GB)
+  cannot serve pi05 locally; a wired uplink would still help.

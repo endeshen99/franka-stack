@@ -132,3 +132,64 @@ def test_registry_sees_the_new_policies_and_the_factory_wraps_by_name():
     pol = resolve("policy", "pipelined", inner="openpi", host="127.0.0.1", port=8000, replan_interval=3)
     assert isinstance(pol, PipelinedPolicy) and pol.config.replan_interval == 3 and pol.info.name == "openpi+pipelined"
     assert pol.config.action_horizon == 15
+
+
+@pytest.fixture
+def mock_openpi_jpeg():
+    """scripts/mock_openpi_server.py --jpeg on a free port: the openpi websocket protocol, JPEG images decoded."""
+    import socket
+    import subprocess
+    import sys
+    with socket.socket() as sck:
+        sck.bind(("127.0.0.1", 0)); port = sck.getsockname()[1]
+    repo = Path(__file__).resolve().parents[2]
+    proc = subprocess.Popen([sys.executable, str(repo / "scripts" / "mock_openpi_server.py"), "--port", str(port), "--jpeg",
+                             "--latency-s", "0.25", "--j1", "0.2"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    assert "serving" in proc.stdout.readline()
+    yield port, proc
+    proc.kill(); proc.wait()
+
+
+def test_openpi_jpeg_plus_pipelined_run_through_the_harness_on_the_fake_arm(mock_openpi_jpeg):
+    """The JPEG bytes cross the websocket, the mock decodes 224x224 images, and the pipelined wrapper keeps the fake arm
+    stepping while inferences (0.25 s each) run in the background."""
+    pytest.importorskip("openpi_client")
+    from inspect_robots.eval import eval as ir_eval
+    from inspect_robots.registry import resolve
+    from franka_bench.embodiment import franka_joint
+    from franka_bench.tasks import cube_pick
+    port, proc = mock_openpi_jpeg
+    repo = Path(__file__).resolve().parents[2]
+    robot_py = repo / ".venv" / "bin" / "python"
+    if not robot_py.exists():
+        pytest.skip("robot venv not found")
+    import re
+    import subprocess
+    server = subprocess.Popen([str(robot_py), str(repo / "scripts" / "robot_server.py"), "--backend", "fake", "--port", "0"],
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, cwd=str(repo))
+    rport = None
+    deadline = time.time() + 60
+    while time.time() < deadline:
+        line = server.stdout.readline()
+        m = re.search(r"ready on 127\.0\.0\.1:(\d+)", line or "")
+        if m:
+            rport = int(m.group(1)); break
+    assert rport, "fake robot server did not start"
+    try:
+        emb = franka_joint(backend="fake", port=rport, attended=False, camera_names="exterior_cam,wrist_cam", wall_seconds=4.0)
+        pol = resolve("policy", "pipelined", inner="openpi_jpeg", host="127.0.0.1", port=port, replan_interval=2)
+        task = cube_pick(trials=1, seconds=4.0, scorer="operator")
+        t0 = time.monotonic()
+        log = ir_eval(task, pol, emb, log_dir=str(Path(os.environ.get("TMPDIR", "/tmp")) / "pipelined_eval"), fail_on_error=False)
+        log = log[0] if isinstance(log, list) else log
+        s = log.samples[0]
+        assert s.error is None, s.error
+        assert pol.inferences >= 3 and pol.starved == 0, (pol.inferences, pol.starved)
+        assert all(0 <= o <= 8 for o in pol.offsets[1:]), pol.offsets
+        pol.close()
+    finally:
+        server.kill(); server.wait()
+    proc.kill(); out = proc.stdout.read(); proc.wait()
+    assert "wire_bytes" in out and "(224, 224, 3)" in out, out[-800:]
+    sizes = [int(x) for x in re.findall(r"'observation/wrist_image_left': (\d+)", out)]
+    assert sizes and max(sizes) < 40_000, sizes
