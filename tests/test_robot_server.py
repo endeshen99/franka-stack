@@ -140,6 +140,26 @@ def test_a_command_waits_out_one_control_period_before_returning():
     assert time.perf_counter() - t0 >= 4 * 0.05 - 0.005
 
 
+def test_pacing_absorbs_the_clients_work_between_commands_and_still_caps_the_rate():
+    """2026-12-09: a fixed sleep after each command put the client's per-step work on top of the period (15 Hz ran
+    at 13.5 Hz); deadline pacing returns one period after the previous release instead."""
+    g = _fake()
+    g.hz = 20.0
+    q0 = matrix_to_quat(HOME_POSE[:3, :3])
+    g.servo_pose(HOME_POSE[:3, 3] + [0.01, 0, 0], q0)        # starts the schedule
+    t0 = time.perf_counter()
+    for _ in range(8):
+        time.sleep(0.02)                                       # the client's work: observe, encode, policy
+        g.servo_pose(HOME_POSE[:3, 3] + [0.01, 0, 0], q0)
+    elapsed = time.perf_counter() - t0
+    assert 8 * 0.05 - 0.005 <= elapsed <= 8 * 0.05 + 0.03, f"8 commands with 20 ms of client work took {elapsed:.3f} s, want 0.40"
+    # a client that paused longer than a period still waits out a full period (rate stays capped at hz)
+    time.sleep(0.2)
+    t1 = time.perf_counter()
+    g.servo_pose(HOME_POSE[:3, 3] + [0.01, 0, 0], q0)
+    assert time.perf_counter() - t1 >= 0.05 - 0.005
+
+
 @pytest.mark.skipif(os.environ.get("MUJOCO_GL", "") == "" and not os.environ.get("DISPLAY"), reason="needs MUJOCO_GL=egl")
 def test_realtime_sim_converges_while_nobody_commands():
     pytest.importorskip("mujoco")

@@ -230,6 +230,7 @@ class GuardedRobot:
         self._cmd_pose: Optional[np.ndarray] = None       # last commanded Cartesian target (4x4)
         self._cmd_q: Optional[np.ndarray] = None          # last commanded joint target
         self._last_cmd_t = 0.0
+        self._pace_deadline = 0.0                 # perf_counter at which the last command's period ended
         self._grip_cmd: Optional[float] = None
         self.clamp_count = 0
         #: --takeover: the human holds the grip (client motion / gripper ops are refused meanwhile)
@@ -242,13 +243,25 @@ class GuardedRobot:
     def _after_send(self) -> None:
         """Act, then observe: wait out one control period after a command so the next state read reflects it.
 
-        Realtime (arm, fake, realtime sim): sleep until 1/hz after this command was sent, which also caps the
-        command rate at hz. Non-realtime sim: advance 1/hz of sim time instead."""
+        Realtime (arm, fake, realtime sim): return one period after the previous command's release (deadline
+        pacing), so the client's own work between commands is absorbed and the loop runs at exactly hz as long
+        as that work takes less than a period; a client that comes back later than that starts a new schedule
+        and still waits a full period, which keeps the command rate capped at hz. (Until 2026-12-09 the sleep was
+        a fixed 1/hz after each command, so a 15 Hz policy client ran at 13.5 Hz and the pipelined wrapper, which
+        picks rows by wall clock, skipped a row at every chunk switch: a visible jerk and a clamp by the
+        delta-limit guard.) Non-realtime sim: advance 1/hz of sim time instead."""
         if not self.realtime:
             self.robot.step(1.0 / self.hz)
             return
-        self._last_cmd_t = time.perf_counter()
-        time.sleep(1.0 / self.hz)
+        period = 1.0 / self.hz
+        now = time.perf_counter()
+        self._last_cmd_t = now
+        if now <= self._pace_deadline + period:
+            deadline = self._pace_deadline + period
+        else:
+            deadline = now + period
+        self._pace_deadline = deadline
+        time.sleep(max(0.0, deadline - time.perf_counter()))
 
     def rt_lag_s(self) -> Optional[float]:
         """Realtime sim only: how far sim time trails wall-clock since the server started (CPU starvation check)."""
