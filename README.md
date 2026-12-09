@@ -328,6 +328,8 @@ frame per step. `.venv/bin/python recorder.py [root]` lists what is recorded.
 .venv/bin/python scripts/replay_episode.py data/episodes/ep_... --verbose
 # LeRobot v2.1 dataset for openpi / GR00T (harness venv: pyarrow); 15 Hz, idle ends trimmed, successes only
 .venv312/bin/python scripts/episodes_to_lerobot.py data/episodes --out data/lerobot/cube --fps 15 --trim-idle --only-success --gr00t
+# ... and with the operator's clutch pauses cut out (recorder clutch column, else the run's logs/teleop_*.csv; keep that dir)
+.venv312/bin/python scripts/episodes_to_lerobot.py data/episodes --out data/lerobot/cube_nc --fps 15 --trim-idle --trim-clutch --only-success
 ```
 
 **Takeover (correction data for the fine-tuning loop).** `robot_server.py --takeover quest` reads the Quest right

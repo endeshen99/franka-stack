@@ -143,6 +143,8 @@ def test_teleop_reports_served_targets_and_gripper_taps_to_the_recorder(tmp_path
         time.sleep(0.02)
     ctrl.buttons["RG"] = False
     tp._input_step(t + 0.2)
+    tp._servo_tick()                                     # the tick after the release stamps clutch=0
+    time.sleep(0.05)
     ctrl.buttons["A"] = True
     tp._input_step(t + 0.3)
     ctrl.buttons["A"] = False
@@ -160,6 +162,7 @@ def test_teleop_reports_served_targets_and_gripper_taps_to_the_recorder(tmp_path
     kinds = [e["kind"] for e in ep["events"]]
     assert kinds.count("gripper") == 1 and "note" in kinds
     assert st["cmd_grasp"][-1] == 1 and st["cmd_gripper"][-1] == 0.0
+    assert st["clutch"].dtype == np.int8 and (st["clutch"] == 1).any() and st["clutch"][-1] == 0, "clutch column follows the grip"
     assert tp.record_command("x") == "[record] not recording"
     assert tp.record_command("c").startswith("[record] the next episode")
     tp.record_command("r")
@@ -297,3 +300,59 @@ def test_lerobot_conversion_layout_columns_and_meta(tmp_path):
     # without trimming the leading idle frames stay
     s2 = L.convert(str(tmp_path / "eps"), str(tmp_path / "lerobot2"), fps=15.0, trim_idle=False, verbose=False)
     assert s2["episodes"] == 3 and s2["frames"] > s["frames"]
+
+
+@pytest.mark.skipif(not HAVE_PYARROW, reason="pyarrow not installed")
+def test_trim_clutch_cuts_the_unclutched_pauses_from_the_column_or_the_teleop_log(tmp_path):
+    from scripts import episodes_to_lerobot as L
+    robot, rec = _fake_recorder(tmp_path, hz=60.0)
+    rec.start("pick up the red cube", start_state="reset")
+    rec.set_clutch(True)
+    _drive(robot, rec, n=24, grasp_at=6)                 # 0.4 s clutched, the grasp inside
+    rec.set_clutch(False)
+    time.sleep(0.4)                                      # grip released: the arm stands still
+    rec.set_clutch(True)
+    _drive(robot, rec, n=24, grasp_at=99)
+    rec.stop(success=True)
+    ep_dir = rec.episodes[-1]["dir"]
+    ep = R.load_episode(ep_dir)
+    cl = ep["steps"]["clutch"]
+    assert set(np.unique(cl)) <= {0, 1} and (cl == 0).sum() >= 15 and (cl == 1).sum() >= 30
+    clutched, keep = L.clutch_keep_mask(ep, str(tmp_path / "no-logs"))
+    assert np.array_equal(clutched, cl == 1) and keep.sum() >= clutched.sum()
+    cams = ["shoulder", "wrist"]
+    idx_all = L.select_frames(ep["steps"], 15.0, False, cams)
+    idx_cut = L.select_frames(ep["steps"], 15.0, False, cams, keep=keep)
+    assert len(idx_cut) < len(idx_all) and np.all(keep[idx_cut]), "no unclutched step survives the cut"
+    assert len(idx_cut) >= 0.6 * len(idx_all) - 2, "about a third of the recording was the pause"
+    tk = np.diff(ep["steps"]["t"][idx_cut])
+    assert tk.max() > 0.3, "the cut frames span the pause in wall-clock time"
+    s_all = L.convert(str(tmp_path / "eps"), str(tmp_path / "all"), fps=15.0, verbose=False)
+    s_cut = L.convert(str(tmp_path / "eps"), str(tmp_path / "cut"), fps=15.0, trim_clutch=True, verbose=False)
+    assert 0 < s_cut["frames"] < s_all["frames"]
+    info = json.load(open(os.path.join(str(tmp_path / "cut"), "meta", "info.json")))
+    assert info["franka_stack"]["trim_clutch"] is True and info["franka_stack"]["clutch_event_margin_s"] == 0.3
+    # an older episode without the column: the teleop CSV log of the run supplies the clutch state
+    steps = dict(np.load(os.path.join(ep_dir, "steps.npz")))
+    del steps["clutch"]
+    np.savez_compressed(os.path.join(ep_dir, "steps.npz"), **steps)
+    ep2 = R.load_episode(ep_dir)
+    assert "clutch" not in ep2["steps"]
+    with pytest.raises(RuntimeError, match="no teleop log"):
+        L.clutch_keep_mask(ep2, str(tmp_path / "no-logs"))
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    t = ep2["steps"]["t"]
+    name = time.strftime("teleop_%Y%m%d_%H%M%S.csv", time.localtime(t[0] - 2.0))
+    with open(logs / name, "w") as f:
+        f.write("t,clutch,other\n")
+        f.write(f"{t[0] - 1.0:.6f},0,x\n")
+        for ti, ci in zip(t, cl):
+            f.write(f"{ti + 0.004:.6f},{int(ci)},x\n")      # 4 ms after each step, as a 30 Hz log would be
+        f.write(f"{t[-1] + 1.0:.6f},0,x\n")
+    clutched2, keep2 = L.clutch_keep_mask(ep2, str(logs))
+    assert np.array_equal(clutched2, cl == 1)
+    s_log = L.convert(str(tmp_path / "eps"), str(tmp_path / "cut-log"), fps=15.0, trim_clutch=True, teleop_logs=str(logs), verbose=False)
+    assert s_log["frames"] == s_cut["frames"]
+    with pytest.raises(RuntimeError, match="no teleop log"):
+        L.convert(str(tmp_path / "eps"), str(tmp_path / "cut-nolog"), fps=15.0, trim_clutch=True, teleop_logs=str(tmp_path / "no-logs"), verbose=False)

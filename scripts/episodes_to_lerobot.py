@@ -1,7 +1,7 @@
 """Convert recorded episodes (recorder.py layout) into a LeRobot v2.1 dataset for openpi / GR00T fine-tuning.
 
     .venv312/bin/python scripts/episodes_to_lerobot.py data/episodes --out data/lerobot/pour_over \
-        [--fps 15] [--trim-idle] [--only-success] [--action droid_velocity|joint_position] [--gr00t]
+        [--fps 15] [--trim-idle] [--trim-clutch] [--only-success] [--action droid_velocity|joint_position] [--gr00t]
         [--windows data/phases/cube_v1.json [--window-stride 0.5] [--window-reach 2.0]]
 
 Output (LeRobot ``codebase_version`` v2.1, the format openpi's pinned lerobot and Isaac-GR00T read)::
@@ -27,7 +27,12 @@ Per frame (all float32 unless noted):
 
 Resampling: the recorder runs at 30 Hz; frames are picked nearest to a ``--fps`` grid. ``--trim-idle`` drops the
 leading frames before the arm moves or the gripper is commanded (minus a 0.3 s margin) and the trailing still
-frames: idle frames pair a ready scene with a zero action and teach the policy to stand still.
+frames: idle frames pair a ready scene with a zero action and teach the policy to stand still. ``--trim-clutch`` also
+cuts the pauses INSIDE a teleop demo where the operator had released the side grip (the arm settles and stands
+still until the next latch: about 13 % of the frames of the cube demos, as stop-and-go every few seconds); steps
+within 0.3 s of a gripper command are kept even if unclutched. The clutch state comes from the recorder's ``clutch``
+column (teleop stamps it every servo tick), or for older episodes from the matching ``logs/teleop_*.csv`` row
+(``--teleop-logs``); the kept steps are resampled on their own compressed time axis, so the cut leaves no gap.
 
 Videos are re-encoded with OpenCV (mp4v, the only MP4 encoder available on nt-box); transcode to H.264 / AV1 with
 ffmpeg on the training box if the loader wants it (``--ffmpeg`` does that here when ffmpeg is on the PATH).
@@ -70,6 +75,11 @@ DROID_VELOCITY_SCALE = 0.2          # rad per 15 Hz step for a normalised veloci
 DEFAULT_CAMERAS = "shoulder=exterior_image_1_left,wrist=wrist_image_left"   # recorder name -> DROID name
 IDLE_DQ = 0.02                       # rad/s: below this on every joint the arm counts as still
 IDLE_MARGIN_S = 0.3
+CLUTCH_EVENT_MARGIN_S = 0.3          # unclutched steps this close to a gripper command stay (A/B pressed with the grip released)
+CLUTCH_CUT_FPS = 15.0                # the cut across a pause may be at most one step at this rate at the entering speed ...
+CLUTCH_CUT_MIN_STEP_M = 0.003        # ... and never less than this (the arm was already slow when the grip was released)
+CLUTCH_STILL_M_S = 0.01              # below this end-effector speed a pause step is a standstill: cut from there at the latest
+DEFAULT_TELEOP_LOGS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "logs")
 JOINT_NAMES = [f"joint_{i}" for i in range(1, 8)]
 CART_NAMES = ["x", "y", "z", "rx", "ry", "rz"]
 
@@ -127,12 +137,16 @@ def rot_delta(q_from: Sequence[float], q_to: Sequence[float]) -> np.ndarray:
 # ------------------------------------------------------------------------------------------
 # per-episode frame selection
 # ------------------------------------------------------------------------------------------
-def select_frames(steps: Dict[str, np.ndarray], fps: float, trim_idle: bool, cameras: Sequence[str]) -> np.ndarray:
+def select_frames(steps: Dict[str, np.ndarray], fps: float, trim_idle: bool, cameras: Sequence[str],
+                  keep: Optional[np.ndarray] = None) -> np.ndarray:
     """Indices into the recorded steps: resampled to ``fps`` (nearest step), idle ends trimmed on request, and only
-    steps where every requested camera had delivered a frame."""
+    steps where every requested camera had delivered a frame. With a ``keep`` mask (clutch_keep_mask) the other steps
+    are cut out and the kept ones resampled on their own cumulative time, as if the pauses had never happened."""
     t = steps["t"] - steps["t"][0]
     n = len(t)
     valid = np.ones(n, dtype=bool)
+    if keep is not None:
+        valid &= np.asarray(keep, dtype=bool)
     for cam in cameras:
         key = f"frame_ts_{cam}"
         if key in steps:
@@ -149,6 +163,18 @@ def select_frames(steps: Dict[str, np.ndarray], fps: float, trim_idle: bool, cam
             hz = n / max(t[-1], 1e-9)
             margin = int(round(IDLE_MARGIN_S * hz))
             lo, hi = max(0, int(active[0]) - margin), min(n - 1, int(active[-1]) + margin)
+    if keep is not None:
+        kept = np.flatnonzero(valid[lo:hi + 1]) + lo
+        if kept.size < 2:
+            return kept
+        dt = np.diff(t, prepend=t[0])                 # each kept step advances the compressed clock by its own tick
+        tk = np.cumsum(dt[kept])
+        tk -= tk[0]
+        grid = np.arange(0.0, tk[-1] + 1e-9, 1.0 / fps)
+        pos = np.clip(np.searchsorted(tk, grid), 0, len(tk) - 1)
+        prev = np.clip(pos - 1, 0, len(tk) - 1)
+        pos = np.where(np.abs(tk[prev] - grid) < np.abs(tk[pos] - grid), prev, pos)
+        return kept[np.unique(pos)]
     grid = np.arange(t[lo], t[hi] + 1e-9, 1.0 / fps)
     idx = np.searchsorted(t, grid)
     idx = np.clip(idx, 0, n - 1)
@@ -158,6 +184,74 @@ def select_frames(steps: Dict[str, np.ndarray], fps: float, trim_idle: bool, cam
     idx = np.unique(idx)
     idx = idx[valid[idx]]
     return idx
+
+
+_LOG_CACHE: Dict[str, Tuple[np.ndarray, np.ndarray]] = {}
+
+
+def teleop_log_clutch(log_dir: str, t: np.ndarray, episode_id: str = "") -> np.ndarray:
+    """Clutch state (True = side grip held) of every step time ``t`` (wall clock) from the teleop CSV log of the run
+    that recorded it: the latest ``teleop_YYYYMMDD_HHMMSS.csv`` started before the episode, which must cover it
+    (the logs and the recorder share the wall clock; the join lands within one 30 Hz tick)."""
+    import csv
+    import time as _time
+    starts = []
+    for name in (os.listdir(log_dir) if os.path.isdir(log_dir) else []):
+        if name.startswith("teleop_") and name.endswith(".csv") and len(name) == len("teleop_YYYYMMDD_HHMMSS.csv"):
+            try:
+                starts.append((_time.mktime(_time.strptime(name[7:22], "%Y%m%d_%H%M%S")), os.path.join(log_dir, name)))
+            except ValueError:
+                continue
+    before = sorted(s for s in starts if s[0] <= float(t[0]) + 1.0)
+    for _, path in reversed(before[-3:]):            # the newest log started before the episode, or the one before it
+        if path not in _LOG_CACHE:
+            with open(path, newline="") as f:
+                rows = [(r["t"], r["clutch"]) for r in csv.DictReader(f) if r.get("t") and r.get("clutch") in ("0", "1")]
+            _LOG_CACHE[path] = (np.array([float(a) for a, _ in rows]), np.array([b == "1" for _, b in rows]))
+        lt, lc = _LOG_CACHE[path]
+        if lt.size and lt[0] <= t[0] + 1.0 and t[-1] <= lt[-1] + 1.0:
+            j = np.clip(np.searchsorted(lt, t), 0, lt.size - 1)
+            prev = np.clip(j - 1, 0, lt.size - 1)
+            j = np.where(np.abs(lt[prev] - t) < np.abs(lt[j] - t), prev, j)
+            return lc[j]
+    raise RuntimeError(f"{episode_id}: no clutch column in steps.npz and no teleop log in {log_dir} covers the episode "
+                       f"(needed for --trim-clutch; see --teleop-logs)")
+
+
+def clutch_keep_mask(ep: Dict[str, Any], log_dir: str) -> Tuple[np.ndarray, np.ndarray]:
+    """(clutched, keep) per recorded step: ``clutched`` from the recorder's clutch column when it has values, else from
+    the teleop log; ``keep`` = clutched, or within CLUTCH_EVENT_MARGIN_S of a gripper command (events.jsonl), or the
+    first unclutched steps of a pause while the arm is still settling toward where it resumes: the cut starts once one
+    step at the speed the arm had entering the pause bridges the gap, or the arm has stopped, whichever comes first, so
+    the cut reads as an ordinary step, not a lunge (the frozen target leads the arm by 10-30 mm at release and the arm
+    catches up during the pause)."""
+    steps = ep["steps"]
+    t = steps["t"]
+    col = steps.get("clutch")
+    if col is not None and (np.asarray(col) >= 0).any():
+        clutched = np.asarray(col) == 1
+    else:
+        clutched = teleop_log_clutch(log_dir, t, ep["meta"].get("episode_id", ep.get("dir", "")))
+    keep = clutched.copy()
+    ee = steps.get("ee_pos")
+    n = len(t)
+    if ee is not None and n > 1:
+        hz = (n - 1) / max(float(t[-1] - t[0]), 1e-9)
+        d = np.diff(np.concatenate([[0], (~clutched).astype(int), [0]]))
+        for a, b in zip(np.flatnonzero(d == 1), np.flatnonzero(d == -1)):
+            if a == 0 or b >= n:                      # the idle lead-in / tail: trim-idle's business
+                continue
+            w0 = max(0, a - int(round(0.3 * hz)))
+            v_in = np.nanmean(np.linalg.norm(np.diff(ee[w0:a + 1], axis=0), axis=1)) * hz if a > w0 else 0.0
+            bridge = max(float(v_in) / CLUTCH_CUT_FPS, CLUTCH_CUT_MIN_STEP_M)
+            gap = np.linalg.norm(ee[a:b] - ee[b], axis=1)
+            sp = np.linalg.norm(np.diff(ee[a:b + 1], axis=0), axis=1) * hz
+            settling = (gap > bridge) & (sp > CLUTCH_STILL_M_S)          # still catching up, and still moving
+            keep[a:a + (b - a if settling.all() else int(np.argmin(settling)))] = True
+    for e in ep.get("events") or []:
+        if e.get("kind") == "gripper" and e.get("t") is not None:
+            keep |= np.abs(t - float(e["t"])) <= CLUTCH_EVENT_MARGIN_S
+    return clutched, keep
 
 
 def episode_frames(ep: Dict[str, Any], idx: np.ndarray, fps: float, action_kind: str, layout: str = "openpi") -> Dict[str, np.ndarray]:
@@ -414,7 +508,8 @@ def convert(root: str, out: str, fps: float = 15.0, trim_idle: bool = False, onl
             robot_type: str = "franka_fr3_hand", use_ffmpeg: bool = False, task_override: Optional[str] = None,
             episodes: Optional[Sequence[str]] = None, verbose: bool = True, layout: str = "openpi",
             frames_mode: str = "all", min_segment_frames: int = 15, windows: Optional[str] = None,
-            window_stride: float = 0.5, window_reach: float = 2.0) -> Dict[str, Any]:
+            window_stride: float = 0.5, window_reach: float = 2.0, trim_clutch: bool = False,
+            teleop_logs: str = DEFAULT_TELEOP_LOGS) -> Dict[str, Any]:
     """``frames_mode="human"``: an episode recorded with takeovers (recorder ``control`` column) contributes only its
     human-driven segments, each at least ``min_segment_frames`` long after resampling, as separate dataset episodes
     (the correction data of the fine-tuning loop; the policy's own frames are left out, like HG-DAgger / RaC). An
@@ -462,7 +557,12 @@ def convert(root: str, out: str, fps: float = 15.0, trim_idle: bool = False, onl
         if missing:
             skipped.append((m["episode_id"], f"no camera(s) {missing}"))
             continue
-        idx = select_frames(ep["steps"], fps, trim_idle, list(cams))
+        keep = None
+        cut_steps = 0
+        if trim_clutch:
+            _, keep = clutch_keep_mask(ep, teleop_logs)
+            cut_steps = int((~keep).sum())
+        idx = select_frames(ep["steps"], fps, trim_idle, list(cams), keep=keep)
         segments = [(None, idx)]
         if frames_mode == "human" and "control" in ep["steps"]:
             segments = human_segments(ep["steps"]["control"], idx, min_segment_frames, ep.get("events"))
@@ -517,7 +617,7 @@ def convert(root: str, out: str, fps: float = 15.0, trim_idle: bool = False, onl
             if verbose:
                 what = f"{m['episode_id']}" + ("" if seg_k is None else f" {'window' if offset is not None else 'correction segment'} {seg_k} (steps {idx[0]}..{idx[-1]})")
                 print(f"[lerobot] episode {ep_i:06d} <- {what}: {n} frames at {fps:g} Hz from {m['n_steps']} steps"
-                      f"{' (idle trimmed)' if trim_idle else ''}; task {task!r}")
+                      f"{' (idle trimmed)' if trim_idle else ''}{f' ({cut_steps} unclutched steps cut)' if trim_clutch else ''}; task {task!r}")
             total_frames += n
             ep_i += 1
     if ep_i == 0:
@@ -532,7 +632,9 @@ def convert(root: str, out: str, fps: float = 15.0, trim_idle: bool = False, onl
             "features": features,
             "franka_stack": {"layout": layout, "action": action_kind, "droid_velocity_scale_rad_per_step": DROID_VELOCITY_SCALE,
                              "gripper_convention": "1 = closed (DROID); width_m = (1 - g) * 0.08", "cameras": cams,
-                             "trim_idle": trim_idle, "source_root": os.path.abspath(root), "frames": frames_mode,
+                             "trim_idle": trim_idle, "trim_clutch": trim_clutch,
+                             "clutch_event_margin_s": CLUTCH_EVENT_MARGIN_S if trim_clutch else None,
+                             "source_root": os.path.abspath(root), "frames": frames_mode,
                              "min_segment_frames": min_segment_frames if frames_mode == "human" else None,
                              "windows": os.path.basename(windows) if windows else None,
                              "window_stride_s": window_stride if windows else None, "window_reach_s": window_reach if windows else None}}
@@ -575,6 +677,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--out", required=True, help="output dataset directory (must not exist or be empty)")
     ap.add_argument("--fps", type=float, default=15.0, help="frame rate of the dataset (DROID checkpoints: 15)")
     ap.add_argument("--trim-idle", action="store_true", help="drop still frames at both ends of each episode")
+    ap.add_argument("--trim-clutch", action="store_true",
+                    help="cut the steps where the teleop grip was released (recorder clutch column, else the teleop CSV log)")
+    ap.add_argument("--teleop-logs", default=DEFAULT_TELEOP_LOGS,
+                    help="directory of teleop_*.csv logs for --trim-clutch on episodes without a clutch column (default: <repo>/logs)")
     ap.add_argument("--only-success", action="store_true", help="skip episodes not marked success=true (episodes with exclude=true in meta.json are always skipped)")
     ap.add_argument("--cameras", default=DEFAULT_CAMERAS, help="recorder camera -> dataset image name map")
     ap.add_argument("--action", choices=("droid_velocity", "joint_position"), default="droid_velocity",
@@ -600,7 +706,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 action_kind=args.action, gr00t=args.gr00t, robot_type=args.robot_type, use_ffmpeg=args.ffmpeg,
                 task_override=args.task, episodes=args.episode, layout=args.layout, frames_mode=args.frames,
                 min_segment_frames=args.min_segment_frames, windows=args.windows, window_stride=args.window_stride,
-                window_reach=args.window_reach)
+                window_reach=args.window_reach, trim_clutch=args.trim_clutch, teleop_logs=args.teleop_logs)
     except (RuntimeError, FileExistsError, ValueError) as exc:
         print(f"[lerobot] {exc}", file=sys.stderr)
         return 1

@@ -146,6 +146,7 @@ class EpisodeRecorder:
         self._lock = threading.RLock()
         self._cmd: Dict[str, Any] = {"ee_pose": None, "q": None, "gripper": None, "grasp": None, "t": None}
         self._control = CONTROL_CODES["none"]
+        self._clutch = -1                      # teleop grip state at the last servo tick: 1 clutched, 0 not, -1 unknown
         self._ep: Optional[_Episode] = None
         self._thread: Optional[threading.Thread] = None
         self._reset_pending = True           # a homing move since the last episode -> the next start is a "reset"
@@ -177,6 +178,12 @@ class EpisodeRecorder:
             self._control = code
             if changed and self._ep is not None:
                 self._ep.event("control", who=who)
+
+    def set_clutch(self, clutched: bool) -> None:
+        """Teleop's clutch (side grip) state, stamped on every step sampled until the next call: the converter cuts the
+        unclutched pauses (``--trim-clutch``). Cheap: one int under the lock."""
+        with self._lock:
+            self._clutch = 1 if clutched else 0
 
     @property
     def control(self) -> str:
@@ -272,6 +279,7 @@ class EpisodeRecorder:
         with self._lock:
             c = dict(self._cmd)
             c["control"] = self._control
+            c["clutch"] = self._clutch
         c["age"] = math.nan if c.get("t") is None else now - c["t"]
         return c
 
@@ -311,7 +319,7 @@ class _Episode:
         self.tick_ms: List[float] = []
         self.cols: Dict[str, List[Any]] = {k: [] for k in ("t", "t_robot", "q", "dq", "ee_pos", "ee_quat", "gripper_width", "f_ext",
                                                             "has_errors", "cmd_ee_pos", "cmd_ee_quat", "cmd_q", "cmd_gripper",
-                                                            "cmd_grasp", "cmd_age_s", "control")}
+                                                            "cmd_grasp", "cmd_age_s", "control", "clutch")}
         self.frame_ts: Dict[str, List[float]] = {}
         self.frame_new: Dict[str, List[bool]] = {}
         self._videos: Dict[str, _Video] = {}
@@ -364,6 +372,7 @@ class _Episode:
         c["cmd_grasp"].append(-1 if g is None else (1 if gr else 0))
         c["cmd_age_s"].append(float(cmd.get("age", math.nan)))
         c["control"].append(int(cmd.get("control", 0)))
+        c["clutch"].append(int(cmd.get("clutch", -1)))
         # cameras: every known camera gets one video frame per step; a camera without a new frame repeats its last
         for name, fr in frames.items():
             if name not in self._videos:
@@ -397,7 +406,7 @@ class _Episode:
         for k, v in self.cols.items():
             if k in ("has_errors",):
                 arrays[k] = np.asarray(v, dtype=bool)
-            elif k in ("cmd_grasp", "control"):
+            elif k in ("cmd_grasp", "control", "clutch"):
                 arrays[k] = np.asarray(v, dtype=np.int8)
             else:
                 arrays[k] = np.asarray(v, dtype=np.float64) if v else np.zeros((0,))

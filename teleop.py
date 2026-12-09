@@ -1583,6 +1583,8 @@ class Teleop:
             print(f"[teleop] get_state failed: {exc}")
             return
         self._check_robot_errors(st)
+        if self.recorder is not None:
+            self.recorder.set_clutch(self.s.clutch)     # the steps.npz clutch column (converter --trim-clutch)
         if self.logger is not None:
             self._log_row(time.time(), st)
         if self.on_tick is not None:
