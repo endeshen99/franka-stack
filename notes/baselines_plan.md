@@ -928,3 +928,28 @@ raises if the deprecated LEROBOT_HOME is set (only HF_LEROBOT_HOME).
   inference in flight and serves the newest chunk from the wall-clock row (replan every 2 steps; starvation held
   and counted). Tested end to end on the fake arm with the mock server in JPEG mode. nt-box's RTX 5060 (8 GB)
   cannot serve pi05 locally; a wired uplink would still help.
+
+### 2026-12-09 — cube_v3 overnight (A100, queue_v3.sh, 05:18-12:09 UTC)
+
+Held-out replay on cube_v3_eval (4 unseen demos: ep 0-1 marker 8a4a/1317, ep 2-3 varied ea19/ce35; 10 frames each,
+8 executed steps; displacement error in deg, direction cosine, predicted/recorded magnitude; zero-motion 2.00 deg):
+
+| run | config / step | data | disp | cos | mag |
+|---|---|---|---|---|---|
+| 3 (best so far) | pi05_franka_cube_own_g / 1999 | cube_v2 (13 demos + corr) | 1.22 | +0.81 | 0.93 |
+| v3 | pi05_franka_cube_v3 / 1000 | cube_v3 (62 demos + corr, trimmed) | 1.09 | +0.79 | 1.11 |
+| v3 | / 2000 | | 0.92 | +0.86 | 1.02 |
+| **v3** | **/ 3000** | | **0.86** | **+0.86** | **0.96** |
+| v3 | / 3999 | | 0.87 | +0.85 | 1.04 |
+| v3m | pi05_franka_cube_v3_marker / 1000 | cube_v3_marker (48 marker demos + corr) | 1.13 | +0.84 | 0.94 |
+| v3m | / 2000 | | 0.92 | +0.83 | 0.94 |
+| v3m | / 2999 | | 0.92 | +0.83 | 0.97 |
+
+Reading: v3/3000 is the checkpoint to serve (`serve_finetuned.sh pi05_franka_cube_v3 v3 3000`, with the JPEG server and
+`-p pipelined -P inner=openpi_jpeg`). It beats run 3 on every held-out demo (per episode 1.08 / 0.88 / 0.72 / 0.77 vs
+0.69 / 1.89 / 1.13 / 1.17) and is as decisive as the demos (magnitude 0.96-1.04; run 3 0.93). The curve flattens after
+3000 (3999: 0.87), so 4000 steps was enough, not too few. The marker-only run is worse than the full set on the marker
+demos themselves (ep 0/1: 1.01 / 1.02 vs 1.08 / 0.88; mean 0.92 vs 0.86): the 14 varied demos help rather than cost
+at the marker spot, so the position spread stays in. Losses: v3 1.65 -> 0.015 (step 3550), v3m 1.32 -> 0.017.
+Replay is a fit metric: the arm round decides. Logs: `$FS/queue_logs/queue_v3/` (summary.txt, results.tsv, stage and
+eval logs). Instance 9e146880 terminated by the kill switch after the copy (about 7.3 h, ~$15).
