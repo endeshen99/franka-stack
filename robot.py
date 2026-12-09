@@ -495,7 +495,7 @@ class FrankaArm:
         #: a gripper command still "in flight" after this long is treated as finished: the width poll resumes and the
         #: caller's future resolves with an error. A full 80 mm travel at 0.1 m/s takes 0.8 s; 2026-12-01 a stuck
         #: future froze the width readout at 59.7 mm while the fingers were open, and the agent gave up on the Hand.
-        self.gripper_cmd_timeout_s: float = 2.5
+        self.gripper_cmd_timeout_s: float = 1.0   # the Hand finishes a move or grasp well within a second (2026-12-09: 2.5 s kept the width stale that long after a grasp on the arm)
         self.gripper_read_count: int = 0          # network reads of the Hand width so far (teleop logs their timing)
         self.gripper_read_ms_last: float = 0.0    # duration of the most recent one [ms]
         self._servo_dynamics: float = 1.0

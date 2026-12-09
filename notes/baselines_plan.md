@@ -953,3 +953,40 @@ demos themselves (ep 0/1: 1.01 / 1.02 vs 1.08 / 0.88; mean 0.92 vs 0.86): the 14
 at the marker spot, so the position spread stays in. Losses: v3 1.65 -> 0.015 (step 3550), v3m 1.32 -> 0.017.
 Replay is a fit metric: the arm round decides. Logs: `$FS/queue_logs/queue_v3/` (summary.txt, results.tsv, stage and
 eval logs). Instance 9e146880 terminated by the kill switch after the copy (about 7.3 h, ~$15).
+
+### 2026-12-09 — v3/3000 on the arm: first success (1/5), gripper plumbing fixed
+
+Served from a Lambda A10 (`serve_finetuned.sh pi05_franka_cube_v3 v3 3000`, JPEG server), tunnel from nt-box,
+`-p pipelined -P inner=openpi_jpeg`: round trip 0.36 s warm (0.5 s mean during trials, 2.7 s on Dec 6). Shoulder camera
+re-seated against a Dec 8 reference (`cam_stream.py --overlay ep_20261208_145224_1317`): residual x -1.7 / y +0.3 px.
+Dec 3 vs Dec 8 frames differ by 2.5 / 4 px and by the table clutter (plank gone, right edge), which matches run 3 doing
+best on the Dec 3 held-out demo and worst on the Dec 8 one. Wrist camera must be the ZED Mini (`--wrist-camera zedmini`);
+the server's default is the D405, which the policy never saw.
+
+Round 1 (`cube-pick_d7a6daa1.json`, 4 trials, all n): reached and closed on the cube every time (run 3 never closed),
+then the gripper command flipped open/close 17-19 times per trial and the cube was dropped. Cause, plumbing, two parts
+(`6c964a4`): (1) `FrankaArm` sent every finger command to the Hand at once; the Hand executes them in order and cannot
+drop one, so moves piled up and kept playing after the episode; (2) the width cache is refreshed only after a command
+completes, and a superseded command never did, so the policy read an open hand (80 mm) for the whole trial while it held
+the cube, a state no demo contains. Fix: one command in flight, the newest request waits and is sent after the width is
+re-read; the pipelined wrapper snaps the gripper column to open/closed (12 of 474 steps were in-between values, which
+would part-open the fingers). Command timeout 2.5 -> 1.0 s (the franky grasp future took 1.2-6.9 s to resolve on the arm).
+
+Round 2 (`cube-pick_e0a2808a.json`, episodes `v3_3000_r2`, 5 trials): **1 success, 1 partial, 3 n = 20 %**.
+
+| trial | first close: height / off the cube mark | held | carried to | release | verdict |
+|---|---|---|---|---|---|
+| 1 (646b) | 6.6 cm / 3.3 cm (dy +2.9) | never (closed on air 24x) | - | - | n |
+| 2 (169d) | 4.4 cm / 2.3 cm | 1.1 s | dropped 26 cm from the target at the start of the lift | 11 cm | n |
+| 3 (b35d) | 4.5 cm / 1.2 cm | 7.6 s | 1.3 cm from the target mark | 20 cm up | partial |
+| 4 (a00f) | 6.1 cm / 2.6 cm | 19 s | 3.1 cm from the target mark | 7 cm up | **y** |
+| 5 (364c) | 4.7 cm / 3.8 cm (dy +2.7) | never (closed on air 13x) | - | - | n |
+
+Reading: the policy knows the task end to end now: it reaches, grasps (3 of 5), carries 27 cm to the right spot (within
+1-3 cm, twice) and opens there. Two precision failures remain, both the policy's: (a) the first close lands 1-4 cm off
+the cube, biased to the robot's left (dy +2-3 cm) and 1-3 cm too high, so two trials closed on air and chattered; (b) it
+opens too high over the target (20 cm, 7 cm) instead of setting the cube down. Still flips open/close while off target
+(5-49 per trial). Also seen: the homing move after a trial ended in a reflex twice (velocity/acceleration discontinuity,
+recovered): the home motion starts while the last servo target is still being tracked.
+Next: a correction round on exactly these two states (hand over the cube, hand over the target) with the Quest, which
+the data pipeline already supports (`--takeover quest`, `--frames human`), and more demos; sim eval of v3/3000 below.
