@@ -1,7 +1,7 @@
 """Convert recorded episodes (recorder.py layout) into a LeRobot v2.1 dataset for openpi / GR00T fine-tuning.
 
     .venv312/bin/python scripts/episodes_to_lerobot.py data/episodes --out data/lerobot/pour_over \
-        [--fps 15] [--trim-idle] [--trim-clutch] [--only-success] [--action droid_velocity|joint_position] [--gr00t]
+        [--fps 15] [--trim-idle] [--trim-clutch] [--trim-still] [--only-success] [--action droid_velocity|joint_position] [--gr00t]
         [--windows data/phases/cube_v1.json [--window-stride 0.5] [--window-reach 2.0]]
 
 Output (LeRobot ``codebase_version`` v2.1, the format openpi's pinned lerobot and Isaac-GR00T read)::
@@ -33,6 +33,14 @@ still until the next latch: about 13 % of the frames of the cube demos, as stop-
 within 0.3 s of a gripper command are kept even if unclutched. The clutch state comes from the recorder's ``clutch``
 column (teleop stamps it every servo tick), or for older episodes from the matching ``logs/teleop_*.csv`` row
 (``--teleop-logs``); the kept steps are resampled on their own compressed time axis, so the cut leaves no gap.
+ ``--trim-still`` cuts the remaining standstills: runs of at least 0.33 s with the
+end effector under 10 mm/s (clutched hovers, mostly aligning over the cube), except within 0.5 s of a gripper command
+(the dwell to close or open stays).
+
+Video glitches (always on): the ZED streams occasionally deliver one shifted or row-streaked frame (about 1 in 1000);
+such a frame, which differs strongly from both neighbours while they agree, is replaced by the previous good frame
+in the dataset video. An episode whose camera jumped abruptly on more than 2 % of its frames had a garbled stream
+(the failing wrist link of 2026-12-08 delivered garbage before it dropped) and is skipped with a reason.
 
 Videos are re-encoded with OpenCV (mp4v, the only MP4 encoder available on nt-box); transcode to H.264 / AV1 with
 ffmpeg on the training box if the loader wants it (``--ffmpeg`` does that here when ffmpeg is on the PATH).
@@ -66,7 +74,8 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from recorder import CONTROL_CODES, CONTROL_NAMES, CORRECTION_CODES, list_episodes, load_episode, read_video  # noqa: E402
+from recorder import (ABRUPT_FRAME_DIFF, CONTROL_CODES, CONTROL_NAMES, CORRECTION_CODES, frame_signature,  # noqa: E402
+                      list_episodes, load_episode, read_video, stream_garbled)
 
 CODEBASE_VERSION = "v2.1"
 CHUNK_SIZE = 1000
@@ -79,6 +88,9 @@ CLUTCH_EVENT_MARGIN_S = 0.3          # unclutched steps this close to a gripper 
 CLUTCH_CUT_FPS = 15.0                # the cut across a pause may be at most one step at this rate at the entering speed ...
 CLUTCH_CUT_MIN_STEP_M = 0.003        # ... and never less than this (the arm was already slow when the grip was released)
 CLUTCH_STILL_M_S = 0.01              # below this end-effector speed a pause step is a standstill: cut from there at the latest
+STILL_M_S = 0.01                     # --trim-still: end-effector speed (smoothed over 0.15 s) below which the arm stands still ...
+STILL_MIN_S = 0.33                   # ... for at least this long to be cut ...
+STILL_EVENT_MARGIN_S = 0.5           # ... unless within this of a gripper command (the dwell around a grasp / release stays)
 DEFAULT_TELEOP_LOGS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "logs")
 JOINT_NAMES = [f"joint_{i}" for i in range(1, 8)]
 CART_NAMES = ["x", "y", "z", "rx", "ry", "rz"]
@@ -254,6 +266,35 @@ def clutch_keep_mask(ep: Dict[str, Any], log_dir: str) -> Tuple[np.ndarray, np.n
     return clutched, keep
 
 
+def still_keep_mask(ep: Dict[str, Any]) -> np.ndarray:
+    """Per recorded step: False inside a standstill of at least STILL_MIN_S (end-effector speed below STILL_M_S) that is
+    not within STILL_EVENT_MARGIN_S of a gripper command and not at either end of the episode (trim-idle's business).
+    The arm does not move across such a cut, so the dataset stays continuous."""
+    steps = ep["steps"]
+    t = steps["t"]
+    ee = steps.get("ee_pos")
+    n = len(t)
+    keep = np.ones(n, dtype=bool)
+    if ee is None or n < 3:
+        return keep
+    hz = (n - 1) / max(float(t[-1] - t[0]), 1e-9)
+    sp = np.linalg.norm(np.diff(ee, axis=0), axis=1) * hz
+    sp = np.append(sp, sp[-1])
+    k = max(1, int(round(0.15 * hz)))
+    sp = np.convolve(np.nan_to_num(sp, nan=1.0), np.ones(k) / k, mode="same")
+    still = sp < STILL_M_S
+    for e in ep.get("events") or []:
+        if e.get("kind") == "gripper" and e.get("t") is not None:
+            still &= ~(np.abs(t - float(e["t"])) <= STILL_EVENT_MARGIN_S)
+    d = np.diff(np.concatenate([[0], still.astype(int), [0]]))
+    for a, b in zip(np.flatnonzero(d == 1), np.flatnonzero(d == -1)):
+        if a == 0 or b >= n:
+            continue
+        if t[b - 1] - t[a] >= STILL_MIN_S:
+            keep[a:b] = False
+    return keep
+
+
 def episode_frames(ep: Dict[str, Any], idx: np.ndarray, fps: float, action_kind: str, layout: str = "openpi") -> Dict[str, np.ndarray]:
     """Per-frame feature arrays (N x dim) for the selected steps."""
     s = ep["steps"]
@@ -331,10 +372,54 @@ def decoded_frames(src_avi: str, idx: np.ndarray) -> List[np.ndarray]:
         raise RuntimeError(f"{src_avi}: wanted {len(wanted)} frames, the video has fewer") from None
 
 
-def write_video(src_avi: str, idx: np.ndarray, dst_mp4: str, fps: float, use_ffmpeg: bool) -> Tuple[int, int, int]:
-    """Pick frames ``idx`` of the recorded AVI into an MP4 at ``fps``; returns (n_frames, width, height)."""
+_GLITCH_CACHE: Dict[str, Tuple[set, int, int]] = {}
+
+
+def video_glitches(src_avi: str) -> Tuple[set, int, int]:
+    """(isolated glitch frames, abrupt frame changes, frame count) of a recorded video: a frame-to-frame jump above
+    ABRUPT_FRAME_DIFF is abrupt; one or two frames with a jump on both sides are an isolated glitch (replaceable) when
+    their neighbours agree with each other, or when the stream runs smoothly right after them (a glitch at the end of
+    a stall: the scene moved on while the frames were stale, so the neighbours cannot agree); many abrupt frames mean a garbled stream (recorder.stream_garbled)."""
+    if src_avi in _GLITCH_CACHE:
+        return _GLITCH_CACHE[src_avi]
+    sigs = [frame_signature(f) for f in read_video(src_avi)]
+    n = len(sigs)
+    d = np.zeros(n)
+    for k in range(1, n):
+        d[k] = float(np.abs(sigs[k] - sigs[k - 1]).mean())
+    bad = set()
+    for k in range(1, n - 1):                        # a glitch of one or two frames between frames that agree
+        for length in (1, 2):
+            j = k + length                            # first frame after the glitch
+            if j < n and d[k] > ABRUPT_FRAME_DIFF and d[j] > ABRUPT_FRAME_DIFF and (
+                    float(np.abs(sigs[j] - sigs[k - 1]).mean()) < 0.4 * min(d[k], d[j])      # the neighbours agree, or
+                    or (j + 1 < n and d[j + 1] < 0.5 * ABRUPT_FRAME_DIFF)):                 # the stream settles right after
+                bad.update(range(k, j))
+                break
+    _GLITCH_CACHE[src_avi] = (bad, int((d > ABRUPT_FRAME_DIFF).sum()), n)
+    return _GLITCH_CACHE[src_avi]
+
+
+def glitch_free_index(i: int, bad: set, n: int) -> int:
+    """The nearest earlier frame that is not a glitch (else the nearest later one)."""
+    j = i
+    while j in bad and j > 0:
+        j -= 1
+    while j in bad and j < n - 1:
+        j += 1
+    return j
+
+
+def write_video(src_avi: str, idx: np.ndarray, dst_mp4: str, fps: float, use_ffmpeg: bool,
+                bad: Optional[set] = None) -> Tuple[int, int, int]:
+    """Pick frames ``idx`` of the recorded AVI into an MP4 at ``fps``; returns (n_frames, width, height). Frames in
+    ``bad`` (video_glitches) are replaced by the nearest good one."""
     import cv2
-    frames = decoded_frames(src_avi, np.unique(np.asarray(idx, dtype=int)))
+    picks = np.unique(np.asarray(idx, dtype=int))
+    if bad:
+        n_src = video_glitches(src_avi)[2]
+        picks = np.array([glitch_free_index(int(i), bad, n_src) for i in picks])
+    frames = decoded_frames(src_avi, picks)
     h, w = frames[0].shape[:2]
     os.makedirs(os.path.dirname(dst_mp4), exist_ok=True)
     if use_ffmpeg and shutil.which("ffmpeg"):
@@ -509,7 +594,7 @@ def convert(root: str, out: str, fps: float = 15.0, trim_idle: bool = False, onl
             episodes: Optional[Sequence[str]] = None, verbose: bool = True, layout: str = "openpi",
             frames_mode: str = "all", min_segment_frames: int = 15, windows: Optional[str] = None,
             window_stride: float = 0.5, window_reach: float = 2.0, trim_clutch: bool = False,
-            teleop_logs: str = DEFAULT_TELEOP_LOGS) -> Dict[str, Any]:
+            teleop_logs: str = DEFAULT_TELEOP_LOGS, trim_still: bool = False) -> Dict[str, Any]:
     """``frames_mode="human"``: an episode recorded with takeovers (recorder ``control`` column) contributes only its
     human-driven segments, each at least ``min_segment_frames`` long after resampling, as separate dataset episodes
     (the correction data of the fine-tuning loop; the policy's own frames are left out, like HG-DAgger / RaC). An
@@ -540,6 +625,7 @@ def convert(root: str, out: str, fps: float = 15.0, trim_idle: bool = False, onl
     tasks: Dict[str, int] = {}
     ep_rows, stats_rows = [], []
     total_frames = 0
+    glitch_frames_replaced = 0
     ep_i = 0
     sizes: Dict[str, Tuple[int, int]] = {}
     codec = "mpeg4"
@@ -557,10 +643,24 @@ def convert(root: str, out: str, fps: float = 15.0, trim_idle: bool = False, onl
         if missing:
             skipped.append((m["episode_id"], f"no camera(s) {missing}"))
             continue
+        glitches: Dict[str, set] = {}
+        garbled = []
+        for rec_name in cams:
+            bad, abrupt, n_src = video_glitches(os.path.join(p, m["cameras"][rec_name]["file"]))
+            glitches[rec_name] = bad
+            if stream_garbled(abrupt, n_src):
+                garbled.append(f"{rec_name} jumped abruptly on {abrupt} of {n_src} frames")
+        if garbled:
+            skipped.append((m["episode_id"], "garbled video: " + "; ".join(garbled)))
+            continue
         keep = None
         cut_steps = 0
         if trim_clutch:
             _, keep = clutch_keep_mask(ep, teleop_logs)
+        if trim_still:
+            ks = still_keep_mask(ep)
+            keep = ks if keep is None else (keep & ks)
+        if keep is not None:
             cut_steps = int((~keep).sum())
         idx = select_frames(ep["steps"], fps, trim_idle, list(cams), keep=keep)
         segments = [(None, idx)]
@@ -590,8 +690,9 @@ def convert(root: str, out: str, fps: float = 15.0, trim_idle: bool = False, onl
             for rec_name, out_name in cams.items():
                 src = os.path.join(p, m["cameras"][rec_name]["file"])
                 dst = os.path.join(out, "videos", f"chunk-{chunk:03d}", f"observation.images.{out_name}", f"episode_{ep_i:06d}.mp4")
-                nf, w, h, codec = write_video(src, idx, dst, fps, use_ffmpeg)
+                nf, w, h, codec = write_video(src, idx, dst, fps, use_ffmpeg, bad=glitches.get(rec_name))
                 sizes.setdefault(rec_name, (w, h))
+                glitch_frames_replaced += int(sum(1 for i in idx if int(i) in glitches.get(rec_name, ())))
             ints = {"frame_index": np.arange(n), "episode_index": np.full(n, ep_i), "index": np.arange(total_frames, total_frames + n),
                     "task_index": np.full(n, tasks[task])}
             if layout == "gr00t-droid":
@@ -617,7 +718,7 @@ def convert(root: str, out: str, fps: float = 15.0, trim_idle: bool = False, onl
             if verbose:
                 what = f"{m['episode_id']}" + ("" if seg_k is None else f" {'window' if offset is not None else 'correction segment'} {seg_k} (steps {idx[0]}..{idx[-1]})")
                 print(f"[lerobot] episode {ep_i:06d} <- {what}: {n} frames at {fps:g} Hz from {m['n_steps']} steps"
-                      f"{' (idle trimmed)' if trim_idle else ''}{f' ({cut_steps} unclutched steps cut)' if trim_clutch else ''}; task {task!r}")
+                      f"{' (idle trimmed)' if trim_idle else ''}{f' ({cut_steps} unclutched/still steps cut)' if keep is not None else ''}; task {task!r}")
             total_frames += n
             ep_i += 1
     if ep_i == 0:
@@ -632,7 +733,8 @@ def convert(root: str, out: str, fps: float = 15.0, trim_idle: bool = False, onl
             "features": features,
             "franka_stack": {"layout": layout, "action": action_kind, "droid_velocity_scale_rad_per_step": DROID_VELOCITY_SCALE,
                              "gripper_convention": "1 = closed (DROID); width_m = (1 - g) * 0.08", "cameras": cams,
-                             "trim_idle": trim_idle, "trim_clutch": trim_clutch,
+                             "trim_idle": trim_idle, "trim_clutch": trim_clutch, "trim_still": trim_still,
+                             "glitch_frames_replaced": glitch_frames_replaced,
                              "clutch_event_margin_s": CLUTCH_EVENT_MARGIN_S if trim_clutch else None,
                              "source_root": os.path.abspath(root), "frames": frames_mode,
                              "min_segment_frames": min_segment_frames if frames_mode == "human" else None,
@@ -664,6 +766,7 @@ def convert(root: str, out: str, fps: float = 15.0, trim_idle: bool = False, onl
         with open(os.path.join(out, "meta", "modality.json"), "w") as f:
             json.dump(modality, f, indent=1)
     summary = {"out": os.path.abspath(out), "episodes": ep_i, "frames": total_frames, "fps": fps, "tasks": list(tasks),
+               "glitch_frames_replaced": glitch_frames_replaced,
                "cameras": {k: list(v) for k, v in sizes.items()}, "codec": codec, "skipped": skipped}
     if verbose:
         print(f"[lerobot] wrote {ep_i} episodes / {total_frames} frames at {fps:g} Hz -> {out} (videos {codec})"
@@ -679,6 +782,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--trim-idle", action="store_true", help="drop still frames at both ends of each episode")
     ap.add_argument("--trim-clutch", action="store_true",
                     help="cut the steps where the teleop grip was released (recorder clutch column, else the teleop CSV log)")
+    ap.add_argument("--trim-still", action="store_true",
+                    help="cut standstills of 0.33 s or more inside an episode (end effector under 10 mm/s), except around gripper commands")
     ap.add_argument("--teleop-logs", default=DEFAULT_TELEOP_LOGS,
                     help="directory of teleop_*.csv logs for --trim-clutch on episodes without a clutch column (default: <repo>/logs)")
     ap.add_argument("--only-success", action="store_true", help="skip episodes not marked success=true (episodes with exclude=true in meta.json are always skipped)")
@@ -706,7 +811,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                 action_kind=args.action, gr00t=args.gr00t, robot_type=args.robot_type, use_ffmpeg=args.ffmpeg,
                 task_override=args.task, episodes=args.episode, layout=args.layout, frames_mode=args.frames,
                 min_segment_frames=args.min_segment_frames, windows=args.windows, window_stride=args.window_stride,
-                window_reach=args.window_reach, trim_clutch=args.trim_clutch, teleop_logs=args.teleop_logs)
+                window_reach=args.window_reach, trim_clutch=args.trim_clutch, teleop_logs=args.teleop_logs,
+                trim_still=args.trim_still)
     except (RuntimeError, FileExistsError, ValueError) as exc:
         print(f"[lerobot] {exc}", file=sys.stderr)
         return 1

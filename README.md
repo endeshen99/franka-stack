@@ -330,6 +330,7 @@ frame per step. `.venv/bin/python recorder.py [root]` lists what is recorded.
 .venv312/bin/python scripts/episodes_to_lerobot.py data/episodes --out data/lerobot/cube --fps 15 --trim-idle --only-success --gr00t
 # ... and with the operator's clutch pauses cut out (recorder clutch column, else the run's logs/teleop_*.csv; keep that dir)
 .venv312/bin/python scripts/episodes_to_lerobot.py data/episodes --out data/lerobot/cube_nc --fps 15 --trim-idle --trim-clutch --only-success
+# --trim-still additionally cuts clutched standstills >= 0.33 s (not around gripper commands); glitch frames are always repaired
 ```
 
 **Takeover (correction data for the fine-tuning loop).** `robot_server.py --takeover quest` reads the Quest right

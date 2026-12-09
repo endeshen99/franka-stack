@@ -356,3 +356,91 @@ def test_trim_clutch_cuts_the_unclutched_pauses_from_the_column_or_the_teleop_lo
     assert s_log["frames"] == s_cut["frames"]
     with pytest.raises(RuntimeError, match="no teleop log"):
         L.convert(str(tmp_path / "eps"), str(tmp_path / "cut-nolog"), fps=15.0, trim_clutch=True, teleop_logs=str(tmp_path / "no-logs"), verbose=False)
+
+
+def _synthetic_avi(path, n=40, glitch_at=(10,), garbled_from=None, seed=0, stall=()):
+    import cv2
+    rng = np.random.default_rng(seed)
+    vw = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*"MJPG"), 30.0, (160, 120))
+    base = np.linspace(0, 255, 160, dtype=np.float32)[None, :].repeat(120, 0)
+    for k in range(n):
+        if k in glitch_at or (garbled_from is not None and k >= garbled_from):
+            f = rng.integers(0, 255, (120, 160, 3), dtype=np.uint8)
+        else:
+            kk = min(stall) - 1 if k in stall else k                    # a stall repeats the frame before it
+            f = np.clip(np.roll(base, 3 * kk, axis=1), 0, 255).astype(np.uint8)[:, :, None].repeat(3, 2)
+        vw.write(f)
+    vw.release()
+
+
+def test_video_glitches_finds_isolated_frames_and_garbled_streams(tmp_path):
+    from scripts import episodes_to_lerobot as L
+    ok = str(tmp_path / "ok.avi")
+    _synthetic_avi(ok, glitch_at=(10, 20, 21))          # a one-frame and a two-frame glitch
+    bad, abrupt, n = L.video_glitches(ok)
+    assert n == 40 and bad == {10, 20, 21} and abrupt == 5, (bad, abrupt)
+    assert L.glitch_free_index(10, bad, n) == 9 and L.glitch_free_index(11, bad, n) == 11 and L.glitch_free_index(21, bad, n) == 19
+    assert not R.stream_garbled(abrupt, n), "two jumps in 40 frames is a glitch, not a garbled stream"
+    garbled = str(tmp_path / "garbled.avi")
+    _synthetic_avi(garbled, glitch_at=(), garbled_from=25)
+    bad2, abrupt2, n2 = L.video_glitches(garbled)
+    assert abrupt2 >= 12 and R.stream_garbled(abrupt2, n2), "noise frames keep jumping: a garbled stream"
+    stalled = str(tmp_path / "stalled.avi")                 # 2026-12-08 acd9: stale frames, two garbled ones, then the scene moved on
+    _synthetic_avi(stalled, glitch_at=(30, 31), stall=(22, 23, 24, 25, 26, 27, 28, 29))
+    bad3, abrupt3, n3 = L.video_glitches(stalled)
+    assert {30, 31} <= bad3 and not R.stream_garbled(abrupt3, n3), (bad3, abrupt3)
+
+
+def test_recorder_counts_abrupt_frames_and_teleop_warns(tmp_path):
+    robot = FakeRobot(verbose=False).connect()
+    src = R.frames_from_cameras(Cameras(dry_run=True))
+    calls = {"n": 0}
+
+    def glitchy():
+        out = src()
+        calls["n"] += 1
+        if calls["n"] == 5 and "wrist" in out:
+            fr = dict(out["wrist"])
+            fr["rgb"] = np.random.default_rng(1).integers(0, 255, fr["rgb"].shape, dtype=np.uint8)
+            out["wrist"] = fr
+        return out
+    rec = R.EpisodeRecorder(str(tmp_path / "eps"), robot=robot, frame_source=glitchy, hz=60.0, backend="fake", verbose=False)
+    rec.start("pick", start_state="reset")
+    _drive(robot, rec, n=20)
+    s = rec.stop(success=True)
+    assert s["abrupt_frames"]["wrist"] == 2 and s["abrupt_frames"]["shoulder"] == 0, s["abrupt_frames"]
+    m = R.load_episode(s["dir"])["meta"]
+    assert m["abrupt_frames"] == s["abrupt_frames"]
+    import types
+    stub = types.SimpleNamespace(episodes=[1], root=str(tmp_path / "eps"))
+    quiet = dict(s)
+    assert "CAMERA GARBLED" not in T._saved_block(stub, quiet)
+    loud = dict(s, abrupt_frames={"wrist": 40, "shoulder": 0}, n_steps=700)
+    out = T._saved_block(stub, loud)
+    assert "CAMERA GARBLED" in out and "wrist jumped abruptly on 40 frames" in out
+
+
+@pytest.mark.skipif(not HAVE_PYARROW, reason="pyarrow not installed")
+def test_trim_still_cuts_clutched_standstills_but_keeps_the_gripper_dwell(tmp_path):
+    from scripts import episodes_to_lerobot as L
+    robot, rec = _fake_recorder(tmp_path, hz=60.0)
+    rec.start("pick up the red cube", start_state="reset")
+    rec.set_clutch(True)
+    _drive(robot, rec, n=24, grasp_at=99)
+    time.sleep(0.6)                                      # clutched hover: nothing commanded, arm still
+    _drive(robot, rec, n=30, grasp_at=28)                # the grasp 0.47 s later: its dwell must survive
+    time.sleep(0.3)
+    rec.stop(success=True)
+    ep = R.load_episode(rec.episodes[-1]["dir"])
+    keep = L.still_keep_mask(ep)
+    t = ep["steps"]["t"]
+    cut = np.flatnonzero(~keep)
+    assert cut.size >= 15, "the 0.6 s hover is cut"
+    assert t[cut[-1]] - t[cut[0]] >= 0.3
+    g = [e["t"] for e in ep["events"] if e["kind"] == "gripper"][0]
+    assert np.all(np.abs(t[cut] - g) > 0.5), "nothing within 0.5 s of the gripper command is cut"
+    s_all = L.convert(str(tmp_path / "eps"), str(tmp_path / "all"), fps=15.0, verbose=False)
+    s_still = L.convert(str(tmp_path / "eps"), str(tmp_path / "still"), fps=15.0, trim_still=True, verbose=False)
+    assert 0 < s_still["frames"] < s_all["frames"]
+    info = json.load(open(os.path.join(str(tmp_path / "still"), "meta", "info.json")))
+    assert info["franka_stack"]["trim_still"] is True and info["franka_stack"]["glitch_frames_replaced"] == 0

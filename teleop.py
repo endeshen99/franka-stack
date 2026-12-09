@@ -1869,6 +1869,12 @@ def _saved_block(rec, s: Dict) -> str:
     n_session = len(rec.episodes)
     lines = ["[record] " + _summary_line(s),
              f"[record] ======== #{n_session} this session; {count_usable_episodes(rec.root)} usable successes on disk ========"]
+    from recorder import stream_garbled
+    garbled = {c: k for c, k in (s.get("abrupt_frames") or {}).items() if stream_garbled(k, int(s.get("n_steps") or 0))}
+    if garbled:
+        lines.append("[record] !!!!!!!! CAMERA GARBLED: " + ", ".join(f"{c} jumped abruptly on {k} frames" for c, k in garbled.items())
+                     + " -- the stream delivered shifted / row-streaked frames (a failing USB link delivers garbage before it drops);"
+                       " the converter skips such an episode; re-seat the camera cable and consider 'x'-ing / excluding it !!!!!!!!")
     stale = {c: r for c, r in (s.get("fresh_frame_ratio") or {}).items() if r < STALE_CAMERA_RATIO}
     if stale:
         lines.append("[record] !!!!!!!! CAMERA STALE: " + ", ".join(f"{c} delivered new frames on only {r:.0%} of steps" for c, r in stale.items())

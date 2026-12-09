@@ -58,6 +58,19 @@ DEFAULT_RECORD_SIZES: Dict[str, Tuple[int, int]] = {"shoulder": (640, 360), "wri
 REAL_CAMERA_MAP = {"zed_left": "shoulder", "realsense": "wrist", "zed_mini": "wrist"}
 START_STATES = ("reset", "continued")
 VIDEO_FOURCC = "MJPG"
+ABRUPT_FRAME_DIFF = 25.0       # mean |gray difference| (0-255, 1/4-res) between consecutive new frames above which the frame
+                               # is a glitch, not motion (2026-12-08: ZED frames arrive shifted or row-streaked over a bad link)
+GARBLED_ABRUPT_SHARE = 0.02    # abrupt frames above this share of the steps AND at least GARBLED_MIN_ABRUPT of them: the
+GARBLED_MIN_ABRUPT = 12        # stream was garbled, not a one-off (clean cube demos: 0-8 abrupt frames; garbled: 37-103)
+
+
+def stream_garbled(abrupt: int, n_frames: int) -> bool:
+    return abrupt >= GARBLED_MIN_ABRUPT and abrupt > GARBLED_ABRUPT_SHARE * max(int(n_frames), 1)
+
+
+def frame_signature(rgb: np.ndarray) -> np.ndarray:
+    """Quarter-resolution gray image (float32) for cheap frame-to-frame comparison."""
+    return np.asarray(rgb, dtype=np.float32)[::4, ::4].mean(axis=2)
 VIDEO_EXT = ".avi"
 
 FrameSource = Callable[[], Dict[str, Dict[str, Any]]]   # -> {camera: {"rgb": HxWx3 uint8, "timestamp": float}}
@@ -325,6 +338,8 @@ class _Episode:
         self._videos: Dict[str, _Video] = {}
         self._last_ts: Dict[str, float] = {}
         self._last_rgb: Dict[str, np.ndarray] = {}
+        self._last_sig: Dict[str, np.ndarray] = {}
+        self.abrupt: Dict[str, int] = {}            # per camera: new frames that jumped (glitch / garbled stream)
         self._events = open(os.path.join(self.dir, "events.jsonl"), "w")
         self._ev_lock = threading.Lock()
         self.errors_seen: List[str] = []
@@ -384,6 +399,12 @@ class _Episode:
                                                                "fourcc": VIDEO_FOURCC}
             ts = float(fr.get("timestamp", now))
             new = ts != self._last_ts.get(name)
+            if new:
+                sig = frame_signature(fr["rgb"])
+                prev = self._last_sig.get(name)
+                if prev is not None and prev.shape == sig.shape and float(np.abs(sig - prev).mean()) > ABRUPT_FRAME_DIFF:
+                    self.abrupt[name] = self.abrupt.get(name, 0) + 1
+                self._last_sig[name] = sig
             self._last_ts[name], self._last_rgb[name] = ts, fr["rgb"]
             self.frame_ts[name].append(ts)
             self.frame_new[name].append(new)
@@ -420,6 +441,7 @@ class _Episode:
             "effective_hz": round(self.n / max(t_end - self.t0, 1e-9), 2), "late_ticks": self.late,
             "tick_ms": {"mean": round(float(tick.mean()), 2), "max": round(float(tick.max()), 2)},
             "fresh_frame_ratio": {name: round(float(np.mean(self.frame_new[name])), 3) if self.n else 0.0 for name in self._videos},
+            "abrupt_frames": {name: int(self.abrupt.get(name, 0)) for name in self._videos},
             "robot_errors": self.errors_seen,
             "control_codes": CONTROL_CODES, "interventions": control_segments(arrays["control"], CORRECTION_CODES),
         })
@@ -432,7 +454,7 @@ class _Episode:
         return {"episode_id": self.id, "dir": self.dir, "n_steps": self.n, "seconds": self.meta["seconds"], "success": success,
                 "task": self.meta["task"], "subtask": self.meta.get("subtask"), "start_state": self.meta["start_state"],
                 "cameras": sorted(self._videos), "late_ticks": self.late,
-                "fresh_frame_ratio": self.meta.get("fresh_frame_ratio", {})}
+                "fresh_frame_ratio": self.meta.get("fresh_frame_ratio", {}), "abrupt_frames": self.meta.get("abrupt_frames", {})}
 
     def delete(self) -> None:
         import shutil
