@@ -465,6 +465,23 @@ VrApi (Mobile SDK 1.50) build that users on Quest 3 reported as broken (rail-ber
 same APK to apply, but it is untested. The original VrApi APK is at
 `third_party/oculus_reader_rail_berkeley/oculus_reader/APK/teleop-debug.apk` (fetched from LFS).
 
+### Scanning objects with the wrist camera (`scripts/scan_object.py`)
+
+A table-top object -> RGB-D sweep with the wrist camera through the robot server (`rgbd` op) -> point cloud in the
+base frame -> first primitive fit (box / cylinder / sphere) -> scores against the captured views for an agent to
+refine (`real2sim/SCAN_AGENT.md`) -> `sim/assets/<name>/<name>.xml` plus a drop/tilt check; `pose` gives the object
+pose from one view once the shape is known. Library: `real2sim/scan_pipeline.py`; notes and the station acceptance
+test: `notes/scan_pipeline.md`. Against a sim server (`--backend sim`) it needs no hardware:
+
+```bash
+MUJOCO_GL=egl .venv/bin/python scripts/scan_object.py place --object red_cube --centre 0.4717 -0.084
+MUJOCO_GL=egl .venv/bin/python scripts/scan_object.py capture --name cube --centre 0.4717 -0.084 --noise
+MUJOCO_GL=egl .venv/bin/python scripts/scan_object.py fuse --name cube && .venv/bin/python scripts/scan_object.py fit --name cube
+MUJOCO_GL=egl .venv/bin/python scripts/scan_object.py score --name cube && .venv/bin/python scripts/scan_object.py emit --name cube --mass-g 30
+```
+
+`capture` and `pose` move or read the real arm: station only, `--robot-run`, E-stop in hand.
+
 ## Simulation (MuJoCo, no hardware)
 
 `sim/sim_robot.py` implements the `FrankaArm` interface on top of MuJoCo, so anything that runs on

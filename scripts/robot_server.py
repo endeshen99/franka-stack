@@ -357,6 +357,68 @@ class GuardedRobot:
                                                "rectified": bool(getattr(cam, "rectified", True)), "served": (w, h)}
         return out
 
+    def rgbd(self, camera: str, noise: bool = False) -> Dict[str, Any]:
+        """One RGB-D frame of ``camera`` at its native size with the camera model: ``rgb`` (PNG, base64), ``depth``
+        (16-bit PNG in mm, base64, 0 = invalid), ``K`` (3x3), ``T_cam_base`` (4x4, camera -> base, OpenCV axes),
+        ``ee_pose``, ``q``, ``ts``.  The scan pipeline (scripts/scan_object.py) fuses these in the base frame.
+        Sim: rendered from the live state (``noise`` applies sim/depth_noise.py).  Real: the camera's latest image
+        and SDK depth, the pose from the calibration (wrist: the EE pose at capture through T_ee_cam)."""
+        import cv2
+        with self._lock:
+            s = self._state_raw()
+            ee_pose = np.asarray(s["ee_pose"], dtype=float)
+            q = np.asarray(s["q"], dtype=float).tolist()
+            if self.sim:
+                if camera not in self.sim_camera_names:
+                    raise ValueError(f"unknown camera {camera!r}; have {self.sim_camera_names}")
+                d = self.robot.get_rgbd(camera, noise=bool(noise))
+                rgb, depth, K, T_base_cam, ts = d["rgb"], d["depth"], d["K"], d["T_cam_base"], time.time()
+            else:
+                if self.cameras is None:
+                    raise ValueError("no cameras on this server")
+                src = self.real_camera_map.get(camera)
+                with self._cam_lock:
+                    raw = self.cameras.get_frames()
+                if src is None or src not in raw:
+                    raise ValueError(f"camera {camera!r} is not open; have {list(self.camera_names())}")
+                rgb = np.asarray(raw[src]["rgb"])
+                ts = float(raw[src]["timestamp"])
+                cam = self.cameras.cams.get(src)
+                depth = getattr(cam, "last_depth", None)
+                if depth is None:
+                    raise ValueError(f"camera {camera!r} has no depth (opened without the SDK?)")
+                depth = np.array(depth, dtype=np.float32, copy=True)
+                depth[~np.isfinite(depth) | (depth <= 0.0)] = np.nan
+                nh, nw = rgb.shape[:2]
+                if depth.shape[:2] != (nh, nw):
+                    raise ValueError(f"camera {camera!r}: depth {depth.shape[1]}x{depth.shape[0]} is not on the image grid {nw}x{nh}")
+                intr = getattr(cam, "intrinsics", None)
+                if intr and intr.get("width") == nw and intr.get("height") == nh:
+                    K = np.array([[intr["fx"], 0.0, intr["ppx"]], [0.0, intr["fy"], intr["ppy"]], [0.0, 0.0, 1.0]])
+                elif camera == "shoulder":
+                    K = ext.shoulder_K((nw, nh))
+                else:
+                    K = ext.wrist_K((nw, nh), self.calibration.get("raw"),
+                                    serial=self.calibration.get("wrist_serial", ext.WRIST_SERIAL))
+                if camera == "shoulder":
+                    T_base_cam = self.calibration.get("T_base_cam")
+                else:
+                    T_ee_cam = self.calibration.get("T_ee_cam")
+                    T_base_cam = None if T_ee_cam is None else ee_pose @ T_ee_cam
+                if T_base_cam is None or K is None:
+                    raise ValueError(f"camera {camera!r} is not calibrated (real2sim/calibration.json)")
+        ok, png = cv2.imencode(".png", cv2.cvtColor(np.ascontiguousarray(rgb, dtype=np.uint8), cv2.COLOR_RGB2BGR))
+        mm = np.where(np.isfinite(depth), np.clip(depth * 1000.0, 0, 65535), 0).astype(np.uint16)
+        ok2, dpng = cv2.imencode(".png", mm)
+        if not (ok and ok2):
+            raise RuntimeError("PNG encoding failed")
+        return {"camera": camera, "width": int(rgb.shape[1]), "height": int(rgb.shape[0]), "ts": float(ts),
+                "rgb_png": base64.b64encode(png.tobytes()).decode("ascii"),
+                "depth_png_mm": base64.b64encode(dpng.tobytes()).decode("ascii"),
+                "K": np.asarray(K, dtype=float).tolist(), "T_cam_base": np.asarray(T_base_cam, dtype=float).tolist(),
+                "ee_pose": ee_pose.tolist(), "q": q,
+                "valid_fraction": float(np.isfinite(depth).mean())}
+
     def locate(self, camera: str, u: float, v: float, width: int, height: int) -> Dict[str, Any]:
         """Pointing: pixel (u, v) of the LAST frame served from ``camera`` at ``width`` x ``height`` -> base point.
 
@@ -743,7 +805,7 @@ class GuardedRobot:
               "servo_joints": self.servo_joints, "gripper": self.gripper, "home": self.home, "stop": self.stop,
               "recover": self.recover,
               "record_start": self.record_start, "record_stop": self.record_stop, "record_status": self.record_status,
-              "place": self.place, "bodies": self.bodies, "settle": self.settle, "locate": self.locate,
+              "place": self.place, "bodies": self.bodies, "settle": self.settle, "locate": self.locate, "rgbd": self.rgbd,
               "close": self.close}.get(op)
         if fn is None:
             raise ValueError(f"unknown op {op!r}")
