@@ -1,0 +1,89 @@
+{
+ "name": "press_top",
+ "instruction": "Press down on the top of the object.",
+ "object": null,
+ "goal": {
+  "check": "steps_ok"
+ },
+ "stages": [
+  "reached",
+  "pressed",
+  "retreated"
+ ],
+ "clearance_m": 0.15,
+ "steps": [
+  {
+   "name": "fist",
+   "frame": null,
+   "gripper": "close",
+   "motion": null,
+   "check": "none"
+  },
+  {
+   "name": "above",
+   "frame": "object",
+   "anchor": "top",
+   "offset": [
+    0,
+    0,
+    0.06
+   ],
+   "gripper": "keep",
+   "motion": "free",
+   "speed": 0.18,
+   "tolerance_m": 0.008,
+   "check": "pose_reached",
+   "stage": "reached"
+  },
+  {
+   "name": "press",
+   "frame": "object",
+   "anchor": "top",
+   "offset": [
+    0,
+    0,
+    0
+   ],
+   "motion": "contact",
+   "direction": [
+    0,
+    0,
+    -1
+   ],
+   "force_limit": 4.0,
+   "max_distance": 0.08,
+   "speed": 0.02,
+   "gripper": "keep",
+   "check": "contact_height",
+   "stage": "pressed",
+   "params": {
+    "tol_m": 0.015
+   }
+  },
+  {
+   "name": "retreat",
+   "frame": "current",
+   "offset": [
+    0,
+    0,
+    0.08
+   ],
+   "gripper": "keep",
+   "motion": "straight",
+   "speed": 0.15,
+   "tolerance_m": 0.015,
+   "check": "pose_reached",
+   "stage": "retreated"
+  },
+  {
+   "name": "open",
+   "frame": null,
+   "gripper": "release",
+   "motion": null,
+   "check": "width_open",
+   "params": {
+    "min_m": 0.06
+   }
+  }
+ ]
+}

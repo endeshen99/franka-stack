@@ -72,13 +72,47 @@ The width check's 10 mm tolerance covers both.
    (same recorder and converter as the teleop sets, so action definition, rate, cameras, state fields and
    normalisation come out identical; the pacing is the demos': 16 cm/s travel, 6 cm/s descent, 3 cm/s lowering).
 
+## Extensions for chained stages (built 2026-12-10)
+
+The pour-over's stages reuse the pipeline with different plans, so the pieces the cube plan hard-coded moved into
+the plan file, and the three things a press, a place-onto and a pour need were added.  Everything below runs in the
+twin (`tests/test_keypose_extend.py`, 9 tests); nothing has run on the arm yet.
+
+| addition | where | what |
+|---|---|---|
+| per-part grasps | `keypose/grasps.py`, `ObjectState.parts` | the generator iterates a scan's parts (`object_from_prims` keeps them): a handle tab or a kettle's handle arch becomes a top-down pinch off the object's centre (`Grasp.xy_obj`, `Grasp.part`).  A part the hand cannot reach down to (a taller neighbour's wall within 6 cm of the grasp point rising above the hand body, 4.5 cm over the fingertips) is skipped.  A dripper modelled as an 11 cm body plus a 16 mm tab yields the tab grasp; a kettle with a low tab beside a 20 cm body yields only the arch |
+| object frames | `keypose/plan.py` | frame `object` (EE pose in a named object's yaw-only frame, offsets in object axes, `anchor: top` to measure from its top), frame `target` with `object: NAME` (the place point is that object's top centre; the held object's bottom lands on it).  Object frames start at the object's actual bottom (`ObjectState.lift`), so a cube stacked on the mug resolves at the mug's height, not the table's |
+| plan-driven runner | `keypose/runner.py` | `stages`, `retry` (`through_stage`, `max_attempts`, `backoff_m`) and `clearance_m` come from the plan; a plan without a grasp (a press) runs straight through; `goal.check` picks the success rule: `object_on_target` (bench rule), `object_on_object` (`on`: the support; centres within 2 cm, bottom at its top within 2 cm, upright, released), `steps_ok`, `none` (operator) |
+| chains | `keypose.runner.Chain`, `--plan A --plan B` | plans in sequence, each after the previous one's goal passed; one row per chain with the per-plan trials; stage ladder `plan:stage`; recording brackets each plan as its own episode, `reset` then `continued` |
+| path primitive | `Primitives.follow`, motion `path` | waypoints run as one polyline at constant speed (ramps at the ends, orientation interpolated per segment); `path: {type: spiral, r0, r1, turns, start_deg, dz}` or `{type: waypoints, points}` round the step's resolved pose |
+| press | `Primitives.move_until_contact`, check `contact` | unchanged primitive; the contact step's expected height is the resolved step pose, so a press onto an object top checks against that top |
+| clearance rule | `Runner._set_clearance` | the plan's clearance is raised to the tallest object's top + what hangs under the hand (the grasp height, else 2 cm) + 5 cm, capped under the server's box; recorded per trial (`clearance_m`) |
+| plan files | `keypose/plans/` | `cube_pick_place` (the built-in), `pick_place_on_object` (cube onto the mug, goal object_on_object), `press_top` (fist, approach, contact, retreat; goal steps_ok), `pick_spiral_place` (two turns from 3 cm in over the mark before setting down) |
+| CLI | `scripts/keypose_run.py` | `--plan` takes a name in `keypose/plans/` or a path, repeated for a chain; `--sim-object NAME=BODY,shape,size...` (another twin body read live), `--known NAME=X,Y,YAW,shape,size...` (a fixed object, sim and real), `--place ASSET,X,Y[,YAW]` (sim: put an asset there each trial) |
+
+Twin results (non-realtime sim server, bench scene plus a solid 8 cm x 8 cm "mug" the scan pipeline emitted; the
+`synthetic_cup` asset is hollow):
+
+| run | result |
+|---|---|
+| press_top on the cube | contact at the cube's top within 2 mm of the expected height, retreated, fingers reopened |
+| chain pick_place_on_object -> press_top (2 cube starts, 0 and 30 deg) | both chains complete: cube on the mug within 2 cm, contact where the cube meets the mug top, then the press finds it 8 cm up; clearance raised 0.15 -> 0.163 m for the held cube over the mug |
+| chain with the cube missing | stops after the first plan with `press_top: press: contact_height failed`, second plan not started |
+| pick_spiral_place | 49-waypoint spiral (0.22 m of path at 8 cm/s) with the cube held, width unchanged, placed on the mark |
+| replay of a recorded key-pose episode (`replay_episode.py`, realtime sim server, cube at the recorded start) | tracking against the recorded measured pose mean 1.3 mm, max 14.7 mm; the replayed pick puts the cube 0.9 mm from the mark (acceptance test 2, sim side) |
+
+Still open for the pour-over: the scale as a state source and the feedback primitive built on it (how the scale
+reports is the first question), twin assets for the mug and dripper through the scan pipeline and a hand-made
+kettle, the switch-pressed and dripper-seated checks on the arm (sim has `object_on_object`; the arm falls back to
+the operator), held-object tilt for the pour, and the real force threshold for a press (the 8 mm stall fallback is
+longer than a switch's travel, so the force rule has to fire first).
+
 ## Known limits and what comes next
 
-- Straight-line free-space moves with one clearance height: no obstacle planning (cuRobo when the mug, kettle and
-  dripper share the table).
-- Top-down grasps only; side grasps, the kettle handle and the dripper rim are the generator's next rules.
-- One object per plan; the pour-over stages chain six plans with per-stage checks (the runner's stage ladder is per
-  plan).  Path primitives (spiral, arc) and a sensor-feedback primitive (scale) are the two primitive types to add;
-  the record format leaves `motion` open for them.
+- Straight-line free-space moves with one clearance height per plan, raised above the tallest object listed in the
+  state: enough for a sparse table; no obstacle planning (cuRobo if the table gets crowded).
+- Top-down grasps only (centre or part); side grasps are the generator's next rule if the handle-tab and arch
+  grasps fail on the real dripper and kettle.
+- The pour needs a sensor-feedback primitive (scale) that does not exist yet; the plan format leaves `motion` open.
 - `move_until_contact` reads the server's `f_ext` (sim: contact force on the hand; arm: libfranka's external force
   estimate, noisy at a few N).  The stall rule is the fallback.

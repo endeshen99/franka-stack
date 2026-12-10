@@ -95,6 +95,17 @@ class Primitives:
         self._cmd = None
 
     # ----- motion ------------------------------------------------------------------------------------------------
+    @staticmethod
+    def _profile(t: float, tr: float) -> float:
+        """Trapezoidal position profile: fraction of the distance covered at time fraction ``t`` with ramps of ``tr``."""
+        if tr <= 0:
+            return t
+        if t < tr:
+            return 0.5 * t * t / (tr * (1 - tr))
+        if t > 1 - tr:
+            return 1 - 0.5 * (1 - t) ** 2 / (tr * (1 - tr))
+        return (t - tr / 2) / (1 - tr)
+
     def _stream(self, T_goal: np.ndarray, speed: float, rot_speed: float = math.radians(60.0), accel: float = 0.6) -> None:
         """Straight line from the last command to ``T_goal`` with a trapezoidal speed profile, one command a period."""
         T0 = self._ref()
@@ -105,22 +116,41 @@ class Primitives:
         ramp = min(speed / max(accel, 1e-6), dur / 2) if dist > 1e-6 else 0.0
         dur += ramp                                  # the ramps cost the time of one full ramp
         n = max(1, int(math.ceil(dur * self.hz)))
+        tr = ramp / dur if (ramp > 0 and dur > 0) else 0.0
         for k in range(1, n + 1):
-            t = k / n
-            if ramp > 0 and dur > 0:
-                tr = ramp / dur                      # fraction of the time spent in each ramp
-                if t < tr:
-                    s = 0.5 * t * t / (tr * (1 - tr))
-                elif t > 1 - tr:
-                    s = 1 - 0.5 * (1 - t) ** 2 / (tr * (1 - tr))
-                else:
-                    s = (t - tr / 2) / (1 - tr)
-            else:
-                s = t
+            s = self._profile(k / n, tr)
             T = np.eye(4)
             T[:3, 3] = T0[:3, 3] + dp * s
             T[:3, :3] = _rotvec_to_matrix(rv * s) @ T0[:3, :3]
             self._send(T)
+
+    def follow(self, path: Sequence[np.ndarray], speed: float = 0.08, tol_m: float = 0.01, tol_deg: float = 5.0, accel: float = 0.6,
+               settle_s: float = 3.0) -> Dict[str, Any]:
+        """Run through the waypoints as one polyline at constant speed (ramps only at the ends; orientation
+        interpolated along each segment), then settle at the last.  A spiral, an arc or a scoop: shape in, no stops."""
+        pts = [self._ref()] + [np.asarray(T, dtype=float) for T in path]
+        seg = np.array([float(np.linalg.norm(pts[i + 1][:3, 3] - pts[i][:3, 3])) for i in range(len(pts) - 1)])
+        cum = np.concatenate([[0.0], np.cumsum(seg)])
+        length = float(cum[-1])
+        dur = length / max(speed, 1e-6)
+        ramp = min(speed / max(accel, 1e-6), dur / 2) if length > 1e-6 else 0.0
+        dur += ramp
+        n = max(1, int(math.ceil(dur * self.hz)))
+        tr = ramp / dur if (ramp > 0 and dur > 0) else 0.0
+        rvs = [_rotvec_between(pts[i][:3, :3], pts[i + 1][:3, :3]) for i in range(len(pts) - 1)]
+        for k in range(1, n + 1):
+            s_len = self._profile(k / n, tr) * length
+            i = min(int(np.searchsorted(cum, s_len, side="right")) - 1, len(seg) - 1)
+            f = (s_len - cum[i]) / seg[i] if seg[i] > 1e-9 else 1.0
+            T = np.eye(4)
+            T[:3, 3] = pts[i][:3, 3] + (pts[i + 1][:3, 3] - pts[i][:3, 3]) * f
+            T[:3, :3] = _rotvec_to_matrix(rvs[i] * f) @ pts[i][:3, :3]
+            self._send(T)
+        r = self.settle(pts[-1], tol_m, math.radians(tol_deg), timeout_s=settle_s)
+        r["length_m"] = length
+        self.log(f"follow {len(path)} waypoints, {1000 * length:.0f} mm -> {np.round(pts[-1][:3, 3], 3).tolist()} "
+                 f"{'ok' if r['reached'] else 'NOT reached'} (err {1000 * r['pos_err_m']:.1f} mm)")
+        return r
 
     def settle(self, T_goal: np.ndarray, tol_m: float, tol_rad: float, timeout_s: float = 3.0, still: float = 0.01) -> Dict[str, Any]:
         """Hold the goal until the measured pose is within tolerance and the joints are still (or time runs out)."""

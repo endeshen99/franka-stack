@@ -1,0 +1,141 @@
+{
+ "name": "pick_place_top_down",
+ "instruction": "Pick up the small orange cube and place it on the black tape mark.",
+ "goal": {
+  "check": "object_on_target",
+  "tol_m": 0.02
+ },
+ "stages": [
+  "reached",
+  "grasped",
+  "lifted",
+  "carried",
+  "placed",
+  "released"
+ ],
+ "retry": {
+  "through_stage": "lifted",
+  "max_attempts": 3,
+  "backoff_m": 0.1
+ },
+ "clearance_m": 0.15,
+ "steps": [
+  {
+   "name": "pre_grasp",
+   "frame": "grasp",
+   "offset": [
+    0,
+    0,
+    0.1
+   ],
+   "gripper": "open",
+   "motion": "free",
+   "speed": 0.18,
+   "tolerance_m": 0.008,
+   "check": "pose_reached",
+   "stage": "reached"
+  },
+  {
+   "name": "grasp_pose",
+   "frame": "grasp",
+   "offset": [
+    0,
+    0,
+    0
+   ],
+   "gripper": "keep",
+   "motion": "straight",
+   "speed": 0.09,
+   "tolerance_m": 0.005,
+   "check": "pose_reached"
+  },
+  {
+   "name": "close",
+   "frame": null,
+   "gripper": "close",
+   "motion": null,
+   "check": "width_matches",
+   "stage": "grasped",
+   "params": {
+    "tol_m": 0.01
+   }
+  },
+  {
+   "name": "lift",
+   "frame": "grasp",
+   "offset": [
+    0,
+    0,
+    0.1
+   ],
+   "gripper": "keep",
+   "motion": "straight",
+   "speed": 0.17,
+   "tolerance_m": 0.01,
+   "check": "width_unchanged",
+   "stage": "lifted",
+   "params": {
+    "tol_m": 0.006
+   }
+  },
+  {
+   "name": "pre_place",
+   "frame": "target",
+   "offset": [
+    0,
+    0,
+    0.1
+   ],
+   "gripper": "keep",
+   "motion": "free",
+   "speed": 0.2,
+   "tolerance_m": 0.01,
+   "check": "pose_reached",
+   "stage": "carried"
+  },
+  {
+   "name": "lower",
+   "frame": "target",
+   "motion": "contact",
+   "direction": [
+    0,
+    0,
+    -1
+   ],
+   "force_limit": 4.0,
+   "max_distance": 0.12,
+   "speed": 0.03,
+   "gripper": "keep",
+   "check": "contact_height",
+   "stage": "placed",
+   "params": {
+    "tol_m": 0.02
+   }
+  },
+  {
+   "name": "release",
+   "frame": null,
+   "gripper": "release",
+   "motion": null,
+   "check": "width_open",
+   "stage": "released",
+   "params": {
+    "min_m": 0.06
+   }
+  },
+  {
+   "name": "retreat",
+   "frame": "current",
+   "offset": [
+    0,
+    0,
+    0.1
+   ],
+   "gripper": "keep",
+   "motion": "straight",
+   "speed": 0.18,
+   "tolerance_m": 0.015,
+   "check": "pose_reached"
+  }
+ ]
+}

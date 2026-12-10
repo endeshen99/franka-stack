@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import math
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -45,8 +45,14 @@ def width_open(p: Dict[str, Any], c: Dict[str, Any]) -> Tuple[bool, Dict[str, An
     return w >= float(p.get("min_m", 0.06)), {"width_mm": 1000 * w}
 
 
+def contact(p: Dict[str, Any], c: Dict[str, Any]) -> Tuple[bool, Dict[str, Any]]:
+    """Something was met before the travel ran out (a press whose stop height is not known in advance)."""
+    r = c["result"]
+    return bool(r.get("contact")), {"contact": r.get("contact"), "why": r.get("why"), "travel_mm": 1000 * r.get("travel_m", 0.0), "force_n": r.get("force_n")}
+
+
 CHECKS: Dict[str, Check] = {"pose_reached": pose_reached, "width_matches": width_matches, "width_unchanged": width_unchanged,
-                            "contact_height": contact_height, "width_open": width_open, "none": lambda p, c: (True, {})}
+                            "contact_height": contact_height, "contact": contact, "width_open": width_open, "none": lambda p, c: (True, {})}
 
 
 def object_on_target(world: WorldState, obj: ObjectState, tol_m: float = 0.02, z_tol: float = 0.02) -> Tuple[Optional[bool], Dict[str, Any]]:
@@ -59,5 +65,35 @@ def object_on_target(world: WorldState, obj: ObjectState, tol_m: float = 0.02, z
     lift = float(obj.extra.get("lift", 0.0))
     tilt = float(obj.extra.get("tilt_deg", 0.0))
     released = world.robot.width >= 0.05
-    ok = bool(np.all(d <= tol_m)) and -0.005 <= lift <= z_tol and tilt < 20.0 and released
+    ok = bool(np.all(d <= tol_m) and -0.005 <= lift <= z_tol and tilt < 20.0 and released)
     return ok, {"dx_mm": 1000 * float(d[0]), "dy_mm": 1000 * float(d[1]), "lift_mm": 1000 * lift, "tilt_deg": tilt, "released": released}
+
+
+def object_on_object(world: WorldState, obj: ObjectState, on: str, tol_m: float = 0.02, z_tol: float = 0.02) -> Tuple[Optional[bool], Dict[str, Any]]:
+    """The object rests on top of object ``on``: centres within ``tol_m`` per axis, its bottom at the other's top
+    (within ``z_tol``), upright, fingers open.  None when the object pose is not observed."""
+    if obj.source not in ("sim", "live"):
+        return None, {"reason": "object pose not observed after the place"}
+    base = world.obj(on)
+    d = np.abs(obj.pos[:2] - base.pos[:2])
+    lift = float(obj.extra.get("lift", 0.0))                     # bottom above the table under it
+    dz = lift - (base.top_z - obj.pos[2])
+    tilt = float(obj.extra.get("tilt_deg", 0.0))
+    released = world.robot.width >= 0.05
+    ok = bool(np.all(d <= tol_m) and abs(dz) <= z_tol and tilt < 20.0 and released)
+    return ok, {"dx_mm": 1000 * float(d[0]), "dy_mm": 1000 * float(d[1]), "dz_mm": 1000 * dz, "tilt_deg": tilt, "released": released, "on": on}
+
+
+def goal(plan: Dict[str, Any], world: WorldState, obj: ObjectState, steps: Sequence[Dict[str, Any]]) -> Tuple[Optional[bool], Dict[str, Any]]:
+    """The plan's success rule.  ``object_on_target`` (the bench rule), ``object_on_object`` (``on``: the supporting
+    object), ``steps_ok`` (every step's check passed: a press has no object to observe), ``none`` (the operator judges)."""
+    g = plan.get("goal") or {"check": "none"}
+    kind = g.get("check", "none")
+    if kind == "object_on_target":
+        return object_on_target(world, obj, tol_m=float(g.get("tol_m", 0.02)), z_tol=float(g.get("z_tol", 0.02)))
+    if kind == "object_on_object":
+        return object_on_object(world, obj, g["on"], tol_m=float(g.get("tol_m", 0.02)), z_tol=float(g.get("z_tol", 0.02)))
+    if kind == "steps_ok":
+        bad = [s["step"] for s in steps if not s["ok"]]
+        return not bad, {"failed_steps": bad}
+    return None, {"reason": "no success rule in the plan: the operator judges"}

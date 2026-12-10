@@ -7,6 +7,11 @@
     .venv/bin/python scripts/keypose_run.py grasps                              # candidates for the cube as it stands
     .venv/bin/python scripts/keypose_run.py plan                                # the key-pose table
 
+    # other plans (keypose/plans/*.json) and chains (plans in sequence, each after the previous one's goal passed):
+    .venv/bin/python scripts/keypose_run.py run --plan press_top --trials 5
+    .venv/bin/python scripts/keypose_run.py run --plan pick_place_on_object --plan press_top \
+        --sim-object mug=mug_stub/mug_stub,cylinder,0.04,0.04 --place mug_stub,0.42,0.19       # server started with --asset <mug_stub.xml>
+
     # arm (station only, E-stop in hand; the server with --backend real --robot-run):
     .venv/bin/python scripts/keypose_run.py run --robot-run --object-pose 0.4717 -0.084 0      # cube on its mark, no perception
     .venv/bin/python scripts/keypose_run.py run --robot-run --pose-from-scan data/scans/cube/primitives.json
@@ -35,9 +40,9 @@ sys.path.insert(0, REPO)
 sys.path.insert(0, os.path.join(REPO, "bench"))
 from keypose import checks as C  # noqa: E402
 from keypose.grasps import Reachability, filter_reachable, generate  # noqa: E402
-from keypose.plan import STAGES, describe, load_plan  # noqa: E402
+from keypose.plan import STAGES, describe, load_plan, plan_stages  # noqa: E402
 from keypose.primitives import Primitives  # noqa: E402
-from keypose.runner import Runner  # noqa: E402
+from keypose.runner import Chain, Runner  # noqa: E402
 from keypose.state import CUBE_HALF, CUBE_MARK, TARGET_MARK, KnownPose, LivePose, ScanFilePose, SimBody, StateQuery, station_table  # noqa: E402
 
 RUNS_DIR = os.path.join(REPO, "data", "keypose")
@@ -65,9 +70,20 @@ def build(a, call) -> tuple:
     info = call("info")
     table = station_table()
     prims = Primitives(call, log=(lambda s: print("    " + s, flush=True)) if a.verbose else None)
+    objects: Dict[str, Any] = {}
+    for spec in a.known or []:                      # NAME=X,Y,YAW_DEG,shape,size... : a fixed object (sim and real)
+        name, rest = spec.split("=", 1)
+        f = rest.split(",")
+        size = [float(v) for v in f[4:]] or [CUBE_HALF] * 3
+        objects[name] = KnownPose(name, (float(f[0]), float(f[1])), float(f[2]), f[3] if len(f) > 3 else "box", size,
+                                  90.0 if (len(f) > 3 and f[3] == "box") else 0.0, table)
     if info["sim"]:
         src = SimBody(call, "cube", CUBE_BODY, "box", [CUBE_HALF] * 3, 90.0, table)
-        query = StateQuery(call, {"cube": src}, TARGET_MARK, table, target_body=TARGET_BODY)
+        for spec in a.sim_object or []:            # NAME=BODY,shape,size... : another body in the twin, read live
+            name, rest = spec.split("=", 1)
+            f = rest.split(",")
+            objects[name] = SimBody(call, name, f[0], f[1], [float(v) for v in f[2:]], 90.0 if f[1] == "box" else 0.0, table)
+        query = StateQuery(call, {"cube": src, **objects}, TARGET_MARK, table, target_body=TARGET_BODY)
     else:
         if not a.robot_run:
             raise SystemExit("the server holds the real arm: add --robot-run (station only, E-stop in hand)")
@@ -79,15 +95,17 @@ def build(a, call) -> tuple:
             src = LivePose(call, a.pose_live, a.centre or CUBE_MARK, name="cube")
         else:
             raise SystemExit("real arm: give the object pose (--object-pose X Y YAW_DEG | --pose-from-scan FILE | --pose-live PRIMS)")
-        query = StateQuery(call, {"cube": src}, a.target or TARGET_MARK, table)
+        query = StateQuery(call, {"cube": src, **objects}, a.target or TARGET_MARK, table)
     reach = Reachability(info.get("box")) if a.reach else None
     return prims, query, reach, info
 
 
 def cmd_plan(a) -> int:
-    plan = load_plan(a.plan)
-    print(f"plan {plan['name']}; goal {plan.get('goal')}; stages {STAGES}")
-    print(describe(plan))
+    for path in a.plan or [None]:
+        plan = load_plan(path)
+        print(f"plan {plan['name']}; object {plan.get('object') or '(first)'}; goal {plan.get('goal')}; stages {plan_stages(plan)}; "
+              f"retry {plan.get('retry')}; clearance {plan.get('clearance_m')}")
+        print(describe(plan))
     return 0
 
 
@@ -110,7 +128,7 @@ def cmd_grasps(a) -> int:
 def cmd_run(a) -> int:
     call = connect(a.server)
     prims, query, reach, info = build(a, call)
-    plan = load_plan(a.plan)
+    plans = [load_plan(p) for p in (a.plan or [None])]
     if a.starts:
         with open(a.starts) as f:
             starts = json.load(f)["starts"]
@@ -134,9 +152,16 @@ def cmd_run(a) -> int:
             yaw = math.radians(float(start.get("yaw_deg", 0.0)))
             call("place", name="red_cube", pos=[start["x"], start["y"], None], quat_wxyz=[math.cos(yaw / 2), 0.0, 0.0, math.sin(yaw / 2)])
             call("place", name="target_marker", pos=[TARGET_MARK[0], TARGET_MARK[1], None])
+            for spec in a.place or []:              # ASSET,X,Y[,YAW_DEG]: other assets, the same spot every trial
+                f = spec.split(",")
+                yw = math.radians(float(f[3])) if len(f) > 3 else 0.0
+                call("place", name=f[0], pos=[float(f[1]), float(f[2]), None], quat_wxyz=[math.cos(yw / 2), 0.0, 0.0, math.sin(yw / 2)])
             call("settle", seconds=0.5)
-    runner = Runner(prims, query, plan, reach=reach, record=a.record, tag=a.tag,
-                    log=lambda s: print(s, flush=True))
+    log = lambda s: print(s, flush=True)   # noqa: E731
+    if len(plans) == 1:
+        runner = Runner(prims, query, plans[0], reach=reach, record=a.record, tag=a.tag, log=log)
+    else:
+        runner = Chain(prims, query, plans, reach=reach, record=a.record, tag=a.tag, log=log)
     if not info["sim"]:
         runner = _operator_wrap(runner, query)
     print(f"{len(starts)} trial(s) -> {out}")
@@ -145,23 +170,24 @@ def cmd_run(a) -> int:
     return 0 if summary["successes"] == summary["trials"] else 1
 
 
-def _operator_wrap(runner: Runner, query: StateQuery) -> Runner:
-    """On the arm, without a live object pose, the operator judges each trial (the bench's stage ladder) and
-    places the cube for the next one."""
+def _operator_wrap(runner, query: StateQuery):
+    """On the arm, without a live object pose, the operator judges each trial (the plan's stage ladder) and
+    places the objects for the next one."""
     inner = runner.run_trial
+    stages = runner.stages
 
     def run_trial(index: int = 0, start: Optional[Dict[str, Any]] = None):
-        print(f"\n== trial {index + 1}: put the cube at its start pose, clear the table, then press Enter (q to stop) ==", flush=True)
+        print(f"\n== trial {index + 1}: put the objects at their start poses, clear the table, then press Enter (q to stop) ==", flush=True)
         if input().strip().lower() == "q":
             raise KeyboardInterrupt
         tr = inner(index, start)
         if tr.success is None:
-            ans = input(f"  stage reached by the checks: {tr.stage}. Cube on the target (within 2 cm), released, arm clear? [y/n/stage#] ").strip().lower()
+            ans = input(f"  stage reached by the checks: {tr.stage}. Goal met (object placed within 2 cm, released, arm clear)? [y/n/stage#] ").strip().lower()
             if ans.startswith("y"):
-                tr.success, tr.stage_index, tr.stage = True, len(STAGES), STAGES[-1]
+                tr.success, tr.stage_index, tr.stage = True, len(stages), stages[-1]
             elif ans.isdigit():
                 tr.success, tr.stage_index = False, int(ans)
-                tr.stage = STAGES[tr.stage_index - 1] if tr.stage_index else None
+                tr.stage = stages[tr.stage_index - 1] if tr.stage_index else None
             else:
                 tr.success = False
             tr.final = {**tr.final, "operator": ans}
@@ -177,7 +203,12 @@ def main(argv=None) -> int:
 
     def common(p):
         p.add_argument("--server", default="127.0.0.1:7447")
-        p.add_argument("--plan", default=None, help="plan JSON (default: the built-in top-down pick-and-place)")
+        p.add_argument("--plan", action="append", default=None, metavar="PLAN",
+                       help="plan: a name in keypose/plans/ or a JSON path (default: the cube pick-and-place); repeat for a chain run in order")
+        p.add_argument("--known", action="append", default=None, metavar="NAME=X,Y,YAW_DEG[,shape,size...]",
+                       help="a fixed object at a known pose (half-sizes; default a cube), sim and real")
+        p.add_argument("--sim-object", action="append", default=None, metavar="NAME=BODY,shape,size...",
+                       help="sim: another body in the twin read live (e.g. mug=mug_stub/mug_stub,cylinder,0.04,0.04)")
         p.add_argument("--robot-run", action="store_true", help="required when the server holds the real arm")
         p.add_argument("--object-pose", type=float, nargs=3, metavar=("X", "Y", "YAW_DEG"), help="real: the cube's known pose")
         p.add_argument("--pose-from-scan", default=None, metavar="PRIMS", help="real: pose and shape from the scan stack's primitives.json")
@@ -187,7 +218,7 @@ def main(argv=None) -> int:
         p.add_argument("--reach", action=argparse.BooleanOptionalAction, default=True, help="IK reachability filter on the candidates")
         p.add_argument("-v", "--verbose", action="store_true", help="print every primitive")
 
-    p = sub.add_parser("plan"); p.add_argument("--plan", default=None); p.set_defaults(fn=cmd_plan)
+    p = sub.add_parser("plan"); p.add_argument("--plan", action="append", default=None); p.set_defaults(fn=cmd_plan)
     p = sub.add_parser("grasps"); common(p); p.set_defaults(fn=cmd_grasps)
     p = sub.add_parser("run"); common(p)
     p.add_argument("--trials", type=int, default=None, help="number of trials (sim default 50; real default 1)")
@@ -195,6 +226,7 @@ def main(argv=None) -> int:
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--jitter", type=float, default=0.05, help="sim random starts: +- m around the cube mark")
     p.add_argument("--yaw-range", type=float, default=45.0, help="sim random starts: +- deg")
+    p.add_argument("--place", action="append", default=None, metavar="ASSET,X,Y[,YAW_DEG]", help="sim: put another asset there before each trial")
     p.add_argument("--record", default=None, metavar="LABEL", help="record each trial as an episode (server started with --record)")
     p.add_argument("--name", default=None, help="run directory name under data/keypose/")
     p.add_argument("--tag", default=None, help="free text stored with every row (calibration, notes)")

@@ -486,14 +486,17 @@ MUJOCO_GL=egl .venv/bin/python scripts/scan_object.py score --name cube && .venv
 
 A scripted controller from object state: key poses in the object's frame, resolved to the base frame at run time,
 executed through the robot server's ops so a sim server and the arm run the same plan (`keypose/`). Grasp
-candidates from the object's shape, per-step checks, the stage ladder, one log row per trial, optional episode
-recording. Object state: the sim's body pose, a known pose, or the scan stack's primitives.json (file or live).
-Notes and the station steps: `notes/keypose_spec.md`.
+candidates from the object's shape or its parts (a handle tab, a kettle arch), per-step checks, the stage ladder,
+one log row per trial, optional episode recording. Object state: the sim's body pose, a known pose, or the scan
+stack's primitives.json (file or live). Plans are JSON (`keypose/plans/`: the cube pick-and-place, a press, a
+place onto another object, a spiral path) and chain with repeated `--plan`, each stage after the previous one's
+goal passed. Notes and the station steps: `notes/keypose_spec.md`.
 
 ```bash
 .venv/bin/python scripts/robot_server.py --backend sim --no-sim-realtime --record      # one terminal
 MUJOCO_GL=egl .venv/bin/python scripts/keypose_run.py run --trials 50 --seed 0 --record kp_sim   # another
-MUJOCO_GL=egl .venv/bin/python scripts/keypose_run.py plan
+MUJOCO_GL=egl .venv/bin/python scripts/keypose_run.py run --plan press_top --trials 5
+MUJOCO_GL=egl .venv/bin/python scripts/keypose_run.py plan --plan pick_place_on_object
 ```
 
 `run --robot-run` on the real server moves the arm: station only, E-stop in hand.

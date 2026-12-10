@@ -57,6 +57,31 @@ class ObjectState:
     source: str = "sim"
     quat_wxyz: Optional[List[float]] = None
     extra: Dict[str, Any] = field(default_factory=dict)
+    parts: List[Dict[str, Any]] = field(default_factory=list)   # scan-stack parts (type, size, pos, quat) in the object frame
+
+    @property
+    def lift(self) -> float:
+        """How far the object's bottom is above the table under it (0 on the table; the mug's height when stacked on it)."""
+        return float(self.extra.get("lift", 0.0))
+
+    @property
+    def bottom_z(self) -> float:
+        return float(self.pos[2] + self.lift)
+
+    @property
+    def top_z(self) -> float:
+        """Base-frame z of the object's top surface."""
+        return float(self.pos[2] + self.lift + self.height)
+
+    def part_list(self) -> List[Dict[str, Any]]:
+        """The parts, or the whole object as one part (centre at half height) when none were given."""
+        if self.parts:
+            return self.parts
+        if self.shape == "box":
+            return [{"type": "box", "size": [float(v) for v in self.size], "pos": [0.0, 0.0, float(self.size[2])], "quat": [1, 0, 0, 0]}]
+        if self.shape == "cylinder":
+            return [{"type": "cylinder", "size": [float(v) for v in self.size], "pos": [0.0, 0.0, float(self.size[1])], "quat": [1, 0, 0, 0]}]
+        return [{"type": "sphere", "size": [float(self.size[0])], "pos": [0.0, 0.0, float(self.size[0])], "quat": [1, 0, 0, 0]}]
 
     @property
     def R(self) -> np.ndarray:
@@ -66,7 +91,7 @@ class ObjectState:
     def T(self) -> np.ndarray:
         T = np.eye(4)
         T[:3, :3] = rot_z(self.yaw)      # the key poses use the yaw-only frame (a tilted object is a failure, not a frame)
-        T[:3, 3] = self.pos
+        T[:3, 3] = [self.pos[0], self.pos[1], self.bottom_z]      # origin at the object's bottom (on whatever it rests on)
         return T
 
     def footprint_half(self) -> List[float]:
@@ -77,7 +102,7 @@ class ObjectState:
     def as_dict(self) -> Dict[str, Any]:
         return {"name": self.name, "pos": [float(v) for v in self.pos], "yaw_deg": math.degrees(self.yaw), "shape": self.shape,
                 "size": [float(v) for v in self.size], "height": float(self.height), "symmetry_deg": self.symmetry_deg,
-                "source": self.source, "quat_wxyz": self.quat_wxyz}
+                "source": self.source, "quat_wxyz": self.quat_wxyz, "n_parts": len(self.parts)}
 
 
 @dataclass
@@ -174,11 +199,17 @@ class SimBody(ObjectSource):
 
 
 class KnownPose(ObjectSource):
-    """The object is on its mark: a hard-coded pose (the first real run: primitives and tool offset, no perception)."""
+    """The object is on its mark: a hard-coded pose (the first real run: primitives and tool offset, no perception).
+    ``prims`` (a scan-stack primitives record) gives the shape and parts instead of ``shape``/``size``."""
 
     def __init__(self, name: str, pos_xy: Sequence[float], yaw_deg: float, shape: str = "box", size: Sequence[float] = (CUBE_HALF,) * 3,
-                 symmetry_deg: float = 90.0, table: Optional[Callable[[float, float], float]] = None) -> None:
+                 symmetry_deg: float = 90.0, table: Optional[Callable[[float, float], float]] = None, prims: Optional[Dict[str, Any]] = None) -> None:
         z = table(pos_xy[0], pos_xy[1]) if table else 0.0
+        if prims is not None:
+            st = object_from_prims(dict(prims, pose={"pos": [pos_xy[0], pos_xy[1], z], "yaw_deg": yaw_deg,
+                                                    "symmetry_deg": prims.get("pose", {}).get("symmetry_deg", symmetry_deg)}), name, source="known")
+            self.state = st
+            return
         height = 2 * float(size[2] if shape == "box" else (size[1] if shape == "cylinder" else size[0]))
         self.state = ObjectState(name, np.array([pos_xy[0], pos_xy[1], z]), math.radians(yaw_deg), shape, list(size), height, symmetry_deg, "known")
 
@@ -195,7 +226,8 @@ def object_from_prims(prims: Dict[str, Any], name: Optional[str] = None, source:
     pose = prims["pose"]
     return ObjectState(name or prims.get("name", "object"), np.asarray(pose["pos"], dtype=float), math.radians(float(pose.get("yaw_deg", 0.0))),
                        part["type"], [float(v) for v in part["size"]], float(prims.get("height_m", 2 * part["size"][-1])),
-                       float(pose.get("symmetry_deg", 0.0)), source, extra={k: prims[k] for k in ("fit", "mean_dist_m") if k in prims})
+                       float(pose.get("symmetry_deg", 0.0)), source, extra={k: prims[k] for k in ("fit", "mean_dist_m") if k in prims},
+                       parts=[dict(p) for p in prims["parts"]] if len(prims["parts"]) > 1 else [])
 
 
 class ScanFilePose(ObjectSource):
