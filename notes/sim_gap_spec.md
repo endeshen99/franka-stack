@@ -17,6 +17,32 @@ the real ones, and which sim changes shrink the difference? Policy under test: `
 Plan one GPU session for B (after A is done and checked by eye), one for D + the second B. Launch, key append,
 scp of the API key and the 10-min venv rebuild are the same as today; kill switch at the end of each.
 
+## Final sequencing (settled 2026-12-09, evening)
+
+Build everything first, on nt-box, with no GPU: the frame-pair script and its variants (checked by eye against the
+real frames), the manifest mode of `eval_offline.py` (exercised with a stub policy that returns zeros, since nt-box
+has no openpi install), the report script (exercised on stub chunks). Then two GPU sessions on an A10:
+
+1. **Session 1, ~2 h (~$3): measure.** Bring-up, smoke the manifest mode on 10 frames, then the full phase B:
+   noise floor, baseline sim vs real, camera swap, pixel-shift control, the six variants, and per frame the policy's
+   image embeddings (SigLIP tokens, pooled) next to the chunks. Kill switch. Analysis (phase C) on nt-box afterwards.
+2. **Session 2, ~3 h (~$4): refine and test.** The refinement loop runs on the box, because every candidate
+   parameter set needs new renders: sim venv + repo copy on the box (10 min), then a black-box search (CMA-ES or
+   Nelder-Mead) over ~15 parameters (camera pose 6, cube/table/gripper colour 9, light position + intensity) with the
+   embedding distance on the tuning set as the loss, a few hundred evaluations at ~0.2 s inference + render each.
+   Then phase B once on the report set with the tuned parameters, and the payoff test D. Kill switch.
+
+If session 1 shows the gap is within the noise floor for some phases and dominated by one variant (say `cam`), the
+search in session 2 shrinks to that parameter group. If the gap is dominated by `bg` (the policy reads the
+surroundings), tuning the twin's appearance is the wrong fix and the answer is the real-background paste for sim data,
+noted as such.
+
+Metric ladder (what each level is for): pixel/SSIM only as a sanity check; the overlay's phase-correlation shift for
+geometry; the policy's embedding distance as the optimisation target (deterministic, cheap, in the policy's own
+perceptual space); the action gap as the check that the target moved the right thing (stochastic: fixed noise + a
+noise floor); closed-loop ranking (D) as the result. The pixel-shift control is the sensitivity view: cm of predicted
+grasp shift per px, which says which parameters are worth aligning before any search.
+
 ## A. Frame pairs (nt-box)
 
 New script `scripts/sim_twin_frames.py`:
@@ -52,6 +78,7 @@ New script `scripts/sim_twin_frames.py`:
 Extend `training/openpi/eval_offline.py`:
 - `--frames frames.jsonl --images <column>` runs the policy on the manifest instead of dataset episodes, with the
   recorded state and the task prompt; `--dump chunks_<column>.npz` writes the full 15-row action chunk per frame.
+- `--embed`: also dump the pooled vision-encoder embedding per frame (the optimisation target for E).
 - `--noise-seed N`: fix the diffusion noise so sim and real see the same sample (openpi `Policy.infer(obs, noise=)`;
   check the signature in the checkout on the box). Run the noise floor first: real images, seeds 0 and 1.
 - Camera swap: `--images real_shoulder,sim_wrist` and the reverse.
