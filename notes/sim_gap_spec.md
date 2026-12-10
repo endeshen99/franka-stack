@@ -43,6 +43,46 @@ perceptual space); the action gap as the check that the target moved the right t
 noise floor); closed-loop ranking (D) as the result. The pixel-shift control is the sensitivity view: cm of predicted
 grasp shift per px, which says which parameters are worth aligning before any search.
 
+## Built 2026-12-09 (nt-box, no GPU)
+
+- `scripts/sim_twin_frames.py`: phase A as specified, plus three fits made from the frames themselves, logged into
+  `meta.json`: the in-hand cube height below the EE point (from the cube's apparent size in the wrist view; the
+  shoulder-camera refinement cannot tell it from pitch), the camera rotations (from the in-hand frames only: the
+  on-table frames carry each episode's hand placement of the cube, 0.6-2 cm in the smoke run), and the cube/table
+  colours (the cube as a flat colour on the geom: the scan texture is too dark to tint).  Per-episode cube placement
+  offsets are reported as a known limit of the pre-grasp comparison.  One renderer for everything (a second one on
+  the same EGL context corrupts the first).  ~1 s a frame for the nine columns; PNGs under `logs/sim_gap/<set>/`
+  (git-ignored; ~1.5 GB for both sets, scp to the box).
+- `training/openpi/eval_offline.py --frames <set> --images <spec> --dump <npz> [--noise-seed N] [--embed]`: phase B.
+  `<spec>` is one column for both cameras, `shoulder+wrist` for the camera swap, `real@shift=dx,dy` for the
+  pixel-shift control (applied at load, not stored).  The noise goes through `infer(noise=)` when the openpi checkout
+  has it, else the policy's rng is reseeded per frame; the run's `.json` says which.  `--embed` dumps the pooled
+  SigLIP tokens per camera (mean + a 4x4 grid) through the policy's own input transform.  `--stub` exercises the
+  path without openpi (image-seeded random chunks).
+- `scripts/sim_gap_report.py`: phase C.  FK through the MuJoCo model; per phase and column: gap, bias, gripper
+  disagreement, embedding distance; the pixel-shift slope; the noise floor.  Markdown + JSON.
+- `tests/test_sim_gap.py`: phase sampling, column specs, shifts, FK.
+
+Session 1 commands (on the box, in the openpi venv, after `scp -r logs/sim_gap ubuntu@<ip>:~/sim_gap`):
+
+```bash
+E="uv run python $FS/franka-stack-training/openpi/eval_offline.py --config pi05_franka_cube_v3 --ckpt $FS/openpi/checkpoints/pi05_franka_cube_v3/v3/3000 --embed"
+cd $FS/openpi
+$E --frames ~/sim_gap/tune --images real --dump ~/sim_gap/chunks/tune/real_s0.npz --noise-seed 0 --limit 10   # smoke
+for set in tune report; do
+  $E --frames ~/sim_gap/$set --images real --dump ~/sim_gap/chunks/$set/real_s0.npz --noise-seed 0
+  $E --frames ~/sim_gap/$set --images real --dump ~/sim_gap/chunks/$set/real_s1.npz --noise-seed 1               # noise floor
+  for col in sim_base sim_pipe sim_cam sim_colour sim_bg sim_bg_rev sim_light sim_wrist; do
+    $E --frames ~/sim_gap/$set --images $col --dump ~/sim_gap/chunks/$set/$col.npz --noise-seed 0; done
+  for sw in real+sim_base sim_base+real; do
+    $E --frames ~/sim_gap/$set --images $sw --dump ~/sim_gap/chunks/$set/swap_${sw//+/_}.npz --noise-seed 0; done  # camera swap
+  for dx in -4 -2 2 4; do
+    $E --frames ~/sim_gap/$set --images real@shift=$dx,0 --dump ~/sim_gap/chunks/$set/shift_${dx}_0.npz --noise-seed 0; done
+done
+```
+~7 k inferences; at 0.2 s each ~25 min on the A10 plus model loads (~1 min per run x 32 runs: batch them in one
+process if that dominates).  Then `scp -r` the chunks back and run the report on nt-box.
+
 ## A. Frame pairs (nt-box)
 
 New script `scripts/sim_twin_frames.py`:
