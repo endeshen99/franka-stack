@@ -63,6 +63,17 @@ grasp shift per px, which says which parameters are worth aligning before any se
   disagreement, embedding distance; the pixel-shift slope; the noise floor.  Markdown + JSON.
 - `tests/test_sim_gap.py`: phase sampling, column specs, shifts, FK.
 
+Sets built 2026-12-09 evening (`logs/sim_gap/`, 36 s + 16 s on nt-box): tune = 320 frames from 10 Dec 8 teleop
+demos of `cube_v3` (episodes 12..61, 8 per phase), report = 150 frames from the 4 held-out `cube_v3_eval` demos
+(10 per phase; episode 0 is the Dec 3 one).  Fits from the tune set, reused for the report set: in-hand cube 1.5 cm
+below the EE point; shoulder camera pitch +1.45 deg, yaw -0.24 deg (in-hand cube offset 6.8 px -> 0.1 px); wrist
+pitch -0.96, yaw -0.74 deg (offset 5 px -> 4 px: the cube's position in the hand varies per episode, spread 7 px);
+cube colour (144, 71, 23), table (156, 157, 141).  Cube placement per episode at the shoulder (real - twin, px;
+~10 px per cm): 7 of 10 tune demos within 1 cm, episode 28 at 12 px, 56 at -17 px, 61 at +20 px (the cube was set
+2 cm off the mark in those); report demos 0 (Dec 3 camera) 12/16 px, 2 at 18 px, 1 and 3 within 6 px.  The
+pre-grasp comparison therefore carries a 1-2 cm cube-position error on about a third of the frames; the carry and
+pre-release frames do not.
+
 Session 1 commands (on the box, in the openpi venv, after `scp -r logs/sim_gap ubuntu@<ip>:~/sim_gap`):
 
 ```bash
