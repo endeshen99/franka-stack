@@ -775,6 +775,19 @@ class GuardedRobot:
         with self._lock:
             return {n: np.asarray(self.robot.body_pos(n), dtype=float).tolist() for n in names}
 
+    def poses(self, names: Sequence[str]) -> Dict[str, Dict[str, List[float]]]:
+        """Sim only: world pose (``pos``, ``quat_wxyz``) of named bodies (privileged: the scripted controller's
+        object state and the sim success checks; on the arm the client brings the pose from the scan stack)."""
+        if not self.sim:
+            raise RuntimeError("poses() is simulation-only; on the real robot the object pose comes from the scan stack")
+        with self._lock:
+            m, d = self.robot.model, self.robot.data
+            out = {}
+            for n in names:
+                b = m.body(n).id
+                out[n] = {"pos": np.asarray(d.xpos[b], dtype=float).tolist(), "quat_wxyz": np.asarray(d.xquat[b], dtype=float).tolist()}
+            return out
+
     def settle(self, seconds: float) -> Dict[str, Any]:
         """Sim only: let physics run without a new command (objects settle after placement)."""
         if not self.sim:
@@ -805,7 +818,7 @@ class GuardedRobot:
               "servo_joints": self.servo_joints, "gripper": self.gripper, "home": self.home, "stop": self.stop,
               "recover": self.recover,
               "record_start": self.record_start, "record_stop": self.record_stop, "record_status": self.record_status,
-              "place": self.place, "bodies": self.bodies, "settle": self.settle, "locate": self.locate, "rgbd": self.rgbd,
+              "place": self.place, "bodies": self.bodies, "poses": self.poses, "settle": self.settle, "locate": self.locate, "rgbd": self.rgbd,
               "close": self.close}.get(op)
         if fn is None:
             raise ValueError(f"unknown op {op!r}")

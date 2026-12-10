@@ -482,6 +482,22 @@ MUJOCO_GL=egl .venv/bin/python scripts/scan_object.py score --name cube && .venv
 
 `capture` and `pose` move or read the real arm: station only, `--robot-run`, E-stop in hand.
 
+### Key-pose pick-and-place (`scripts/keypose_run.py`)
+
+A scripted controller from object state: key poses in the object's frame, resolved to the base frame at run time,
+executed through the robot server's ops so a sim server and the arm run the same plan (`keypose/`). Grasp
+candidates from the object's shape, per-step checks, the stage ladder, one log row per trial, optional episode
+recording. Object state: the sim's body pose, a known pose, or the scan stack's primitives.json (file or live).
+Notes and the station steps: `notes/keypose_spec.md`.
+
+```bash
+.venv/bin/python scripts/robot_server.py --backend sim --no-sim-realtime --record      # one terminal
+MUJOCO_GL=egl .venv/bin/python scripts/keypose_run.py run --trials 50 --seed 0 --record kp_sim   # another
+MUJOCO_GL=egl .venv/bin/python scripts/keypose_run.py plan
+```
+
+`run --robot-run` on the real server moves the arm: station only, E-stop in hand.
+
 ## Simulation (MuJoCo, no hardware)
 
 `sim/sim_robot.py` implements the `FrankaArm` interface on top of MuJoCo, so anything that runs on
