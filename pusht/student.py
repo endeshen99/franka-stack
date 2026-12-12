@@ -73,7 +73,12 @@ def make_samples(ep: Dict[str, np.ndarray]) -> Tuple[np.ndarray, np.ndarray, np.
             acts[t, h, :2] = (ee_g[j, :2] - ee_g[t, :2]) / ACT_SCALE
             acts[t, h, 2] = 1.0 if ee_g[j, 2] > TRAVEL_THRESH else -1.0
     state = np.column_stack([ee_g[:, :2] / 0.3, (ee_g[:, 2] > TRAVEL_THRESH).astype(float)])
-    return pts_g.astype(np.float32), state.astype(np.float32), acts.astype(np.float32)
+    # keep only rows whose whole future chunk was driven by the expert (DAgger episodes mix student and teacher)
+    expert = ep["expert"].astype(bool) if "expert" in ep else np.ones(T, bool)
+    keep = np.ones(T, bool)
+    for t in range(T):
+        keep[t] = expert[t: min(T, t + H + 1)].all()
+    return pts_g[keep].astype(np.float32), state[keep].astype(np.float32), acts[keep].astype(np.float32)
 
 
 def build_dataset(root: str, successes_only: bool = True):
@@ -87,7 +92,8 @@ def build_dataset(root: str, successes_only: bool = True):
         if len(ep["ee"]) < 3:
             continue
         p, s, a = make_samples(ep)
-        P.append(p); S.append(s); A.append(a)
+        if len(p):
+            P.append(p); S.append(s); A.append(a)
     return np.concatenate(P), np.concatenate(S), np.concatenate(A), len(eps)
 
 
@@ -344,11 +350,16 @@ class StudentPolicy:
 def evaluate(ckpt: str, trials: int = 20, seed0: int = 1000, tracker_kind: str = "gt", tracker_args=None,
              video: Optional[str] = None, max_time: float = 60.0, verbose: bool = True,
              shadow: Optional[str] = None, takeover_stall: int = 6, camera: str = "top",
-             pointcloud: bool = False) -> Dict[str, Any]:
+             pointcloud: bool = False, dagger_out: Optional[str] = None, json_out: Optional[str] = None,
+             hz: float = 10.0) -> Dict[str, Any]:
     """Closed loop in the twin. ``shadow='teacher'`` runs the Stage 2 shadow/takeover: the teacher plans alongside,
-    and if the block's pose error has not improved for ``takeover_stall`` decisions it executes one push, then hands back."""
-    from pusht.collect import block_points_T, make_tracker
-    from pusht.sim import PUSHER_Z, TRAVEL_Z, PushTSim, VideoRecorder, draw_point_cloud
+    and if the block's pose error has not improved for ``takeover_stall`` decisions it executes one push, then hands back.
+
+    ``dagger_out``: with shadow mode, record every trial as an episode in the collector's format, with an ``expert``
+    flag per row that is True only while the teacher drives; ``student.train`` then uses just the teacher-labelled
+    chunks from the states the student got itself into (DAgger).  ``json_out``: write the results dict."""
+    from pusht.collect import Recorder, block_points_T, make_tracker
+    from pusht.sim import CONTROL_DT, PUSHER_Z, TRAVEL_Z, PushTSim, VideoRecorder, draw_point_cloud
     from pusht.teacher import Teacher, TeacherConfig
 
     sim = PushTSim()
@@ -356,6 +367,9 @@ def evaluate(ckpt: str, trials: int = 20, seed0: int = 1000, tracker_kind: str =
     policy = StudentPolicy(ckpt)
     rec = None
     latest: Dict[str, Any] = {"pts": None}                 # the cloud the policy last saw (for the video panel)
+    if dagger_out:
+        os.makedirs(dagger_out, exist_ok=True)
+    dagger_index: List[Dict[str, Any]] = []
     if video:
         panel = None
         if pointcloud:
@@ -372,10 +386,17 @@ def evaluate(ckpt: str, trials: int = 20, seed0: int = 1000, tracker_kind: str =
         sim.reset(seed=seed)
         tracker = make_tracker(tracker_kind, sim.block_pose, tracker_args, seed)
         teacher = Teacher(sim, tracker.pose, sim.goal, cfg=cfg) if shadow else None
+        drec = None
+        if dagger_out and shadow:
+            drec = Recorder(sim, tracker, points_T, every=max(1, int(round(1.0 / hz / CONTROL_DT))))
+            drec.expert = False
+            callbacks = [c for c in (rec, drec) if c is not None]
+            sim.step_callback = (lambda s, cbs=callbacks: [cb(s) for cb in cbs])
         t0 = sim.sim_time
         best_err, stall, takeovers, decisions = float("inf"), 0, 0, 0
         while sim.sim_time - t0 < max_time:
-            tracker.tick()
+            if drec is None:
+                tracker.tick()                             # the DAgger recorder ticks the tracker itself
             pose = tracker.pose()
             d, dy = G.pose_error(pose, sim.goal)
             if d <= 0.012 and math.degrees(dy) <= 6.0:
@@ -388,7 +409,11 @@ def evaluate(ckpt: str, trials: int = 20, seed0: int = 1000, tracker_kind: str =
             if teacher is not None and stall >= takeover_stall:
                 plan = teacher.plan(pose, sim.pusher_pos()[:2])
                 if plan is not None:
+                    if drec is not None:
+                        drec.expert = True
                     teacher.execute(plan)
+                    if drec is not None:
+                        drec.expert = False
                     takeovers += 1
                 stall = 0
                 continue
@@ -407,6 +432,15 @@ def evaluate(ckpt: str, trials: int = 20, seed0: int = 1000, tracker_kind: str =
         m = sim.metrics()
         results.append({"seed": seed, "success": ok, "reason": reason, "decisions": decisions, "takeovers": takeovers,
                         "sim_time": round(sim.sim_time - t0, 1), **{k: round(v, 4) for k, v in m.items()}})
+        if drec is not None:
+            arrs = drec.arrays()
+            fname = f"ep_{seed:05d}.npz"
+            np.savez_compressed(os.path.join(dagger_out, fname), goal=np.array(sim.goal, dtype=np.float32),
+                                success=np.array(ok), seed=np.array(seed), pushes=np.array(takeovers), points_T=points_T, **arrs)
+            dagger_index.append({"file": fname, "seed": seed, "success": bool(ok), "reason": reason, "dagger": True,
+                                 "pushes": takeovers, "ticks": int(len(arrs.get("t", []))),
+                                 "expert_ticks": int(arrs["expert"].sum()) if "expert" in arrs else 0})
+            sim.step_callback = rec
         if verbose:
             print(f"  seed {seed} {'OK  ' if ok else 'FAIL'} {reason:26s} decisions={decisions:3d} takeovers={takeovers} "
                   f"t={sim.sim_time - t0:5.1f}s pos {m['pos_err_m']*100:4.1f} cm yaw {m['yaw_err_deg']:4.1f} deg")
@@ -417,8 +451,20 @@ def evaluate(ckpt: str, trials: int = 20, seed0: int = 1000, tracker_kind: str =
            "takeovers": sum(r["takeovers"] for r in results), "trials": results}
     if rec is not None:
         out["video"] = rec.close()
+    if dagger_index:
+        meta = {"episodes": len(dagger_index), "seed0": seed0, "hz": hz, "n_points": int(points_T.shape[0]),
+                "tracker": tracker_kind, "dagger": True, "ckpt": ckpt, "successes": sum(e["success"] for e in dagger_index),
+                "expert_ticks": sum(e["expert_ticks"] for e in dagger_index), "index": dagger_index}
+        with open(os.path.join(dagger_out, "index.json"), "w") as f:
+            json.dump(meta, f, indent=1)
+        out["dagger"] = {k: meta[k] for k in ("episodes", "expert_ticks")}
+    if json_out:
+        os.makedirs(os.path.dirname(os.path.abspath(json_out)) or ".", exist_ok=True)
+        with open(json_out, "w") as f:
+            json.dump(out, f, indent=1)
     if verbose:
-        print(f"{out['successes']}/{trials} succeeded" + (f", {out['takeovers']} teacher takeovers" if shadow else ""))
+        print(f"{out['successes']}/{trials} succeeded" + (f", {out['takeovers']} teacher takeovers" if shadow else "")
+              + (f", DAgger: {out['dagger']['expert_ticks']} expert ticks -> {dagger_out}" if dagger_index else ""))
     return out
 
 
@@ -447,13 +493,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     ev.add_argument("--max-time", type=float, default=60.0, help="sim seconds per trial")
     ev.add_argument("--camera", choices=["top", "side"], default="top")
     ev.add_argument("--pointcloud", action="store_true", help="draw the policy's input point cloud beside the video")
+    ev.add_argument("--dagger-out", default=None, help="with --shadow: record teacher-labelled takeovers as a dataset")
+    ev.add_argument("--json", default=None, help="write the results to this JSON file")
     a = ap.parse_args(argv)
     if a.cmd == "train":
         import torch
         train(a.data, a.out, a.steps, a.batch, a.lr, device=torch.device("cpu") if a.cpu else None, arch=a.arch)
     else:
         evaluate(a.ckpt, a.trials, a.seed, a.tracker, a, a.video, max_time=a.max_time, shadow=a.shadow,
-                 camera=a.camera, pointcloud=a.pointcloud)
+                 camera=a.camera, pointcloud=a.pointcloud, dagger_out=a.dagger_out, json_out=a.json)
     return 0
 
 

@@ -74,6 +74,7 @@ class Recorder:
         self.rows: List[Dict[str, Any]] = []
         self._n = 0
         self.t0 = sim.sim_time
+        self.expert = True          # who is driving right now; DAgger sets it False while the student acts
 
     def __call__(self, sim: PushTSim) -> None:
         self.tracker.tick()
@@ -82,7 +83,7 @@ class Recorder:
             return
         pose = self.tracker.pose()
         self.rows.append({"t": sim.sim_time - self.t0, "pose": pose, "pose_true": sim.block_pose(),
-                          "ee": sim.pusher_pos(), "force": sim.contact_force()})
+                          "ee": sim.pusher_pos(), "force": sim.contact_force(), "expert": self.expert})
 
     def arrays(self) -> Dict[str, np.ndarray]:
         if not self.rows:
@@ -92,7 +93,8 @@ class Recorder:
         return {"t": np.array([r["t"] for r in self.rows], dtype=np.float32), "pose": pose,
                 "pose_true": np.array([r["pose_true"] for r in self.rows], dtype=np.float32),
                 "ee": np.array([r["ee"] for r in self.rows], dtype=np.float32),
-                "force": np.array([r["force"] for r in self.rows], dtype=np.float32), "points": pts}
+                "force": np.array([r["force"] for r in self.rows], dtype=np.float32), "points": pts,
+                "expert": np.array([r["expert"] for r in self.rows], dtype=bool)}
 
 
 def collect(episodes: int, out: str, seed0: int = 0, hz: float = 10.0, tracker_kind: str = "gt", args=None,
@@ -145,8 +147,8 @@ def load_episodes(root: str, successes_only: bool = True) -> List[Dict[str, np.n
     idx = json.load(open(os.path.join(root, "index.json")))["index"]
     eps = []
     for e in idx:
-        if successes_only and not e["success"]:
-            continue
+        if successes_only and not e["success"] and not e.get("dagger"):
+            continue                                   # DAgger episodes are expert-labelled whatever the outcome
         with np.load(os.path.join(root, e["file"])) as z:
             eps.append({k: z[k] for k in z.files})
     return eps
