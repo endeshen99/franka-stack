@@ -74,8 +74,28 @@ The noisy tracker (3 mm, 1 deg, 3 ticks latency, 5% dropout) costs a lot because
 poses.  Videos: `logs/pusht/teacher_top.mp4`, `student_top.mp4` (all 20 trials),
 `student_seed10{02,12,00}_side_pc.mp4` (side camera + the policy's input point cloud).
 
-Next: train on `--tracker noisy` demos (the U-Net has not been tested under tracker noise yet); longer U-Net
-runs and a small sweep on nt-box; look at the ~165 deg failures with the point-cloud video.
+### Towards a clean-pose rate near 100% (2026-12-12, afternoon; 100 trials each on nt-box, seeds 2000-2099, 60 s)
+
+Measured properly (20 trials have +-10% noise), then one variable at a time.  All U-Nets, trained from scratch.
+
+| Model | data | horizon | EMA | steps | alone | shadow (takeovers) |
+| --- | --- | --- | --- | --- | --- | --- |
+| A | base 1000 + recovery 500 | 8 | no | 20k | 74/100 | 96/100 (120) |
+| B | + flipped 500 + DAgger set 1 (A's 120 takeovers) | 8 | no | 20k | 71/100 | 90/100 (168) |
+| B-60k | same | 8 | no | 60k | OOM-killed (two trainers + evals on 14 GB RAM) | |
+| **C** | same as B | **16** | **0.9995** | **40k** | **98/100** | pending |
+
+Findings: open-loop imitation of model A is as good on the unseen flipped starts (cos 0.77) as on its training
+sets (0.79-0.87), so the failures were closed-loop (slow rotations, 47 s mean), not unseen states; DAgger data
+and the flipped set alone did not move the number at 20k steps.  Doubling the action horizon (1.6 s, execute
+0.8 s) with EMA weights and 40k steps did: 74 -> 98.  The horizon-8 + EMA control (round 4) tells which of the
+two mattered.  Training RAM: clouds are now built per batch from the tracked pose (`build_dataset_lazy`), so
+several trainers fit beside the evals.  Tools: `scripts/pusht_eval_parallel.sh` (100 trials in ~3 min on 10
+cores, `DAGGER_OUT=` for shadow recording), `student.eval --dagger-out/--json/--exec`, `student.train
+--arch/--ema/--horizon`.
+
+Next: fresh-seed confirmation of C, C's shadow run (DAgger set 3), the horizon-8 control; then the noisy-tracker
+training, since the tracker is what the arm will provide.
 
 ## Commands
 
