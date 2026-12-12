@@ -98,9 +98,10 @@ class Recorder:
 
 
 def collect(episodes: int, out: str, seed0: int = 0, hz: float = 10.0, tracker_kind: str = "gt", args=None,
-            verbose: bool = True, near_goal: float = 0.0) -> Dict[str, Any]:
+            verbose: bool = True, near_goal: float = 0.0, yaw_min_deg: float = 0.0) -> Dict[str, Any]:
     """``near_goal`` is the fraction of episodes that start with the block already near the goal centre (within
-    4 cm) at a random yaw: recovery data for the states a student reaches on its own (centred but rotated)."""
+    4 cm) at a random yaw: recovery data for the states a student reaches on its own (centred but rotated).
+    ``yaw_min_deg`` restricts those starts to |yaw error| >= that (e.g. 140 for the nearly-flipped cases)."""
     os.makedirs(out, exist_ok=True)
     sim = PushTSim()
     points_T = block_points_T()
@@ -113,8 +114,8 @@ def collect(episodes: int, out: str, seed0: int = 0, hz: float = 10.0, tracker_k
         rng = np.random.default_rng(seed + 7_000_003)
         if rng.uniform() < near_goal:
             g = GOAL_DEFAULT
-            sim.reset(seed=seed, start=(g[0] + rng.uniform(-0.04, 0.04), g[1] + rng.uniform(-0.04, 0.04),
-                                        float(rng.uniform(-math.pi, math.pi))))
+            yaw = float(rng.uniform(math.radians(yaw_min_deg), math.pi)) * (1 if rng.uniform() < 0.5 else -1)
+            sim.reset(seed=seed, start=(g[0] + rng.uniform(-0.04, 0.04), g[1] + rng.uniform(-0.04, 0.04), g[2] + yaw))
         else:
             sim.reset(seed=seed)
         tracker = make_tracker(tracker_kind, sim.block_pose, args, seed)
@@ -166,8 +167,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--latency", type=int, default=3)
     ap.add_argument("--dropout", type=float, default=0.05)
     ap.add_argument("--near-goal", type=float, default=0.0, help="fraction of episodes starting near the goal (recovery data)")
+    ap.add_argument("--yaw-min-deg", type=float, default=0.0, help="near-goal starts: minimum |yaw error| in degrees")
     a = ap.parse_args(argv)
-    collect(a.episodes, a.out, a.seed, a.hz, a.tracker, a, near_goal=a.near_goal)
+    collect(a.episodes, a.out, a.seed, a.hz, a.tracker, a, near_goal=a.near_goal, yaw_min_deg=a.yaw_min_deg)
     return 0
 
 
