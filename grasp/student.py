@@ -330,9 +330,9 @@ def evaluate(ckpt: str, trials: int = 20, seed0: int = 1000, tracker_kind: str =
             ticker = drec
         else:
             ticker = (lambda s, tr=tracker: tr.tick())
-        cbs = [c for c in (rec, ticker) if c is not None]
-        sim.step_callback = (lambda s, cbs=cbs: [cb(s) for cb in cbs])
         mon = StageMonitor(sim)
+        cbs = [c for c in (rec, ticker, lambda s, m=mon: m.update()) if c is not None]   # the ladder is watched every step
+        sim.step_callback = (lambda s, cbs=cbs: [cb(s) for cb in cbs])
         t0 = sim.sim_time
         decisions, stall, last_n, takeovers = 0, 0, 0, 0
         force = sim.force_cmd
