@@ -157,7 +157,8 @@ def device_auto():
     return torch.device("cpu")
 
 
-def build_model(n_points: int = 256, hidden: int = 256, cond_dim: int = 128, horizon: int = H):
+def build_model(n_points: int = 256, hidden: int = 256, cond_dim: int = 128, horizon: int = H, act_dim: int = 3,
+                state_dim: int = 3):
     torch = _torch()
     nn = torch.nn
 
@@ -174,11 +175,11 @@ def build_model(n_points: int = 256, hidden: int = 256, cond_dim: int = 128, hor
         def __init__(self):
             super().__init__()
             self.enc = PointNet()
-            self.state = nn.Sequential(nn.Linear(3, 64), nn.GELU(), nn.Linear(64, 64))
+            self.state = nn.Sequential(nn.Linear(state_dim, 64), nn.GELU(), nn.Linear(64, 64))
             self.temb = nn.Sequential(nn.Linear(32, 64), nn.GELU(), nn.Linear(64, 64))
-            d_in = horizon * 3 + cond_dim + 64 + 64
+            d_in = horizon * act_dim + cond_dim + 64 + 64
             self.net = nn.Sequential(nn.Linear(d_in, hidden), nn.GELU(), nn.Linear(hidden, hidden), nn.GELU(),
-                                     nn.Linear(hidden, hidden), nn.GELU(), nn.Linear(hidden, horizon * 3))
+                                     nn.Linear(hidden, hidden), nn.GELU(), nn.Linear(hidden, horizon * act_dim))
 
         def cond(self, pts, state):
             return torch.cat([self.enc(pts), self.state(state)], dim=-1)
@@ -194,7 +195,7 @@ def build_model(n_points: int = 256, hidden: int = 256, cond_dim: int = 128, hor
 
 
 def build_unet(n_points: int = 256, cond_dim: int = 128, dims=(128, 256), kernel: int = 3, n_groups: int = 8,
-               horizon: int = H):
+               horizon: int = H, act_dim: int = 3, state_dim: int = 3):
     """DP3 / Diffusion-Policy style ConditionalUnet1D over the (3, H) action chunk, scaled down for H = 8.
 
     Conv1d residual blocks with GroupNorm and FiLM conditioning on [point features, state features, timestep];
@@ -229,18 +230,18 @@ def build_unet(n_points: int = 256, cond_dim: int = 128, dims=(128, 256), kernel
         def __init__(self):
             super().__init__()
             self.enc = PointNet()
-            self.state = nn.Sequential(nn.Linear(3, 64), nn.GELU(), nn.Linear(64, 64))
+            self.state = nn.Sequential(nn.Linear(state_dim, 64), nn.GELU(), nn.Linear(64, 64))
             self.temb = nn.Sequential(nn.Linear(32, 64), nn.GELU(), nn.Linear(64, 64))
             cdim = cond_dim + 64 + 64
             d0, d1 = dims
-            self.down1 = nn.ModuleList([ResBlock(3, d0, cdim), ResBlock(d0, d0, cdim)])
+            self.down1 = nn.ModuleList([ResBlock(act_dim, d0, cdim), ResBlock(d0, d0, cdim)])
             self.pool = nn.Conv1d(d0, d0, 3, stride=2, padding=1)
             self.down2 = nn.ModuleList([ResBlock(d0, d1, cdim), ResBlock(d1, d1, cdim)])
             self.mid = nn.ModuleList([ResBlock(d1, d1, cdim), ResBlock(d1, d1, cdim)])
             self.unpool = nn.ConvTranspose1d(d1, d0, 4, stride=2, padding=1)
             self.up = nn.ModuleList([ResBlock(2 * d0, d0, cdim), ResBlock(d0, d0, cdim)])
             self.out = nn.Sequential(nn.Conv1d(d0, d0, kernel, padding=kernel // 2), nn.GroupNorm(n_groups, d0), nn.Mish(),
-                                     nn.Conv1d(d0, 3, 1))
+                                     nn.Conv1d(d0, act_dim, 1))
 
         def cond(self, pts, state):
             return torch.cat([self.enc(pts), self.state(state)], dim=-1)
@@ -251,7 +252,7 @@ def build_unet(n_points: int = 256, cond_dim: int = 128, dims=(128, 256), kernel
             freqs = torch.exp(-math.log(10000) * torch.arange(half, device=x.device) / half)
             ang = t.float()[:, None] * freqs[None]
             c = torch.cat([cond, self.temb(torch.cat([ang.sin(), ang.cos()], dim=-1))], dim=-1)
-            h = x.view(B, horizon, 3).transpose(1, 2)  # (B, 3, horizon)
+            h = x.view(B, horizon, act_dim).transpose(1, 2)  # (B, act_dim, horizon)
             for blk in self.down1:
                 h = blk(h, c)
             skip = h
@@ -264,16 +265,16 @@ def build_unet(n_points: int = 256, cond_dim: int = 128, dims=(128, 256), kernel
             h = torch.cat([h, skip], dim=1)
             for blk in self.up:
                 h = blk(h, c)
-            return self.out(h).transpose(1, 2).reshape(B, horizon * 3)
+            return self.out(h).transpose(1, 2).reshape(B, horizon * act_dim)
 
     return Unet()
 
 
-def make_model(arch: str, n_points: int, horizon: int = H):
+def make_model(arch: str, n_points: int, horizon: int = H, act_dim: int = 3, state_dim: int = 3):
     if arch == "unet":
-        return build_unet(n_points=n_points, horizon=horizon)
+        return build_unet(n_points=n_points, horizon=horizon, act_dim=act_dim, state_dim=state_dim)
     if arch == "mlp":
-        return build_model(n_points=n_points, horizon=horizon)
+        return build_model(n_points=n_points, horizon=horizon, act_dim=act_dim, state_dim=state_dim)
     raise ValueError(f"unknown arch {arch!r}")
 
 
