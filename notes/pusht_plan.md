@@ -62,16 +62,20 @@ physics, not about the FR3.
 | 200 teacher episodes, 12k steps | 5/20 | - | 17/20, 89 takeovers | - |
 | 1000 episodes, 20k steps | 8/20 | 15/20 | 15/20, 58 takeovers | - |
 | 1000 + 500 recovery episodes (`--near-goal 1.0`), 20k steps | 11/20 | 15/20 | 17/20, 61 takeovers | 8/20 |
+| same data, **1D U-Net denoiser** (`--arch unet`, 3.0 M), 20k steps | **15/20** | 16/20 | **20/20, 27 takeovers** | - |
 
-Teacher: 200/200 and 1000/1000 on the same distribution in 18-33 s.  Training is 4-6 min on MPS
-(1 M parameters, from scratch).  Failures are mostly the block centred on the goal but rotated 115-135 deg,
+Teacher: 200/200 and 1000/1000 on the same distribution in 18-33 s.  Training from scratch: the MLP (0.26 M)
+takes 4-6 min on the Mac's MPS; the U-Net (3.0 M) 20 min on MPS and 288 s on nt-box's RTX 5060 (torch 2.15
+cu132 installed in nt-box's `.venv` on 2026-12-12; episodes rsync'd to `data/pusht/` there).  The U-Net student
+finishes successful trials in 35-55 s (MLP: 55-60 s); its failures are the block centred but turned ~160-167 deg
+(bar on the wrong side), a different and rarer case than the MLP's 120-135 deg stalls.  Failures are mostly the block centred on the goal but rotated 115-135 deg,
 which the student resolves slowly (hence 60 s vs 90 s); the five failures left at 90 s are not understood yet.
 The noisy tracker (3 mm, 1 deg, 3 ticks latency, 5% dropout) costs a lot because the student saw only clean
 poses.  Videos: `logs/pusht/teacher_top.mp4`, `student_top.mp4` (all 20 trials),
 `student_seed10{02,12,00}_side_pc.mp4` (side camera + the policy's input point cloud).
 
-Next: train on `--tracker noisy` demos; DP3's 1D U-Net denoiser and longer training; look at the five hard
-failures with the point-cloud video.
+Next: train on `--tracker noisy` demos (the U-Net has not been tested under tracker noise yet); longer U-Net
+runs and a small sweep on nt-box; look at the ~165 deg failures with the point-cloud video.
 
 ## Commands
 
@@ -80,7 +84,7 @@ failures with the point-cloud video.
 .venv/bin/python -m pusht.collect --episodes 200 --out data/pusht/teacher_gt         # demonstrations
 .venv/bin/python -m pusht.student train --data data/pusht/teacher_gt --out data/pusht/student_gt --steps 12000
 .venv/bin/python -m pusht.collect --episodes 500 --out data/pusht/teacher_recovery --seed 20000 --near-goal 1.0   # recovery starts
-.venv/bin/python -m pusht.student train --data data/pusht/teacher_gt_1k,data/pusht/teacher_recovery --out data/pusht/student_gt_1k_rec --steps 20000
+.venv/bin/python -m pusht.student train --data data/pusht/teacher_gt_1k,data/pusht/teacher_recovery --out data/pusht/student_unet_1k_rec --steps 20000 --arch unet   # best so far; 5 min on nt-box
 .venv/bin/python -m pusht.student eval --ckpt data/pusht/student_gt/student.pt --trials 20 [--max-time 90] [--tracker noisy] [--shadow teacher] [--video ... --camera side --pointcloud]
 .venv/bin/python -m pusht.force summary --data data/pusht/teacher_gt
 .venv/bin/python -m pusht.force compare --sim data/pusht/teacher_gt/ep_00000.npz --real <t,fx,fy,fz.csv> --png logs/pusht/force.png
