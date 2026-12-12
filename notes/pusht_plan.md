@@ -105,7 +105,11 @@ checkpoint `data/pusht/student_unet_r6_h16_ema_160k_all/student.pt` (nt-box and 
 x0 prediction, horizon 16 / execute 8, EMA 0.9995, 160k steps, batch 128, on 1000 base + 500 recovery + 500
 flipped teacher episodes + four DAgger sets (318 teacher takeovers).  Failures that remain are stochastic (a
 failing seed usually succeeds on a rerun with different sampler noise).
-Next: the noisy-tracker training, since the tracker is what the arm will provide.
+**Noisy tracker (3 mm, 1 deg, 3 ticks = 50 ms latency, 5% dropout), model E: 97/100** on the fresh seeds, the three
+misses 3-5 cm position near-misses with yaw < 4 deg.  (A first reading of 22/100 was an evaluation bug: the
+tracker was ticked once per policy decision instead of once per sim step, so 3 ticks of latency meant 2.4 s;
+fixed in 7040664.)  Next: a harsher-noise sweep to find E's tolerance envelope, and a model trained on
+noisy-tracker demos (`data/pusht/noisy_*`) if the envelope is too tight for the real estimator.
 
 ## Commands
 
