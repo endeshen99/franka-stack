@@ -81,6 +81,49 @@ def make_samples(ep: Dict[str, np.ndarray], horizon: int = H) -> Tuple[np.ndarra
     return pts_g[keep].astype(np.float32), state[keep].astype(np.float32), acts[keep].astype(np.float32)
 
 
+def make_samples_lazy(ep: Dict[str, np.ndarray], horizon: int = H) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Like ``make_samples`` but returns the tracked block pose in the goal frame (T, 3) instead of the point
+    cloud; ``clouds_from_poses`` rebuilds the clouds per batch.  Same rows, same order."""
+    goal = ep["goal"].astype(np.float64)
+    pose = ep["pose"].astype(np.float64)
+    pose_g = np.column_stack([to_goal_frame(goal, pose[:, :2]), pose[:, 2] - goal[2]])
+    ep2 = dict(ep)
+    ep2["points"] = np.zeros((len(pose), 1, 3), np.float32)           # placeholder, dropped below
+    _, state, acts = make_samples(ep2, horizon)
+    expert = ep["expert"].astype(bool) if "expert" in ep else np.ones(len(pose), bool)
+    keep = np.array([expert[t: min(len(pose), t + horizon + 1)].all() for t in range(len(pose))])
+    return pose_g[keep].astype(np.float32), state, acts
+
+
+def clouds_from_poses(points_T, pose_g):
+    """torch: block points in the T frame (N, 3) + poses in the goal frame (B, 3) -> clouds (B, N, 3) in the goal frame."""
+    torch = _torch()
+    c, s_ = torch.cos(pose_g[:, 2]), torch.sin(pose_g[:, 2])
+    x = points_T[None, :, 0] * c[:, None] - points_T[None, :, 1] * s_[:, None] + pose_g[:, 0:1]
+    y = points_T[None, :, 0] * s_[:, None] + points_T[None, :, 1] * c[:, None] + pose_g[:, 1:2]
+    z = points_T[None, :, 2].expand(len(pose_g), -1)
+    return torch.stack([x, y, z], dim=-1)
+
+
+def build_dataset_lazy(root: str, successes_only: bool = True, horizon: int = H):
+    """Memory-light dataset: (poses_g (N,3), state (N,3), actions (N,H,3), n_episodes, points_T (n,3))."""
+    from pusht.collect import load_episodes
+    eps = []
+    for r in str(root).split(","):
+        eps += load_episodes(r.strip(), successes_only)
+    Pg, S, A = [], [], []
+    points_T = None
+    for ep in eps:
+        if len(ep["ee"]) < 3:
+            continue
+        pg, st, a = make_samples_lazy(ep, horizon)
+        if len(pg):
+            Pg.append(pg); S.append(st); A.append(a)
+        if points_T is None:
+            points_T = ep["points_T"].astype(np.float32)
+    return np.concatenate(Pg), np.concatenate(S), np.concatenate(A), len(eps), points_T
+
+
 def build_dataset(root: str, successes_only: bool = True, horizon: int = H):
     """``root`` may be several dataset directories separated by commas."""
     from pusht.collect import load_episodes
@@ -275,9 +318,10 @@ def train(data_root: str, out_dir: str, steps: int = 12000, batch: int = 128, lr
     the policy, as Diffusion Policy / DP3 do; the raw weights are kept under ``model_raw``."""
     torch = _torch()
     torch.manual_seed(seed)
-    P, S, A, n_eps = build_dataset(data_root, horizon=horizon)
+    P, S, A, n_eps, points_T = build_dataset_lazy(data_root, horizon=horizon)      # P = poses; clouds built per batch
     dev = device or device_auto()
-    model = make_model(arch, n_points=P.shape[1], horizon=horizon).to(dev)
+    pts_T = torch.tensor(points_T, device=dev)
+    model = make_model(arch, n_points=len(points_T), horizon=horizon).to(dev)
     n_params = sum(p.numel() for p in model.parameters())
     ema_model = None
     if ema > 0:
@@ -294,7 +338,8 @@ def train(data_root: str, out_dir: str, steps: int = 12000, batch: int = 128, lr
     losses = []
     for it in range(1, steps + 1):
         idx = torch.tensor(rng.integers(0, len(Pt), batch))
-        pts, st, a0 = Pt[idx].to(dev), St[idx].to(dev), At[idx].to(dev)
+        pg, st, a0 = Pt[idx].to(dev), St[idx].to(dev), At[idx].to(dev)
+        pts = clouds_from_poses(pts_T, pg)
         pts = pts + 0.002 * torch.randn_like(pts)                     # point jitter (2 mm): tracker-like noise
         t = torch.randint(0, diff.steps, (batch,), device=dev)
         noise = torch.randn_like(a0)
@@ -318,7 +363,7 @@ def train(data_root: str, out_dir: str, steps: int = 12000, batch: int = 128, lr
     os.makedirs(out_dir, exist_ok=True)
     ckpt = os.path.join(out_dir, "student.pt")
     torch.save({"model": (ema_model or model).state_dict(), "model_raw": model.state_dict() if ema_model is not None else None,
-                "n_points": int(P.shape[1]), "H": horizon, "act_scale": ACT_SCALE, "arch": arch,
+                "n_points": int(len(points_T)), "H": horizon, "act_scale": ACT_SCALE, "arch": arch,
                 "train": {"data": data_root, "episodes": n_eps, "samples": int(len(P)), "steps": steps, "batch": batch,
                           "arch": arch, "params": int(n_params), "ema": ema, "horizon": horizon,
                           "lr": lr, "final_loss": float(np.mean(losses[-100:])), "wall_s": round(time.time() - t0, 1),
