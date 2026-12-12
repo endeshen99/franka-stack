@@ -457,13 +457,14 @@ def evaluate(ckpt: str, trials: int = 20, seed0: int = 1000, tracker_kind: str =
         if dagger_out and shadow:
             drec = Recorder(sim, tracker, points_T, every=max(1, int(round(1.0 / hz / CONTROL_DT))))
             drec.expert = False
-            callbacks = [c for c in (rec, drec) if c is not None]
-            sim.step_callback = (lambda s, cbs=callbacks: [cb(s) for cb in cbs])
+            ticker = drec                                  # the recorder ticks the tracker every sim step
+        else:
+            ticker = (lambda s, tr=tracker: tr.tick())     # tick per sim step, as the collector does (latency in ticks)
+        callbacks = [c for c in (rec, ticker) if c is not None]
+        sim.step_callback = (lambda s, cbs=callbacks: [cb(s) for cb in cbs])
         t0 = sim.sim_time
         best_err, stall, takeovers, decisions = float("inf"), 0, 0, 0
         while sim.sim_time - t0 < max_time:
-            if drec is None:
-                tracker.tick()                             # the DAgger recorder ticks the tracker itself
             pose = tracker.pose()
             d, dy = G.pose_error(pose, sim.goal)
             if d <= 0.012 and math.degrees(dy) <= 6.0:
@@ -507,7 +508,7 @@ def evaluate(ckpt: str, trials: int = 20, seed0: int = 1000, tracker_kind: str =
             dagger_index.append({"file": fname, "seed": seed, "success": bool(ok), "reason": reason, "dagger": True,
                                  "pushes": takeovers, "ticks": int(len(arrs.get("t", []))),
                                  "expert_ticks": int(arrs["expert"].sum()) if "expert" in arrs else 0})
-            sim.step_callback = rec
+        sim.step_callback = rec
         if verbose:
             print(f"  seed {seed} {'OK  ' if ok else 'FAIL'} {reason:26s} decisions={decisions:3d} takeovers={takeovers} "
                   f"t={sim.sim_time - t0:5.1f}s pos {m['pos_err_m']*100:4.1f} cm yaw {m['yaw_err_deg']:4.1f} deg")
