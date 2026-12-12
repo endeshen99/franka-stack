@@ -108,8 +108,19 @@ failing seed usually succeeds on a rerun with different sampler noise).
 **Noisy tracker (3 mm, 1 deg, 3 ticks = 50 ms latency, 5% dropout), model E: 97/100** on the fresh seeds, the three
 misses 3-5 cm position near-misses with yaw < 4 deg.  (A first reading of 22/100 was an evaluation bug: the
 tracker was ticked once per policy decision instead of once per sim step, so 3 ticks of latency meant 2.4 s;
-fixed in 7040664.)  Next: a harsher-noise sweep to find E's tolerance envelope, and a model trained on
-noisy-tracker demos (`data/pusht/noisy_*`) if the envelope is too tight for the real estimator.
+fixed in 7040664.)  Component diagnostic on E: jitter 3 mm / 1 deg alone 98/100, dropout 5% alone 99/100, so latency is the only
+sensitivity.  **Model F** = E's recipe trained on the clean sets + the same three sets collected through the noisy
+tracker (`data/pusht/noisy_*`, 2000 episodes) + all DAgger sets, 160k steps (26 min on nt-box):
+
+| 100 trials, fresh seeds 7000-7099 | E (clean demos) | F (clean + noisy demos) |
+| --- | --- | --- |
+| clean pose | 100 | 99 |
+| default noise (3 mm, 1 deg, 50 ms, 5% dropout) | 97 | 99 |
+| 2x noise (6 mm, 2 deg, 100 ms, 10% dropout) | 84 | 91 |
+| latency only, 0.5 s | 95 | 99 |
+
+F is the Push-T policy to carry forward: `data/pusht/student_unet_r7_noisy_160k/student.pt` (nt-box).  What the real
+estimator must deliver for this policy: within about 5 mm, 2 deg and 100 ms, which FoundationPose on the ZED can.
 
 ## Commands
 
