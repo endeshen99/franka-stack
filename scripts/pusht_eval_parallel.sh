@@ -7,6 +7,7 @@ set -euo pipefail
 CKPT=$1; OUT=$2; TRIALS=${3:-100}; WORKERS=${4:-10}; SEED0=${5:-2000}; shift 5 2>/dev/null || shift $#
 EXTRA=("$@")
 PY=${PY:-.venv/bin/python}
+export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 TORCH_NUM_THREADS=1   # one thread per worker; the policy is tiny, MuJoCo is the cost
 mkdir -p "$OUT"
 PER=$(( (TRIALS + WORKERS - 1) / WORKERS ))
 pids=()

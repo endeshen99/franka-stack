@@ -319,6 +319,8 @@ def train(data_root: str, out_dir: str, steps: int = 12000, batch: int = 128, lr
 class StudentPolicy:
     def __init__(self, ckpt: str, device=None, ddim_steps: int = 10, seed: int = 0) -> None:
         torch = _torch()
+        if os.environ.get("TORCH_NUM_THREADS"):
+            torch.set_num_threads(int(os.environ["TORCH_NUM_THREADS"]))
         self.dev = device or torch.device("cpu")
         ck = torch.load(ckpt, map_location="cpu")
         self.model = make_model(ck.get("arch", "mlp"), n_points=ck["n_points"]).to(self.dev)
