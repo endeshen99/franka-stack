@@ -144,6 +144,89 @@ def build_model(n_points: int = 256, hidden: int = 256, cond_dim: int = 128):
     return Denoiser()
 
 
+def build_unet(n_points: int = 256, cond_dim: int = 128, dims=(128, 256), kernel: int = 3, n_groups: int = 8):
+    """DP3 / Diffusion-Policy style ConditionalUnet1D over the (3, H) action chunk, scaled down for H = 8.
+
+    Conv1d residual blocks with GroupNorm and FiLM conditioning on [point features, state features, timestep];
+    one downsample (H -> H/2), a mid block, one upsample with a skip connection."""
+    torch = _torch()
+    nn = torch.nn
+
+    class PointNet(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.mlp = nn.Sequential(nn.Linear(3, 64), nn.GELU(), nn.Linear(64, 128), nn.GELU(), nn.Linear(128, cond_dim))
+            self.post = nn.Sequential(nn.LayerNorm(cond_dim), nn.Linear(cond_dim, cond_dim), nn.GELU())
+
+        def forward(self, pts):
+            return self.post(self.mlp(pts).max(dim=1).values)
+
+    class ResBlock(nn.Module):
+        def __init__(self, cin, cout, cdim):
+            super().__init__()
+            self.c1 = nn.Sequential(nn.Conv1d(cin, cout, kernel, padding=kernel // 2), nn.GroupNorm(n_groups, cout), nn.Mish())
+            self.c2 = nn.Sequential(nn.Conv1d(cout, cout, kernel, padding=kernel // 2), nn.GroupNorm(n_groups, cout), nn.Mish())
+            self.film = nn.Sequential(nn.Mish(), nn.Linear(cdim, 2 * cout))
+            self.skip = nn.Conv1d(cin, cout, 1) if cin != cout else nn.Identity()
+
+        def forward(self, x, c):
+            h = self.c1(x)
+            scale, bias = self.film(c)[:, :, None].chunk(2, dim=1)
+            h = h * (1 + scale) + bias
+            return self.c2(h) + self.skip(x)
+
+    class Unet(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.enc = PointNet()
+            self.state = nn.Sequential(nn.Linear(3, 64), nn.GELU(), nn.Linear(64, 64))
+            self.temb = nn.Sequential(nn.Linear(32, 64), nn.GELU(), nn.Linear(64, 64))
+            cdim = cond_dim + 64 + 64
+            d0, d1 = dims
+            self.down1 = nn.ModuleList([ResBlock(3, d0, cdim), ResBlock(d0, d0, cdim)])
+            self.pool = nn.Conv1d(d0, d0, 3, stride=2, padding=1)
+            self.down2 = nn.ModuleList([ResBlock(d0, d1, cdim), ResBlock(d1, d1, cdim)])
+            self.mid = nn.ModuleList([ResBlock(d1, d1, cdim), ResBlock(d1, d1, cdim)])
+            self.unpool = nn.ConvTranspose1d(d1, d0, 4, stride=2, padding=1)
+            self.up = nn.ModuleList([ResBlock(2 * d0, d0, cdim), ResBlock(d0, d0, cdim)])
+            self.out = nn.Sequential(nn.Conv1d(d0, d0, kernel, padding=kernel // 2), nn.GroupNorm(n_groups, d0), nn.Mish(),
+                                     nn.Conv1d(d0, 3, 1))
+
+        def cond(self, pts, state):
+            return torch.cat([self.enc(pts), self.state(state)], dim=-1)
+
+        def forward(self, x, t, cond):                # x (B, H*3) flattened as in the MLP; returns the same layout
+            B = x.shape[0]
+            half = 16
+            freqs = torch.exp(-math.log(10000) * torch.arange(half, device=x.device) / half)
+            ang = t.float()[:, None] * freqs[None]
+            c = torch.cat([cond, self.temb(torch.cat([ang.sin(), ang.cos()], dim=-1))], dim=-1)
+            h = x.view(B, H, 3).transpose(1, 2)        # (B, 3, H)
+            for blk in self.down1:
+                h = blk(h, c)
+            skip = h
+            h = self.pool(h)
+            for blk in self.down2:
+                h = blk(h, c)
+            for blk in self.mid:
+                h = blk(h, c)
+            h = self.unpool(h)
+            h = torch.cat([h, skip], dim=1)
+            for blk in self.up:
+                h = blk(h, c)
+            return self.out(h).transpose(1, 2).reshape(B, H * 3)
+
+    return Unet()
+
+
+def make_model(arch: str, n_points: int):
+    if arch == "unet":
+        return build_unet(n_points=n_points)
+    if arch == "mlp":
+        return build_model(n_points=n_points)
+    raise ValueError(f"unknown arch {arch!r}")
+
+
 class Diffusion:
     """DDPM with a cosine schedule; x0 (sample) prediction; DDIM sampling."""
 
@@ -180,12 +263,13 @@ class Diffusion:
 
 
 def train(data_root: str, out_dir: str, steps: int = 12000, batch: int = 128, lr: float = 3e-4, seed: int = 0,
-          device=None, verbose: bool = True) -> Dict[str, Any]:
+          device=None, verbose: bool = True, arch: str = "mlp") -> Dict[str, Any]:
     torch = _torch()
     torch.manual_seed(seed)
     P, S, A, n_eps = build_dataset(data_root)
     dev = device or device_auto()
-    model = build_model(n_points=P.shape[1]).to(dev)
+    model = make_model(arch, n_points=P.shape[1]).to(dev)
+    n_params = sum(p.numel() for p in model.parameters())
     diff = Diffusion()
     opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-4)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, steps)
@@ -211,14 +295,15 @@ def train(data_root: str, out_dir: str, steps: int = 12000, batch: int = 128, lr
             print(f"  step {it:5d}/{steps} loss {np.mean(losses[-100:]):.4f}  ({time.time() - t0:.0f} s)")
     os.makedirs(out_dir, exist_ok=True)
     ckpt = os.path.join(out_dir, "student.pt")
-    torch.save({"model": model.state_dict(), "n_points": int(P.shape[1]), "H": H, "act_scale": ACT_SCALE,
+    torch.save({"model": model.state_dict(), "n_points": int(P.shape[1]), "H": H, "act_scale": ACT_SCALE, "arch": arch,
                 "train": {"data": data_root, "episodes": n_eps, "samples": int(len(P)), "steps": steps, "batch": batch,
+                          "arch": arch, "params": int(n_params),
                           "lr": lr, "final_loss": float(np.mean(losses[-100:])), "wall_s": round(time.time() - t0, 1),
                           "device": str(dev)}}, ckpt)
     with open(os.path.join(out_dir, "train.json"), "w") as f:
         json.dump(torch.load(ckpt, map_location="cpu")["train"], f, indent=1)
     if verbose:
-        print(f"saved {ckpt}  ({n_eps} episodes, {len(P)} samples, {time.time() - t0:.0f} s on {dev})")
+        print(f"saved {ckpt}  ({arch}, {n_params/1e6:.2f} M params, {n_eps} episodes, {len(P)} samples, {time.time() - t0:.0f} s on {dev})")
     return {"ckpt": ckpt, "final_loss": float(np.mean(losses[-100:])), "samples": int(len(P)), "episodes": n_eps}
 
 
@@ -230,7 +315,7 @@ class StudentPolicy:
         torch = _torch()
         self.dev = device or torch.device("cpu")
         ck = torch.load(ckpt, map_location="cpu")
-        self.model = build_model(n_points=ck["n_points"]).to(self.dev)
+        self.model = make_model(ck.get("arch", "mlp"), n_points=ck["n_points"]).to(self.dev)
         self.model.load_state_dict(ck["model"])
         self.model.eval()
         self.diff = Diffusion()
@@ -347,6 +432,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     tr.add_argument("--batch", type=int, default=128)
     tr.add_argument("--lr", type=float, default=3e-4)
     tr.add_argument("--cpu", action="store_true")
+    tr.add_argument("--arch", choices=["mlp", "unet"], default="mlp", help="denoiser: MLP (default) or DP3-style 1D U-Net")
     ev = sub.add_parser("eval")
     ev.add_argument("--ckpt", default=os.path.join(REPO_ROOT, "data", "pusht", "student_gt", "student.pt"))
     ev.add_argument("--trials", type=int, default=20)
@@ -364,7 +450,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     a = ap.parse_args(argv)
     if a.cmd == "train":
         import torch
-        train(a.data, a.out, a.steps, a.batch, a.lr, device=torch.device("cpu") if a.cpu else None)
+        train(a.data, a.out, a.steps, a.batch, a.lr, device=torch.device("cpu") if a.cpu else None, arch=a.arch)
     else:
         evaluate(a.ckpt, a.trials, a.seed, a.tracker, a, a.video, max_time=a.max_time, shadow=a.shadow,
                  camera=a.camera, pointcloud=a.pointcloud)
