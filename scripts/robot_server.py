@@ -998,7 +998,8 @@ def make_backend(args) -> GuardedRobot:
     if args.backend in ("real", "fake"):
         common["calibration"] = load_calibration(args.calibration, wrist_camera=args.wrist_camera)
     if args.backend == "sim":
-        os.environ.setdefault("MUJOCO_GL", "egl")
+        if sys.platform.startswith("linux"):
+            os.environ.setdefault("MUJOCO_GL", "egl")      # headless Linux; macOS uses its default GL
         from sim.sim_robot import SimRobot
         robot = SimRobot(scene_path=args.scene, verbose=False, servo_dt=1.0 / args.hz, realtime=args.sim_realtime,
                          extra_assets=list(args.asset or BENCH_ASSETS))

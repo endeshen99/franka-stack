@@ -1,0 +1,88 @@
+# Push-T from a 3D model: the four stages and what runs where
+
+Goal (2026-12-12): a policy that takes a 3D representation of the object (here the T block's model, consumed
+as a point cloud) and outputs the actions, and eventually the force, to complete Push-T; then the same
+machinery for lift / scoop / pour steps of the coffee task.  No arm in these experiments: the pusher is a
+point that mimics the closed gripper tip (`pusht/sim.py`), so results are about geometry, perception and
+physics, not about the FR3.
+
+| Stage | What | Where it runs | Status |
+| --- | --- | --- | --- |
+| 1 | Scripted teacher in the twin, from exact state | Mac / nt-box, CPU | **done**: 20/20 (seeds 100-119), 8-15 pushes, 18-33 s |
+| 2 | Tracked twin: policies read a tracker, not the simulator | sim: Mac; real: nt-box | sim side built (`tracker.py`, shadow/takeover in `student.evaluate --shadow teacher`); real tracker (FoundationPose on the ZED/D405) is station work |
+| 3 | Point-cloud diffusion student on teacher episodes | Mac (MPS/CPU) or nt-box | built (`collect.py`, `student.py`); 11/20 alone at 60 s, 15/20 at 90 s, 17/20 with teacher takeover (results below) |
+| 4 | Force: twin's pusher force logged; comparison against the arm | sim: Mac; real: nt-box with a wrist sensor | logging + comparison tool built (`force.py`); 2339 pushes: median 0.77 N mean / 1.07 N peak; real trace pending |
+
+## The pieces
+
+- `real2sim/make_tblock.py`: the T as a watertight mesh (two boxes, manifold union) plus the goal outline,
+  emitted like scan assets into `sim/assets/tblock`, `sim/assets/tgoal`. Classic 4:1 / 1:3 proportions,
+  120 x 30 bar, 30 x 90 stem, 25 mm tall, 95 g, friction 0.7.
+- `pusht/geometry.py`: footprint, outline with inward normals, deterministic surface point sampling of the
+  mesh, pose error and footprint IoU.  Everything the controller and the student know about the shape.
+- `pusht/sim.py`: the twin.  Pusher = cylinder r 10 mm on x/y/z slides, stiff position actuators; contact
+  force from `cfrc_ext` and a tip force sensor. `get_ee_pose` / `move_ee` mirror the arm skill API so the
+  same controller can later drive `SkillAPI` on the FR3. Top and side cameras, MP4 recording.
+- `pusht/teacher.py`: greedy quasi-static pushing. Score every outline point by alignment of its inward
+  normal with the desired translation and of its torque with the desired rotation (weights follow which error
+  dominates), stand-off behind it, stroke <= 3.5 cm, re-plan from the measured pose.
+- `pusht/collect.py`: teacher episodes at 10 Hz: block pose (tracked and true), pusher, force, and the block's
+  point cloud placed with the tracked pose.  `--tracker noisy` collects what a real tracker would deliver.
+- `pusht/student.py`: DP3-style policy. PointNet encoder over 256 points + pusher state, in the goal frame;
+  MLP denoiser, DDPM 100 / DDIM 10; action = next 8 pusher positions (xy deltas + travel/push height bit),
+  4 executed before re-planning. `evaluate` runs it closed loop; `--shadow teacher` is the Stage 2 loop:
+  the teacher plans alongside and takes over one push when the student stalls.
+- `pusht/force.py`: per-push force statistics from episodes; `compare` aligns a sim trace with a real
+  `t,fx,fy,fz` CSV by push onset and reports peak/mean ratios and RMS difference (the identification signal).
+
+## Design decisions
+
+- **Pose, not pixels, between perception and control.** The teacher and student consume a pose (from a
+  tracker) and the shape model; a tracked twin on the arm needs a pose estimator and nothing else changes.
+- **Goal frame for the student.** Points and pusher are expressed relative to the goal pose so one policy
+  covers any goal placement; randomising the start covers the rest.
+- **Actions are future pusher positions**, like DP3 imitating EE poses, with a height bit so the policy can
+  hop over the block as the teacher does. Execution is position control at 8 cm/s; force is read, not
+  commanded, until Stage 4 adds a force/stiffness head.
+- **The point cloud comes from the model placed at the tracked pose**, i.e. complete and noise-free geometry
+  with pose noise, which is exactly what a mesh-based tracker gives. A depth-camera partial cloud is a
+  different input and would need the real-side tracker first.
+- **The denoiser predicts the clean action chunk (x0), not the noise.** Epsilon prediction never trained on
+  this 24-dim target (R^2 < 0 against held-out samples at 4k and 12k steps, 0/20 closed loop); x0 prediction
+  with the same network and schedule reaches R^2 0.5 and the numbers below. Direct regression on the same
+  encoder reaches R^2 0.6, so the conditioning is fine and the gap to the teacher is the policy head and data.
+- **Forces are small.** Pushing a 95 g block at 0.7 friction is 0.5-0.8 N; the FR3's O_F_ext_hat_K will
+  not resolve that, so the real Stage 4 needs a wrist sensor or a heavier object (the plan said so and the
+  twin now puts a number on it).
+
+## Results (2026-12-12, Mac, 20 trials, seeds 1000-1019, ground-truth tracker unless noted)
+
+| Student (demos) | 60 s limit | 90 s limit | shadow mode (60 s) | noisy tracker (90 s) |
+| --- | --- | --- | --- | --- |
+| 200 teacher episodes, 12k steps | 5/20 | - | 17/20, 89 takeovers | - |
+| 1000 episodes, 20k steps | 8/20 | 15/20 | 15/20, 58 takeovers | - |
+| 1000 + 500 recovery episodes (`--near-goal 1.0`), 20k steps | 11/20 | 15/20 | 17/20, 61 takeovers | 8/20 |
+
+Teacher: 200/200 and 1000/1000 on the same distribution in 18-33 s.  Training is 4-6 min on MPS
+(1 M parameters, from scratch).  Failures are mostly the block centred on the goal but rotated 115-135 deg,
+which the student resolves slowly (hence 60 s vs 90 s); the five failures left at 90 s are not understood yet.
+The noisy tracker (3 mm, 1 deg, 3 ticks latency, 5% dropout) costs a lot because the student saw only clean
+poses.  Videos: `logs/pusht/teacher_top.mp4`, `student_top.mp4` (all 20 trials),
+`student_seed10{02,12,00}_side_pc.mp4` (side camera + the policy's input point cloud).
+
+Next: train on `--tracker noisy` demos; DP3's 1D U-Net denoiser and longer training; look at the five hard
+failures with the point-cloud video.
+
+## Commands
+
+```bash
+.venv/bin/python -m pusht.sim --trials 5 --video logs/pusht/teacher_top.mp4        # Stage 1 + video
+.venv/bin/python -m pusht.collect --episodes 200 --out data/pusht/teacher_gt         # demonstrations
+.venv/bin/python -m pusht.student train --data data/pusht/teacher_gt --out data/pusht/student_gt --steps 12000
+.venv/bin/python -m pusht.collect --episodes 500 --out data/pusht/teacher_recovery --seed 20000 --near-goal 1.0   # recovery starts
+.venv/bin/python -m pusht.student train --data data/pusht/teacher_gt_1k,data/pusht/teacher_recovery --out data/pusht/student_gt_1k_rec --steps 20000
+.venv/bin/python -m pusht.student eval --ckpt data/pusht/student_gt/student.pt --trials 20 [--max-time 90] [--tracker noisy] [--shadow teacher] [--video ... --camera side --pointcloud]
+.venv/bin/python -m pusht.force summary --data data/pusht/teacher_gt
+.venv/bin/python -m pusht.force compare --sim data/pusht/teacher_gt/ep_00000.npz --real <t,fx,fy,fz.csv> --png logs/pusht/force.png
+.venv/bin/python -m pytest -q tests/test_pusht.py
+```

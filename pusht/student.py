@@ -1,0 +1,375 @@
+"""Stage 3: a point-cloud diffusion policy (DP3-style, small) trained on the teacher's episodes.
+
+Observation (all in the GOAL frame, so the policy is invariant to where the goal is on the table):
+    points  (N, 3)   the block's point cloud from the tracked pose
+    state   (3,)     pusher xy and pusher height
+Action: the pusher's next H positions (xy, goal frame) relative to its current xy, at the episode's rate, and a
+"height" bit per step (travel vs pushing height) so the policy can hop over the block like the teacher.
+
+Model: PointNet encoder (shared MLP + max pool) + state MLP -> conditioning; an MLP denoiser over the
+flattened action chunk with a sinusoidal timestep embedding; DDPM training (100 steps, cosine schedule, the network
+predicts the clean chunk x0 rather than the noise: epsilon-prediction did not train on this low-dimensional target),
+DDIM sampling (10 steps).
+Everything is small enough for CPU / MPS in minutes.
+
+    .venv/bin/python -m pusht.student train --data data/pusht/teacher_gt --out data/pusht/student_gt --steps 12000
+    .venv/bin/python -m pusht.student eval  --ckpt data/pusht/student_gt/student.pt --trials 20 [--tracker noisy]
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import sys
+import time
+from typing import Any, Dict, List, Optional, Tuple
+
+import numpy as np
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+REPO_ROOT = os.path.dirname(_HERE)
+if REPO_ROOT not in sys.path:
+    sys.path.insert(0, REPO_ROOT)
+
+from pusht import geometry as G  # noqa: E402
+
+H = 8                   # action horizon (steps at the data rate)
+EXEC = 4                # steps executed before re-planning
+ACT_SCALE = 0.04        # m, normalisation of xy deltas
+TRAVEL_THRESH = 0.03    # height bit: z above this = travel
+
+
+# --------------------------------------------------------------------------------------
+# Data
+# --------------------------------------------------------------------------------------
+def to_goal_frame(goal: np.ndarray, xy: np.ndarray) -> np.ndarray:
+    """Base-frame xy (..., 2) -> goal frame (goal at origin, goal yaw = 0)."""
+    c, s = math.cos(goal[2]), math.sin(goal[2])
+    R = np.array([[c, s], [-s, c]])                       # inverse rotation
+    d = xy - goal[:2]
+    return d @ R.T
+
+
+def from_goal_frame(goal: np.ndarray, xy: np.ndarray) -> np.ndarray:
+    c, s = math.cos(goal[2]), math.sin(goal[2])
+    R = np.array([[c, -s], [s, c]])
+    return xy @ R.T + goal[:2]
+
+
+def make_samples(ep: Dict[str, np.ndarray]) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """One episode -> (points (T,N,3), state (T,3), actions (T,H,3)) in the goal frame; last H rows are padded."""
+    goal = ep["goal"].astype(np.float64)
+    pts = ep["points"].astype(np.float64)                 # (T, N, 3) base frame
+    ee = ep["ee"].astype(np.float64)                      # (T, 3)
+    T = len(ee)
+    pts_g = pts.copy()
+    pts_g[..., :2] = to_goal_frame(goal, pts[..., :2].reshape(-1, 2)).reshape(T, -1, 2)
+    ee_g = np.column_stack([to_goal_frame(goal, ee[:, :2]), ee[:, 2]])
+    acts = np.zeros((T, H, 3))
+    for t in range(T):
+        for h in range(H):
+            j = min(T - 1, t + h + 1)
+            acts[t, h, :2] = (ee_g[j, :2] - ee_g[t, :2]) / ACT_SCALE
+            acts[t, h, 2] = 1.0 if ee_g[j, 2] > TRAVEL_THRESH else -1.0
+    state = np.column_stack([ee_g[:, :2] / 0.3, (ee_g[:, 2] > TRAVEL_THRESH).astype(float)])
+    return pts_g.astype(np.float32), state.astype(np.float32), acts.astype(np.float32)
+
+
+def build_dataset(root: str, successes_only: bool = True):
+    """``root`` may be several dataset directories separated by commas."""
+    from pusht.collect import load_episodes
+    eps = []
+    for r in str(root).split(","):
+        eps += load_episodes(r.strip(), successes_only)
+    P, S, A = [], [], []
+    for ep in eps:
+        if len(ep["ee"]) < 3:
+            continue
+        p, s, a = make_samples(ep)
+        P.append(p); S.append(s); A.append(a)
+    return np.concatenate(P), np.concatenate(S), np.concatenate(A), len(eps)
+
+
+# --------------------------------------------------------------------------------------
+# Model
+# --------------------------------------------------------------------------------------
+def _torch():
+    import torch
+    return torch
+
+
+def device_auto():
+    torch = _torch()
+    if torch.backends.mps.is_available():
+        return torch.device("mps")
+    if torch.cuda.is_available():
+        return torch.device("cuda")
+    return torch.device("cpu")
+
+
+def build_model(n_points: int = 256, hidden: int = 256, cond_dim: int = 128):
+    torch = _torch()
+    nn = torch.nn
+
+    class PointNet(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.mlp = nn.Sequential(nn.Linear(3, 64), nn.GELU(), nn.Linear(64, 128), nn.GELU(), nn.Linear(128, cond_dim))
+            self.post = nn.Sequential(nn.LayerNorm(cond_dim), nn.Linear(cond_dim, cond_dim), nn.GELU())
+
+        def forward(self, pts):                      # (B, N, 3) -> (B, cond_dim)
+            return self.post(self.mlp(pts).max(dim=1).values)
+
+    class Denoiser(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.enc = PointNet()
+            self.state = nn.Sequential(nn.Linear(3, 64), nn.GELU(), nn.Linear(64, 64))
+            self.temb = nn.Sequential(nn.Linear(32, 64), nn.GELU(), nn.Linear(64, 64))
+            d_in = H * 3 + cond_dim + 64 + 64
+            self.net = nn.Sequential(nn.Linear(d_in, hidden), nn.GELU(), nn.Linear(hidden, hidden), nn.GELU(),
+                                     nn.Linear(hidden, hidden), nn.GELU(), nn.Linear(hidden, H * 3))
+
+        def cond(self, pts, state):
+            return torch.cat([self.enc(pts), self.state(state)], dim=-1)
+
+        def forward(self, x, t, cond):                # x (B, H*3), t (B,), cond (B, cond_dim+64)
+            half = 16
+            freqs = torch.exp(-math.log(10000) * torch.arange(half, device=x.device) / half)
+            ang = t.float()[:, None] * freqs[None]
+            te = self.temb(torch.cat([ang.sin(), ang.cos()], dim=-1))
+            return self.net(torch.cat([x, cond, te], dim=-1))
+
+    return Denoiser()
+
+
+class Diffusion:
+    """DDPM with a cosine schedule; x0 (sample) prediction; DDIM sampling."""
+
+    def __init__(self, steps: int = 100):
+        torch = _torch()
+        self.steps = steps
+        s = 0.008
+        x = torch.linspace(0, steps, steps + 1) / steps
+        ac = torch.cos((x + s) / (1 + s) * math.pi / 2) ** 2
+        ac = ac / ac[0]
+        self.alphas_cum = ac[1:].clamp(1e-5, 0.9999)
+
+    def q_sample(self, x0, t, noise):
+        a = self.alphas_cum.to(x0.device)[t][:, None]
+        return a.sqrt() * x0 + (1 - a).sqrt() * noise
+
+    def ddim(self, model, cond, n_steps: int = 10, shape=(H * 3,), generator=None):
+        torch = _torch()
+        B = cond.shape[0]
+        x = torch.randn((B,) + shape, generator=generator, device=cond.device)
+        ts = torch.linspace(self.steps - 1, 0, n_steps).long().tolist()
+        ac = self.alphas_cum.to(cond.device)
+        for i, t in enumerate(ts):
+            tt = torch.full((B,), t, device=cond.device, dtype=torch.long)
+            a_t = ac[t]
+            x0 = model(x, tt, cond).clamp(-3, 3)
+            eps = (x - a_t.sqrt() * x0) / (1 - a_t).sqrt()
+            if i + 1 < len(ts):
+                a_prev = ac[ts[i + 1]]
+                x = a_prev.sqrt() * x0 + (1 - a_prev).sqrt() * eps
+            else:
+                x = x0
+        return x
+
+
+def train(data_root: str, out_dir: str, steps: int = 12000, batch: int = 128, lr: float = 3e-4, seed: int = 0,
+          device=None, verbose: bool = True) -> Dict[str, Any]:
+    torch = _torch()
+    torch.manual_seed(seed)
+    P, S, A, n_eps = build_dataset(data_root)
+    dev = device or device_auto()
+    model = build_model(n_points=P.shape[1]).to(dev)
+    diff = Diffusion()
+    opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-4)
+    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, steps)
+    Pt, St, At = (torch.tensor(x) for x in (P, S, A.reshape(len(A), -1)))
+    rng = np.random.default_rng(seed)
+    t0 = time.time()
+    losses = []
+    for it in range(1, steps + 1):
+        idx = torch.tensor(rng.integers(0, len(Pt), batch))
+        pts, st, a0 = Pt[idx].to(dev), St[idx].to(dev), At[idx].to(dev)
+        pts = pts + 0.002 * torch.randn_like(pts)                     # point jitter (2 mm): tracker-like noise
+        t = torch.randint(0, diff.steps, (batch,), device=dev)
+        noise = torch.randn_like(a0)
+        xt = diff.q_sample(a0, t, noise)
+        loss = ((model(xt, t, model.cond(pts, st)) - a0) ** 2).mean()          # x0 prediction
+        opt.zero_grad(set_to_none=True)
+        loss.backward()
+        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+        opt.step()
+        sched.step()
+        losses.append(loss.item())
+        if verbose and (it % max(1, steps // 10) == 0 or it == 1):
+            print(f"  step {it:5d}/{steps} loss {np.mean(losses[-100:]):.4f}  ({time.time() - t0:.0f} s)")
+    os.makedirs(out_dir, exist_ok=True)
+    ckpt = os.path.join(out_dir, "student.pt")
+    torch.save({"model": model.state_dict(), "n_points": int(P.shape[1]), "H": H, "act_scale": ACT_SCALE,
+                "train": {"data": data_root, "episodes": n_eps, "samples": int(len(P)), "steps": steps, "batch": batch,
+                          "lr": lr, "final_loss": float(np.mean(losses[-100:])), "wall_s": round(time.time() - t0, 1),
+                          "device": str(dev)}}, ckpt)
+    with open(os.path.join(out_dir, "train.json"), "w") as f:
+        json.dump(torch.load(ckpt, map_location="cpu")["train"], f, indent=1)
+    if verbose:
+        print(f"saved {ckpt}  ({n_eps} episodes, {len(P)} samples, {time.time() - t0:.0f} s on {dev})")
+    return {"ckpt": ckpt, "final_loss": float(np.mean(losses[-100:])), "samples": int(len(P)), "episodes": n_eps}
+
+
+# --------------------------------------------------------------------------------------
+# Policy (inference) and closed-loop evaluation
+# --------------------------------------------------------------------------------------
+class StudentPolicy:
+    def __init__(self, ckpt: str, device=None, ddim_steps: int = 10, seed: int = 0) -> None:
+        torch = _torch()
+        self.dev = device or torch.device("cpu")
+        ck = torch.load(ckpt, map_location="cpu")
+        self.model = build_model(n_points=ck["n_points"]).to(self.dev)
+        self.model.load_state_dict(ck["model"])
+        self.model.eval()
+        self.diff = Diffusion()
+        self.ddim_steps = ddim_steps
+        self.gen = torch.Generator(device=self.dev).manual_seed(seed)
+
+    def act(self, points_base: np.ndarray, ee: np.ndarray, goal: np.ndarray) -> np.ndarray:
+        """-> (H, 3): future pusher positions in the BASE frame (x, y, z)."""
+        torch = _torch()
+        pts = points_base.astype(np.float64).copy()
+        pts[:, :2] = to_goal_frame(goal, pts[:, :2])
+        ee_g = to_goal_frame(goal, ee[None, :2])[0]
+        state = np.array([ee_g[0] / 0.3, ee_g[1] / 0.3, 1.0 if ee[2] > TRAVEL_THRESH else 0.0], dtype=np.float32)
+        with torch.no_grad():
+            p = torch.tensor(pts, dtype=torch.float32, device=self.dev)[None]
+            s = torch.tensor(state, device=self.dev)[None]
+            cond = self.model.cond(p, s)
+            x = self.diff.ddim(self.model, cond, self.ddim_steps, generator=self.gen)[0].cpu().numpy().reshape(H, 3)
+        from pusht.sim import PUSHER_Z, TRAVEL_Z
+        out = np.zeros((H, 3))
+        out[:, :2] = from_goal_frame(goal, ee_g[None, :2] + x[:, :2] * ACT_SCALE)
+        out[:, 2] = np.where(x[:, 2] > 0, TRAVEL_Z, PUSHER_Z)
+        return out
+
+
+def evaluate(ckpt: str, trials: int = 20, seed0: int = 1000, tracker_kind: str = "gt", tracker_args=None,
+             video: Optional[str] = None, max_time: float = 60.0, verbose: bool = True,
+             shadow: Optional[str] = None, takeover_stall: int = 6, camera: str = "top",
+             pointcloud: bool = False) -> Dict[str, Any]:
+    """Closed loop in the twin. ``shadow='teacher'`` runs the Stage 2 shadow/takeover: the teacher plans alongside,
+    and if the block's pose error has not improved for ``takeover_stall`` decisions it executes one push, then hands back."""
+    from pusht.collect import block_points_T, make_tracker
+    from pusht.sim import PUSHER_Z, TRAVEL_Z, PushTSim, VideoRecorder, draw_point_cloud
+    from pusht.teacher import Teacher, TeacherConfig
+
+    sim = PushTSim()
+    points_T = block_points_T()
+    policy = StudentPolicy(ckpt)
+    rec = None
+    latest: Dict[str, Any] = {"pts": None}                 # the cloud the policy last saw (for the video panel)
+    if video:
+        panel = None
+        if pointcloud:
+            def panel(s):
+                pts = latest["pts"] if latest["pts"] is not None else G.points_in_world(points_T, s.block_pose())
+                return draw_point_cloud(pts, s.goal, s.pusher_pos())
+        rec = VideoRecorder(video, camera=camera, side_panel=panel,
+                            overlay=lambda s: f"student  t={s.sim_time:5.1f}s  pos err {s.metrics()['pos_err_m']*100:4.1f} cm  yaw err {s.metrics()['yaw_err_deg']:4.0f} deg")
+        sim.step_callback = rec
+    cfg = TeacherConfig(pusher_z=PUSHER_Z, reach_xy=((-0.32, 0.32), (-0.32, 0.32)))
+    results = []
+    for i in range(trials):
+        seed = seed0 + i
+        sim.reset(seed=seed)
+        tracker = make_tracker(tracker_kind, sim.block_pose, tracker_args, seed)
+        teacher = Teacher(sim, tracker.pose, sim.goal, cfg=cfg) if shadow else None
+        t0 = sim.sim_time
+        best_err, stall, takeovers, decisions = float("inf"), 0, 0, 0
+        while sim.sim_time - t0 < max_time:
+            tracker.tick()
+            pose = tracker.pose()
+            d, dy = G.pose_error(pose, sim.goal)
+            if d <= 0.012 and math.degrees(dy) <= 6.0:
+                break
+            err = d / 0.02 + dy / math.radians(10)
+            if err < best_err - 0.02:
+                best_err, stall = err, 0
+            else:
+                stall += 1
+            if teacher is not None and stall >= takeover_stall:
+                plan = teacher.plan(pose, sim.pusher_pos()[:2])
+                if plan is not None:
+                    teacher.execute(plan)
+                    takeovers += 1
+                stall = 0
+                continue
+            pts = G.points_in_world(points_T, pose)
+            latest["pts"] = pts
+            chunk = policy.act(pts, sim.pusher_pos(), np.array(sim.goal))
+            for k in range(EXEC):
+                target = chunk[k]
+                cur = sim.pusher_pos()
+                if abs(target[2] - cur[2]) > 0.02:                   # change height first, then translate
+                    sim.move_ee([cur[0], cur[1], target[2]], dyn=0.3)
+                sim.move_ee(target, dyn=0.08)
+            decisions += 1
+        sim.step(0.5)
+        ok, reason = sim.success()
+        m = sim.metrics()
+        results.append({"seed": seed, "success": ok, "reason": reason, "decisions": decisions, "takeovers": takeovers,
+                        "sim_time": round(sim.sim_time - t0, 1), **{k: round(v, 4) for k, v in m.items()}})
+        if verbose:
+            print(f"  seed {seed} {'OK  ' if ok else 'FAIL'} {reason:26s} decisions={decisions:3d} takeovers={takeovers} "
+                  f"t={sim.sim_time - t0:5.1f}s pos {m['pos_err_m']*100:4.1f} cm yaw {m['yaw_err_deg']:4.1f} deg")
+        if rec is not None:
+            for _ in range(15):
+                rec(sim)
+    out = {"n": trials, "successes": sum(r["success"] for r in results), "tracker": tracker_kind, "shadow": shadow,
+           "takeovers": sum(r["takeovers"] for r in results), "trials": results}
+    if rec is not None:
+        out["video"] = rec.close()
+    if verbose:
+        print(f"{out['successes']}/{trials} succeeded" + (f", {out['takeovers']} teacher takeovers" if shadow else ""))
+    return out
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    tr = sub.add_parser("train")
+    tr.add_argument("--data", default=os.path.join(REPO_ROOT, "data", "pusht", "teacher_gt"))
+    tr.add_argument("--out", default=os.path.join(REPO_ROOT, "data", "pusht", "student_gt"))
+    tr.add_argument("--steps", type=int, default=12000)
+    tr.add_argument("--batch", type=int, default=128)
+    tr.add_argument("--lr", type=float, default=3e-4)
+    tr.add_argument("--cpu", action="store_true")
+    ev = sub.add_parser("eval")
+    ev.add_argument("--ckpt", default=os.path.join(REPO_ROOT, "data", "pusht", "student_gt", "student.pt"))
+    ev.add_argument("--trials", type=int, default=20)
+    ev.add_argument("--seed", type=int, default=1000)
+    ev.add_argument("--tracker", choices=["gt", "noisy"], default="gt")
+    ev.add_argument("--sigma-pos", type=float, default=0.003)
+    ev.add_argument("--sigma-yaw", type=float, default=1.0)
+    ev.add_argument("--latency", type=int, default=3)
+    ev.add_argument("--dropout", type=float, default=0.05)
+    ev.add_argument("--shadow", choices=["teacher"], default=None, help="Stage 2 shadow/takeover with the teacher")
+    ev.add_argument("--video", default=None)
+    ev.add_argument("--max-time", type=float, default=60.0, help="sim seconds per trial")
+    ev.add_argument("--camera", choices=["top", "side"], default="top")
+    ev.add_argument("--pointcloud", action="store_true", help="draw the policy's input point cloud beside the video")
+    a = ap.parse_args(argv)
+    if a.cmd == "train":
+        import torch
+        train(a.data, a.out, a.steps, a.batch, a.lr, device=torch.device("cpu") if a.cpu else None)
+    else:
+        evaluate(a.ckpt, a.trials, a.seed, a.tracker, a, a.video, max_time=a.max_time, shadow=a.shadow,
+                 camera=a.camera, pointcloud=a.pointcloud)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
