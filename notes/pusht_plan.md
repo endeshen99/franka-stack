@@ -83,13 +83,14 @@ Measured properly (20 trials have +-10% noise), then one variable at a time.  Al
 | A | base 1000 + recovery 500 | 8 | no | 20k | 74/100 | 96/100 (120) |
 | B | + flipped 500 + DAgger set 1 (A's 120 takeovers) | 8 | no | 20k | 71/100 | 90/100 (168) |
 | B-60k | same | 8 | no | 60k | OOM-killed (two trainers + evals on 14 GB RAM) | |
-| **C** | same as B | **16** | **0.9995** | **40k** | **98/100** | pending |
+| **C** | same as B | **16** | **0.9995** | **40k** | **98/100**; fresh seeds 7000-7099: **92/100** | 96/100 (**23**) |
+| C-control | same as B | 8 | 0.9995 | 40k | 89/100 | |
 
 Findings: open-loop imitation of model A is as good on the unseen flipped starts (cos 0.77) as on its training
 sets (0.79-0.87), so the failures were closed-loop (slow rotations, 47 s mean), not unseen states; DAgger data
-and the flipped set alone did not move the number at 20k steps.  Doubling the action horizon (1.6 s, execute
-0.8 s) with EMA weights and 40k steps did: 74 -> 98.  The horizon-8 + EMA control (round 4) tells which of the
-two mattered.  Training RAM: clouds are now built per batch from the tracked pose (`build_dataset_lazy`), so
+and the flipped set alone did not move the number at 20k steps.  EMA weights + 40k steps did most of it (74 -> 89 at
+horizon 8); doubling the action horizon (1.6 s, execute 0.8 s) adds a few points (92-98 depending on the seed
+set) and cuts the teacher takeovers from 120 to 23 per 100 trials.  Training RAM: clouds are now built per batch from the tracked pose (`build_dataset_lazy`), so
 several trainers fit beside the evals.  Tools: `scripts/pusht_eval_parallel.sh` (100 trials in ~3 min on 10
 cores, `DAGGER_OUT=` for shadow recording), `student.eval --dagger-out/--json/--exec`, `student.train
 --arch/--ema/--horizon`.

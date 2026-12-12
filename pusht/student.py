@@ -417,7 +417,7 @@ def evaluate(ckpt: str, trials: int = 20, seed0: int = 1000, tracker_kind: str =
              video: Optional[str] = None, max_time: float = 60.0, verbose: bool = True,
              shadow: Optional[str] = None, takeover_stall: int = 6, camera: str = "top",
              pointcloud: bool = False, dagger_out: Optional[str] = None, json_out: Optional[str] = None,
-             hz: float = 10.0, exec_steps: Optional[int] = None) -> Dict[str, Any]:
+             hz: float = 10.0, exec_steps: Optional[int] = None, ddim_steps: int = 10) -> Dict[str, Any]:
     """Closed loop in the twin. ``shadow='teacher'`` runs the Stage 2 shadow/takeover: the teacher plans alongside,
     and if the block's pose error has not improved for ``takeover_stall`` decisions it executes one push, then hands back.
 
@@ -430,7 +430,7 @@ def evaluate(ckpt: str, trials: int = 20, seed0: int = 1000, tracker_kind: str =
 
     sim = PushTSim()
     points_T = block_points_T()
-    policy = StudentPolicy(ckpt)
+    policy = StudentPolicy(ckpt, ddim_steps=ddim_steps)
     n_exec = exec_steps or max(1, policy.H // 2)           # steps executed per decision (default half the horizon)
     rec = None
     latest: Dict[str, Any] = {"pts": None}                 # the cloud the policy last saw (for the video panel)
@@ -565,6 +565,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     ev.add_argument("--dagger-out", default=None, help="with --shadow: record teacher-labelled takeovers as a dataset")
     ev.add_argument("--json", default=None, help="write the results to this JSON file")
     ev.add_argument("--exec", type=int, default=None, help="steps executed per decision (default horizon / 2)")
+    ev.add_argument("--ddim", type=int, default=10, help="DDIM sampling steps")
     a = ap.parse_args(argv)
     if a.cmd == "train":
         import torch
@@ -572,7 +573,8 @@ def main(argv: Optional[List[str]] = None) -> int:
               horizon=a.horizon)
     else:
         evaluate(a.ckpt, a.trials, a.seed, a.tracker, a, a.video, max_time=a.max_time, shadow=a.shadow,
-                 camera=a.camera, pointcloud=a.pointcloud, dagger_out=a.dagger_out, json_out=a.json, exec_steps=a.exec)
+                 camera=a.camera, pointcloud=a.pointcloud, dagger_out=a.dagger_out, json_out=a.json, exec_steps=a.exec,
+                 ddim_steps=a.ddim)
     return 0
 
 
