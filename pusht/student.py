@@ -34,8 +34,8 @@ if REPO_ROOT not in sys.path:
 
 from pusht import geometry as G  # noqa: E402
 
-H = 8                   # action horizon (steps at the data rate)
-EXEC = 4                # steps executed before re-planning
+H = 8                   # default action horizon (steps at the data rate); --horizon overrides, stored in the checkpoint
+EXEC = 4                # default steps executed before re-planning (horizon / 2)
 ACT_SCALE = 0.04        # m, normalisation of xy deltas
 TRAVEL_THRESH = 0.03    # height bit: z above this = travel
 
@@ -57,7 +57,7 @@ def from_goal_frame(goal: np.ndarray, xy: np.ndarray) -> np.ndarray:
     return xy @ R.T + goal[:2]
 
 
-def make_samples(ep: Dict[str, np.ndarray]) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+def make_samples(ep: Dict[str, np.ndarray], horizon: int = H) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
     """One episode -> (points (T,N,3), state (T,3), actions (T,H,3)) in the goal frame; last H rows are padded."""
     goal = ep["goal"].astype(np.float64)
     pts = ep["points"].astype(np.float64)                 # (T, N, 3) base frame
@@ -66,9 +66,9 @@ def make_samples(ep: Dict[str, np.ndarray]) -> Tuple[np.ndarray, np.ndarray, np.
     pts_g = pts.copy()
     pts_g[..., :2] = to_goal_frame(goal, pts[..., :2].reshape(-1, 2)).reshape(T, -1, 2)
     ee_g = np.column_stack([to_goal_frame(goal, ee[:, :2]), ee[:, 2]])
-    acts = np.zeros((T, H, 3))
+    acts = np.zeros((T, horizon, 3))
     for t in range(T):
-        for h in range(H):
+        for h in range(horizon):
             j = min(T - 1, t + h + 1)
             acts[t, h, :2] = (ee_g[j, :2] - ee_g[t, :2]) / ACT_SCALE
             acts[t, h, 2] = 1.0 if ee_g[j, 2] > TRAVEL_THRESH else -1.0
@@ -77,11 +77,11 @@ def make_samples(ep: Dict[str, np.ndarray]) -> Tuple[np.ndarray, np.ndarray, np.
     expert = ep["expert"].astype(bool) if "expert" in ep else np.ones(T, bool)
     keep = np.ones(T, bool)
     for t in range(T):
-        keep[t] = expert[t: min(T, t + H + 1)].all()
+        keep[t] = expert[t: min(T, t + horizon + 1)].all()
     return pts_g[keep].astype(np.float32), state[keep].astype(np.float32), acts[keep].astype(np.float32)
 
 
-def build_dataset(root: str, successes_only: bool = True):
+def build_dataset(root: str, successes_only: bool = True, horizon: int = H):
     """``root`` may be several dataset directories separated by commas."""
     from pusht.collect import load_episodes
     eps = []
@@ -91,7 +91,7 @@ def build_dataset(root: str, successes_only: bool = True):
     for ep in eps:
         if len(ep["ee"]) < 3:
             continue
-        p, s, a = make_samples(ep)
+        p, s, a = make_samples(ep, horizon)
         if len(p):
             P.append(p); S.append(s); A.append(a)
     return np.concatenate(P), np.concatenate(S), np.concatenate(A), len(eps)
@@ -114,7 +114,7 @@ def device_auto():
     return torch.device("cpu")
 
 
-def build_model(n_points: int = 256, hidden: int = 256, cond_dim: int = 128):
+def build_model(n_points: int = 256, hidden: int = 256, cond_dim: int = 128, horizon: int = H):
     torch = _torch()
     nn = torch.nn
 
@@ -133,9 +133,9 @@ def build_model(n_points: int = 256, hidden: int = 256, cond_dim: int = 128):
             self.enc = PointNet()
             self.state = nn.Sequential(nn.Linear(3, 64), nn.GELU(), nn.Linear(64, 64))
             self.temb = nn.Sequential(nn.Linear(32, 64), nn.GELU(), nn.Linear(64, 64))
-            d_in = H * 3 + cond_dim + 64 + 64
+            d_in = horizon * 3 + cond_dim + 64 + 64
             self.net = nn.Sequential(nn.Linear(d_in, hidden), nn.GELU(), nn.Linear(hidden, hidden), nn.GELU(),
-                                     nn.Linear(hidden, hidden), nn.GELU(), nn.Linear(hidden, H * 3))
+                                     nn.Linear(hidden, hidden), nn.GELU(), nn.Linear(hidden, horizon * 3))
 
         def cond(self, pts, state):
             return torch.cat([self.enc(pts), self.state(state)], dim=-1)
@@ -150,7 +150,8 @@ def build_model(n_points: int = 256, hidden: int = 256, cond_dim: int = 128):
     return Denoiser()
 
 
-def build_unet(n_points: int = 256, cond_dim: int = 128, dims=(128, 256), kernel: int = 3, n_groups: int = 8):
+def build_unet(n_points: int = 256, cond_dim: int = 128, dims=(128, 256), kernel: int = 3, n_groups: int = 8,
+               horizon: int = H):
     """DP3 / Diffusion-Policy style ConditionalUnet1D over the (3, H) action chunk, scaled down for H = 8.
 
     Conv1d residual blocks with GroupNorm and FiLM conditioning on [point features, state features, timestep];
@@ -207,7 +208,7 @@ def build_unet(n_points: int = 256, cond_dim: int = 128, dims=(128, 256), kernel
             freqs = torch.exp(-math.log(10000) * torch.arange(half, device=x.device) / half)
             ang = t.float()[:, None] * freqs[None]
             c = torch.cat([cond, self.temb(torch.cat([ang.sin(), ang.cos()], dim=-1))], dim=-1)
-            h = x.view(B, H, 3).transpose(1, 2)        # (B, 3, H)
+            h = x.view(B, horizon, 3).transpose(1, 2)  # (B, 3, horizon)
             for blk in self.down1:
                 h = blk(h, c)
             skip = h
@@ -220,16 +221,16 @@ def build_unet(n_points: int = 256, cond_dim: int = 128, dims=(128, 256), kernel
             h = torch.cat([h, skip], dim=1)
             for blk in self.up:
                 h = blk(h, c)
-            return self.out(h).transpose(1, 2).reshape(B, H * 3)
+            return self.out(h).transpose(1, 2).reshape(B, horizon * 3)
 
     return Unet()
 
 
-def make_model(arch: str, n_points: int):
+def make_model(arch: str, n_points: int, horizon: int = H):
     if arch == "unet":
-        return build_unet(n_points=n_points)
+        return build_unet(n_points=n_points, horizon=horizon)
     if arch == "mlp":
-        return build_model(n_points=n_points)
+        return build_model(n_points=n_points, horizon=horizon)
     raise ValueError(f"unknown arch {arch!r}")
 
 
@@ -269,14 +270,14 @@ class Diffusion:
 
 
 def train(data_root: str, out_dir: str, steps: int = 12000, batch: int = 128, lr: float = 3e-4, seed: int = 0,
-          device=None, verbose: bool = True, arch: str = "mlp", ema: float = 0.0) -> Dict[str, Any]:
+          device=None, verbose: bool = True, arch: str = "mlp", ema: float = 0.0, horizon: int = H) -> Dict[str, Any]:
     """``ema`` > 0 keeps an exponential moving average of the weights (decay ``ema``, e.g. 0.9995) and saves that as
     the policy, as Diffusion Policy / DP3 do; the raw weights are kept under ``model_raw``."""
     torch = _torch()
     torch.manual_seed(seed)
-    P, S, A, n_eps = build_dataset(data_root)
+    P, S, A, n_eps = build_dataset(data_root, horizon=horizon)
     dev = device or device_auto()
-    model = make_model(arch, n_points=P.shape[1]).to(dev)
+    model = make_model(arch, n_points=P.shape[1], horizon=horizon).to(dev)
     n_params = sum(p.numel() for p in model.parameters())
     ema_model = None
     if ema > 0:
@@ -317,9 +318,9 @@ def train(data_root: str, out_dir: str, steps: int = 12000, batch: int = 128, lr
     os.makedirs(out_dir, exist_ok=True)
     ckpt = os.path.join(out_dir, "student.pt")
     torch.save({"model": (ema_model or model).state_dict(), "model_raw": model.state_dict() if ema_model is not None else None,
-                "n_points": int(P.shape[1]), "H": H, "act_scale": ACT_SCALE, "arch": arch,
+                "n_points": int(P.shape[1]), "H": horizon, "act_scale": ACT_SCALE, "arch": arch,
                 "train": {"data": data_root, "episodes": n_eps, "samples": int(len(P)), "steps": steps, "batch": batch,
-                          "arch": arch, "params": int(n_params), "ema": ema,
+                          "arch": arch, "params": int(n_params), "ema": ema, "horizon": horizon,
                           "lr": lr, "final_loss": float(np.mean(losses[-100:])), "wall_s": round(time.time() - t0, 1),
                           "device": str(dev)}}, ckpt)
     with open(os.path.join(out_dir, "train.json"), "w") as f:
@@ -339,7 +340,8 @@ class StudentPolicy:
             torch.set_num_threads(int(os.environ["TORCH_NUM_THREADS"]))
         self.dev = device or torch.device("cpu")
         ck = torch.load(ckpt, map_location="cpu")
-        self.model = make_model(ck.get("arch", "mlp"), n_points=ck["n_points"]).to(self.dev)
+        self.H = int(ck.get("H", H))
+        self.model = make_model(ck.get("arch", "mlp"), n_points=ck["n_points"], horizon=self.H).to(self.dev)
         self.model.load_state_dict(ck["model"])
         self.model.eval()
         self.diff = Diffusion()
@@ -357,9 +359,10 @@ class StudentPolicy:
             p = torch.tensor(pts, dtype=torch.float32, device=self.dev)[None]
             s = torch.tensor(state, device=self.dev)[None]
             cond = self.model.cond(p, s)
-            x = self.diff.ddim(self.model, cond, self.ddim_steps, generator=self.gen)[0].cpu().numpy().reshape(H, 3)
+            x = self.diff.ddim(self.model, cond, self.ddim_steps, shape=(self.H * 3,),
+                               generator=self.gen)[0].cpu().numpy().reshape(self.H, 3)
         from pusht.sim import PUSHER_Z, TRAVEL_Z
-        out = np.zeros((H, 3))
+        out = np.zeros((self.H, 3))
         out[:, :2] = from_goal_frame(goal, ee_g[None, :2] + x[:, :2] * ACT_SCALE)
         out[:, 2] = np.where(x[:, 2] > 0, TRAVEL_Z, PUSHER_Z)
         return out
@@ -369,7 +372,7 @@ def evaluate(ckpt: str, trials: int = 20, seed0: int = 1000, tracker_kind: str =
              video: Optional[str] = None, max_time: float = 60.0, verbose: bool = True,
              shadow: Optional[str] = None, takeover_stall: int = 6, camera: str = "top",
              pointcloud: bool = False, dagger_out: Optional[str] = None, json_out: Optional[str] = None,
-             hz: float = 10.0) -> Dict[str, Any]:
+             hz: float = 10.0, exec_steps: Optional[int] = None) -> Dict[str, Any]:
     """Closed loop in the twin. ``shadow='teacher'`` runs the Stage 2 shadow/takeover: the teacher plans alongside,
     and if the block's pose error has not improved for ``takeover_stall`` decisions it executes one push, then hands back.
 
@@ -383,6 +386,7 @@ def evaluate(ckpt: str, trials: int = 20, seed0: int = 1000, tracker_kind: str =
     sim = PushTSim()
     points_T = block_points_T()
     policy = StudentPolicy(ckpt)
+    n_exec = exec_steps or max(1, policy.H // 2)           # steps executed per decision (default half the horizon)
     rec = None
     latest: Dict[str, Any] = {"pts": None}                 # the cloud the policy last saw (for the video panel)
     if dagger_out:
@@ -438,7 +442,7 @@ def evaluate(ckpt: str, trials: int = 20, seed0: int = 1000, tracker_kind: str =
             pts = G.points_in_world(points_T, pose)
             latest["pts"] = pts
             chunk = policy.act(pts, sim.pusher_pos(), np.array(sim.goal))
-            for k in range(EXEC):
+            for k in range(n_exec):
                 target = chunk[k]
                 cur = sim.pusher_pos()
                 if abs(target[2] - cur[2]) > 0.02:                   # change height first, then translate
@@ -498,6 +502,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     tr.add_argument("--cpu", action="store_true")
     tr.add_argument("--arch", choices=["mlp", "unet"], default="mlp", help="denoiser: MLP (default) or DP3-style 1D U-Net")
     tr.add_argument("--ema", type=float, default=0.0, help="EMA decay for the saved weights (0 = off; 0.9995 typical)")
+    tr.add_argument("--horizon", type=int, default=H, help="action chunk length in data steps (default 8 = 0.8 s)")
     ev = sub.add_parser("eval")
     ev.add_argument("--ckpt", default=os.path.join(REPO_ROOT, "data", "pusht", "student_gt", "student.pt"))
     ev.add_argument("--trials", type=int, default=20)
@@ -514,13 +519,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     ev.add_argument("--pointcloud", action="store_true", help="draw the policy's input point cloud beside the video")
     ev.add_argument("--dagger-out", default=None, help="with --shadow: record teacher-labelled takeovers as a dataset")
     ev.add_argument("--json", default=None, help="write the results to this JSON file")
+    ev.add_argument("--exec", type=int, default=None, help="steps executed per decision (default horizon / 2)")
     a = ap.parse_args(argv)
     if a.cmd == "train":
         import torch
-        train(a.data, a.out, a.steps, a.batch, a.lr, device=torch.device("cpu") if a.cpu else None, arch=a.arch, ema=a.ema)
+        train(a.data, a.out, a.steps, a.batch, a.lr, device=torch.device("cpu") if a.cpu else None, arch=a.arch, ema=a.ema,
+              horizon=a.horizon)
     else:
         evaluate(a.ckpt, a.trials, a.seed, a.tracker, a, a.video, max_time=a.max_time, shadow=a.shadow,
-                 camera=a.camera, pointcloud=a.pointcloud, dagger_out=a.dagger_out, json_out=a.json)
+                 camera=a.camera, pointcloud=a.pointcloud, dagger_out=a.dagger_out, json_out=a.json, exec_steps=a.exec)
     return 0
 
 
