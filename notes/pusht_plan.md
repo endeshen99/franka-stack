@@ -87,7 +87,8 @@ Measured properly (20 trials have +-10% noise), then one variable at a time.  Al
 | C-control | same as B | 8 | 0.9995 | 40k | 89/100 | |
 | C test-time | 20 DDIM steps / re-plan every 4 / both | 16 | | | 90 / 86 / 92 on fresh seeds (no gain) | |
 | D-40k | + DAgger sets 2 (B, 168) and 3 (C, 23) | 16 | 0.9995 | 40k | 95/100; fresh 92/100 | |
-| **D** | same | **16** | **0.9995** | **80k** | **99/100; fresh 97/100** | pending (round 6) |
+| **D** | same | **16** | **0.9995** | **80k** | **99/100; fresh 97/100** | 98/100 (**7**) |
+| **E** | + DAgger set 4 (D, 7) | **16** | **0.9995** | **160k** | **97/100; fresh 100/100; third set 100/100 = 297/300** | |
 
 Findings: open-loop imitation of model A is as good on the unseen flipped starts (cos 0.77) as on its training
 sets (0.79-0.87), so the failures were closed-loop (slow rotations, 47 s mean), not unseen states; DAgger data
@@ -98,10 +99,13 @@ several trainers fit beside the evals.  Tools: `scripts/pusht_eval_parallel.sh` 
 cores, `DAGGER_OUT=` for shadow recording), `student.eval --dagger-out/--json/--exec`, `student.train
 --arch/--ema/--horizon`.
 
-Training length is the lever that keeps paying (40k -> 80k: 92 -> 97 on fresh seeds); test-time knobs do nothing.
-Round 6 (running): D's shadow run for DAgger set 4, then a 160k-step model evaluated on three seed sets.
-Best checkpoint so far: `data/pusht/student_unet_r5_h16_ema_80k_all/student.pt` (nt-box and Mac).
-Next after that: the noisy-tracker training, since the tracker is what the arm will provide.
+Training length is the lever that keeps paying (40k -> 80k -> 160k: 92 -> 97 -> 100 on fresh seeds); test-time
+knobs do nothing.  **Clean-pose rate reached: model E, 297/300 (99%)**, 25 min to train on nt-box's RTX 5060;
+checkpoint `data/pusht/student_unet_r6_h16_ema_160k_all/student.pt` (nt-box and Mac).  Recipe: U-Net denoiser,
+x0 prediction, horizon 16 / execute 8, EMA 0.9995, 160k steps, batch 128, on 1000 base + 500 recovery + 500
+flipped teacher episodes + four DAgger sets (318 teacher takeovers).  Failures that remain are stochastic (a
+failing seed usually succeeds on a rerun with different sampler noise).
+Next: the noisy-tracker training, since the tracker is what the arm will provide.
 
 ## Commands
 
