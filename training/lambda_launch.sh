@@ -16,10 +16,10 @@ api() { curl -s -u "$KEY:" "$API/$1" "${@:2}"; }
 py() { python3 -c "import json,sys; d=json.load(sys.stdin); $1"; }
 if [ "${1:-}" != "launch" ]; then
   echo "--- ssh keys";    api ssh-keys    | py 'print(*[k["name"] for k in d["data"]], sep="\n")'
-  echo "--- filesystems"; api filesystems | py 'print(*[f"{f[\"name\"]}  {f[\"region\"][\"name\"]}  in_use={f.get(\"is_in_use\")}" for f in d["data"]], sep="\n")'
+  echo "--- filesystems"; api filesystems | py 'print(*[f["name"] + "  " + f["region"]["name"] + "  in_use=" + str(f.get("is_in_use")) for f in d["data"]], sep="\n")'
   echo "--- regions with $TYPE capacity now"
   api instance-types | py "t=d['data'].get('$TYPE'); print(*[r['name'] for r in (t or {}).get('regions_with_capacity_available', [])] or ['none'], sep='\n')"
-  echo "--- running instances"; api instances | py 'print(*[f"{i[\"id\"]}  {i.get(\"ip\")}  {i[\"status\"]}  {i[\"instance_type\"][\"name\"]}  {i[\"region\"][\"name\"]}" for i in d["data"]] or ["none"], sep="\n")'
+  echo "--- running instances"; api instances | py 'print(*[" ".join([i["id"], str(i.get("ip")), i["status"], i["instance_type"]["name"], i["region"]["name"]]) for i in d["data"]] or ["none"], sep="\n")'
   echo; echo "launch with:  SSH_KEY=<name> $0 launch      (TYPE=$TYPE REGION=$REGION FSNAME=$FSNAME NAME=$NAME)"
   exit 0
 fi
