@@ -269,13 +269,21 @@ class Diffusion:
 
 
 def train(data_root: str, out_dir: str, steps: int = 12000, batch: int = 128, lr: float = 3e-4, seed: int = 0,
-          device=None, verbose: bool = True, arch: str = "mlp") -> Dict[str, Any]:
+          device=None, verbose: bool = True, arch: str = "mlp", ema: float = 0.0) -> Dict[str, Any]:
+    """``ema`` > 0 keeps an exponential moving average of the weights (decay ``ema``, e.g. 0.9995) and saves that as
+    the policy, as Diffusion Policy / DP3 do; the raw weights are kept under ``model_raw``."""
     torch = _torch()
     torch.manual_seed(seed)
     P, S, A, n_eps = build_dataset(data_root)
     dev = device or device_auto()
     model = make_model(arch, n_points=P.shape[1]).to(dev)
     n_params = sum(p.numel() for p in model.parameters())
+    ema_model = None
+    if ema > 0:
+        import copy
+        ema_model = copy.deepcopy(model).eval()
+        for q in ema_model.parameters():
+            q.requires_grad_(False)
     diff = Diffusion()
     opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-4)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, steps)
@@ -296,14 +304,22 @@ def train(data_root: str, out_dir: str, steps: int = 12000, batch: int = 128, lr
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
         opt.step()
         sched.step()
+        if ema_model is not None:
+            with torch.no_grad():
+                d = min(ema, (1 + it) / (10 + it))                   # warm-up: short memory early on
+                for q_ema, q in zip(ema_model.parameters(), model.parameters()):
+                    q_ema.mul_(d).add_(q.detach(), alpha=1 - d)
+                for b_ema, b in zip(ema_model.buffers(), model.buffers()):
+                    b_ema.copy_(b)
         losses.append(loss.item())
         if verbose and (it % max(1, steps // 10) == 0 or it == 1):
             print(f"  step {it:5d}/{steps} loss {np.mean(losses[-100:]):.4f}  ({time.time() - t0:.0f} s)")
     os.makedirs(out_dir, exist_ok=True)
     ckpt = os.path.join(out_dir, "student.pt")
-    torch.save({"model": model.state_dict(), "n_points": int(P.shape[1]), "H": H, "act_scale": ACT_SCALE, "arch": arch,
+    torch.save({"model": (ema_model or model).state_dict(), "model_raw": model.state_dict() if ema_model is not None else None,
+                "n_points": int(P.shape[1]), "H": H, "act_scale": ACT_SCALE, "arch": arch,
                 "train": {"data": data_root, "episodes": n_eps, "samples": int(len(P)), "steps": steps, "batch": batch,
-                          "arch": arch, "params": int(n_params),
+                          "arch": arch, "params": int(n_params), "ema": ema,
                           "lr": lr, "final_loss": float(np.mean(losses[-100:])), "wall_s": round(time.time() - t0, 1),
                           "device": str(dev)}}, ckpt)
     with open(os.path.join(out_dir, "train.json"), "w") as f:
@@ -481,6 +497,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     tr.add_argument("--lr", type=float, default=3e-4)
     tr.add_argument("--cpu", action="store_true")
     tr.add_argument("--arch", choices=["mlp", "unet"], default="mlp", help="denoiser: MLP (default) or DP3-style 1D U-Net")
+    tr.add_argument("--ema", type=float, default=0.0, help="EMA decay for the saved weights (0 = off; 0.9995 typical)")
     ev = sub.add_parser("eval")
     ev.add_argument("--ckpt", default=os.path.join(REPO_ROOT, "data", "pusht", "student_gt", "student.pt"))
     ev.add_argument("--trials", type=int, default=20)
@@ -500,7 +517,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     a = ap.parse_args(argv)
     if a.cmd == "train":
         import torch
-        train(a.data, a.out, a.steps, a.batch, a.lr, device=torch.device("cpu") if a.cpu else None, arch=a.arch)
+        train(a.data, a.out, a.steps, a.batch, a.lr, device=torch.device("cpu") if a.cpu else None, arch=a.arch, ema=a.ema)
     else:
         evaluate(a.ckpt, a.trials, a.seed, a.tracker, a, a.video, max_time=a.max_time, shadow=a.shadow,
                  camera=a.camera, pointcloud=a.pointcloud, dagger_out=a.dagger_out, json_out=a.json)
