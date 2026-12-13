@@ -26,6 +26,15 @@ model first, Lambda only if a splat route becomes necessary.  This does not bloc
    2025; classic MVS design, zero-shot) as the fallback.  To check before depending on one: licence (several ship
    non-commercial weights), memory on the 8 GB RTX 5060 (cap views per scan or use a small variant), Python 3.14
    support (expect a separate older-Python environment), whether given poses are refined or taken as exact.
+   Repositories and licences (checked 2026-12-12 by reading READMEs and licence headers, nothing installed):
+   | Model | Repository | Licence | Notes |
+   | --- | --- | --- | --- |
+   | MapAnything | `facebookresearch/map-anything` | Apache 2.0 code; use the Apache checkpoint `facebook/map-anything-apache` (a flag selects it) | **first choice**: README has images + intrinsics + poses as a worked example; poses are camera-to-world in OpenCV axes (x right, y down, z forward); has a memory-saving mode with a views-per-pass setting; commit 2026-12-11 |
+   | Depth Anything 3 | `ByteDance-Seed/Depth-Anything-3` | Apache 2.0 code; largest models CC BY-NC, pick an Apache size | second choice; pose-conditioned depth listed; Python >= 3.10 |
+   | MVSAnywhere | `nianticlabs/mvsanywhere` | non-commercial | fallback; extrinsics are world-to-camera, the opposite of MapAnything: separate conversion code |
+   | FoundationStereo | `NVlabs/FoundationStereo` | NVIDIA licence, read before relying on it | for the stereo pair only; tested on 3090-class cards, 8 GB uncertain |
+   The most likely first bug is the pose convention: the hand-eye output (base <- flange <- camera) must be converted
+   to camera-to-world in OpenCV axes for MapAnything.  None of the READMEs mention Python 3.14: separate environment.
 4. Validation on this station: the same recordings through ZED depth, learned stereo and the monocular route;
    compare primitives and poses against the sim-cube bar (half-size within ~1 mm, yaw within ~1 deg).
 
