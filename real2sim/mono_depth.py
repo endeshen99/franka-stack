@@ -135,9 +135,13 @@ def cmd_predict(a) -> int:
         if "depth" in v and np.isfinite(v["depth"]).any():
             d["depth_ref"] = v["depth"].astype(np.float32)
             row.update(depth_stats(r["depth"], v["depth"]))
-        T = np.asarray(v["T_cam_base"], float)
-        row["pose_drift_mm"] = round(1000 * float(np.linalg.norm(r["pose_pred"][:3, 3] - T[:3, 3])), 2)
-        row["pose_drift_deg"] = round(rot_angle_deg(r["pose_pred"][:3, :3] @ T[:3, :3].T), 3)
+        # the model's world frame is its reference view (view 0): compare poses RELATIVE to view 0
+        T0, P0 = np.asarray(views[0]["T_cam_base"], float), res[0]["pose_pred"]
+        rel_in = np.linalg.inv(T0) @ np.asarray(v["T_cam_base"], float)
+        rel_pred = np.linalg.inv(P0) @ r["pose_pred"]
+        row["relpose_drift_mm"] = round(1000 * float(np.linalg.norm(rel_pred[:3, 3] - rel_in[:3, 3])), 2)
+        row["relpose_drift_deg"] = round(rot_angle_deg(rel_pred[:3, :3] @ rel_in[:3, :3].T), 3)
+        row["baseline_in_mm"] = round(1000 * float(np.linalg.norm(rel_in[:3, 3])), 1)
         np.savez_compressed(os.path.join(out_views, os.path.basename(v["path"])), **d)
         report["views"].append(row)
         print("  " + " ".join(f"{k}={val}" for k, val in row.items()))
@@ -152,7 +156,8 @@ def depth_stats(pred: np.ndarray, ref: np.ndarray, near: float = 0.05, far: floa
     if ok.sum() < 100:
         return {"n_compared": int(ok.sum())}
     e = pred[ok] - ref[ok]
-    return {"n_compared": int(ok.sum()), "abs_err_median_mm": round(1000 * float(np.median(np.abs(e))), 2),
+    return {"n_compared": int(ok.sum()), "pred_over_ref_median": round(float(np.median(pred[ok] / ref[ok])), 3),
+            "abs_err_median_mm": round(1000 * float(np.median(np.abs(e))), 2),
             "abs_err_p90_mm": round(1000 * float(np.percentile(np.abs(e), 90)), 2), "bias_mm": round(1000 * float(np.median(e)), 2),
             "rel_err_median_pct": round(100 * float(np.median(np.abs(e) / ref[ok])), 2),
             "coverage_of_ref": round(float((np.isfinite(pred) & np.isfinite(ref)).sum() / max(1, np.isfinite(ref).sum())), 3)}
