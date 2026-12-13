@@ -6,8 +6,8 @@ hand-eye transform ``T_ee_cam`` (camera -> gripper, ``real2sim/calibration.json`
 kept only while the scene is static (gripper still open, i.e. before the first grasp), while the arm moves slowly
 (timing between image and joint reading matters while it moves), and spaced by travel so views differ.
 
-Intrinsics: the recorder down-scales the camera; give the intrinsics of a saved RGB-D view of the same camera
-(``--K-from``) and they are rescaled to the video size.
+Intrinsics come from the calibration entry (or ``--K-from``, a saved RGB-D view) rescaled to the video size.  The
+shoulder camera (static, ``cam->base`` entry) can be added as one more view with ``--shoulder-key``.
 
     .venv/bin/python real2sim/episode_views.py --dataset data/lerobot/cube_corr_r1 --episode 11 \\
         --K-from data/scans/<name>/views/ring0.npz --calib-key 15750990_left --out data/scans/ep11_mono
@@ -39,12 +39,46 @@ def eef9d_to_T(v: np.ndarray) -> np.ndarray:
     return T
 
 
-def load_T_ee_cam(key: str, calib_path: str = CALIB) -> np.ndarray:
+def load_calib(key: str, calib_path: str = CALIB) -> Dict[str, Any]:
+    """-> {"T": 4x4, "frame": "cam->gripper" | "cam->base", "K": 3x3, "size": (w, h)} from calibration.json."""
     d = json.load(open(calib_path))
     m = d.get("matrices", {})
     if key not in m:
         raise SystemExit(f"{key} not in {calib_path} (keys: {sorted(m)})")
-    return np.asarray(m[key]["T"], float)
+    e = m[key]
+    intr = e.get("intrinsics") or {}
+    return {"T": np.asarray(e["T"], float), "frame": e.get("frame", "cam->gripper"),
+            "K": np.asarray(intr["K"], float) if "K" in intr else None, "size": tuple(intr.get("size", ())) or None}
+
+
+def load_T_ee_cam(key: str, calib_path: str = CALIB) -> np.ndarray:
+    return load_calib(key, calib_path)["T"]
+
+
+def scaled_K(K0: np.ndarray, size0, shape) -> np.ndarray:
+    """Intrinsics of a frame of ``shape`` (h, w) recorded by down-scaling a ``size0`` = (w, h) camera."""
+    K = np.asarray(K0, float).copy()
+    h, w = shape[:2]
+    K[0] *= w / size0[0]
+    K[1] *= h / size0[1]
+    return K
+
+
+def read_frames(path: str, wanted) -> Dict[int, np.ndarray]:
+    import cv2
+    cap = cv2.VideoCapture(path)
+    if not cap.isOpened():
+        raise SystemExit(f"cannot open {path}")
+    want, out, i, last = set(wanted), {}, 0, max(wanted, default=-1)
+    while i <= last:
+        ok, fr = cap.read()
+        if not ok:
+            break
+        if i in want:
+            out[i] = cv2.cvtColor(fr, cv2.COLOR_BGR2RGB)
+        i += 1
+    cap.release()
+    return out
 
 
 def read_episode(dataset: str, episode: int) -> Dict[str, Any]:
@@ -88,52 +122,52 @@ def select_frames(rows: Dict[str, Any], T_cam: List[np.ndarray], gripper_open_be
     return keep
 
 
-def extract(dataset: str, episode: int, out: str, K_from: str, calib_key: str, camera_key: str = "observation.images.wrist_image_left",
+def extract(dataset: str, episode: int, out: str, K_from: Optional[str], calib_key: str, camera_key: str = "observation.images.wrist_image_left",
             max_views: int = 24, gripper_open_below: float = 0.2, max_joint_vel: float = 0.25, min_travel_m: float = 0.02,
-            min_turn_deg: float = 5.0, log=print) -> Dict[str, Any]:
-    import cv2
+            min_turn_deg: float = 5.0, shoulder_key: Optional[str] = None, shoulder_camera_key: str = "observation.images.exterior_image_1_left",
+            log=print) -> Dict[str, Any]:
     ep = read_episode(dataset, episode)
     rows, info, n = ep["rows"], ep["info"], ep["n"]
-    T_ee_cam = load_T_ee_cam(calib_key)
+    cal = load_calib(calib_key)
+    T_ee_cam = cal["T"]
     T_base_ee = [eef9d_to_T(np.asarray(v, float)) for v in rows["observation.eef_9d"]]
     T_cam = [T @ T_ee_cam for T in T_base_ee]
     keep = select_frames(rows, T_cam, gripper_open_below, max_joint_vel, min_travel_m, min_turn_deg, max_views)
-    ref = np.load(K_from, allow_pickle=False)
-    K0, (h0, w0) = np.asarray(ref["K"], float), ref["rgb"].shape[:2]
+    if K_from:
+        ref = np.load(K_from, allow_pickle=False)
+        K0, size0 = np.asarray(ref["K"], float), ref["rgb"].shape[1::-1]
+    elif cal["K"] is not None:
+        K0, size0 = cal["K"], cal["size"]
+    else:
+        raise SystemExit(f"{calib_key} has no intrinsics in calibration.json: give --K-from")
     vp = video_path(dataset, info, ep["chunk"], episode, camera_key)
-    cap = cv2.VideoCapture(vp)
-    if not cap.isOpened():
-        raise SystemExit(f"cannot open {vp}")
+    frames = read_frames(vp, keep)
     os.makedirs(os.path.join(out, "views"), exist_ok=True)
     saved = []
-    frames = {}
-    want = set(keep)
-    i = 0
-    while True:
-        ok, fr = cap.read()
-        if not ok:
-            break
-        if i in want:
-            frames[i] = cv2.cvtColor(fr, cv2.COLOR_BGR2RGB)
-        i += 1
-        if i > max(keep, default=-1):
-            break
-    cap.release()
     for i in keep:
         if i not in frames:
             continue
         rgb = frames[i]
-        h, w = rgb.shape[:2]
-        K = K0.copy()
-        K[0] *= w / w0
-        K[1] *= h / h0
         name = f"ep{episode:03d}_f{i:04d}"
         path = os.path.join(out, "views", name + ".npz")
-        np.savez_compressed(path, rgb=rgb, K=K, T_cam_base=T_cam[i], ee_pose=T_base_ee[i], q=np.asarray(rows["observation.joint_position"][i], float),
+        np.savez_compressed(path, rgb=rgb, K=scaled_K(K0, size0, rgb.shape), T_cam_base=T_cam[i], ee_pose=T_base_ee[i],
+                            q=np.asarray(rows["observation.joint_position"][i], float),
                             ts=float(np.asarray(rows["timestamp"][i]).reshape(-1)[0]), camera="wrist", name=name)
         saved.append({"frame": i, "file": os.path.basename(path), "pos": np.round(T_cam[i][:3, 3], 4).tolist()})
+    if shoulder_key and shoulder_camera_key in info["features"]:
+        sc = load_calib(shoulder_key)
+        if sc["frame"] != "cam->base" or sc["K"] is None:
+            raise SystemExit(f"{shoulder_key}: need a cam->base entry with intrinsics")
+        f0 = keep[0] if keep else 0
+        fr = read_frames(video_path(dataset, info, ep["chunk"], episode, shoulder_camera_key), [f0]).get(f0)
+        if fr is not None:
+            path = os.path.join(out, "views", f"ep{episode:03d}_shoulder.npz")
+            np.savez_compressed(path, rgb=fr, K=scaled_K(sc["K"], sc["size"], fr.shape), T_cam_base=sc["T"], ee_pose=T_base_ee[f0],
+                                q=np.asarray(rows["observation.joint_position"][f0], float),
+                                ts=float(np.asarray(rows["timestamp"][f0]).reshape(-1)[0]), camera="shoulder", name=f"ep{episode:03d}_shoulder")
+            saved.append({"frame": f0, "file": os.path.basename(path), "pos": np.round(sc["T"][:3, 3], 4).tolist(), "camera": "shoulder"})
     meta = {"dataset": dataset, "episode": episode, "frames_total": n, "kept": len(saved), "camera_key": camera_key,
-            "calib_key": calib_key, "K_from": K_from, "video": vp, "views": saved}
+            "calib_key": calib_key, "shoulder_key": shoulder_key, "K_from": K_from, "video": vp, "views": saved}
     with open(os.path.join(out, "extract.json"), "w") as f:
         json.dump(meta, f, indent=1)
     log(f"episode {episode}: {n} frames, {len(saved)} views kept -> {out}")
@@ -145,8 +179,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--dataset", required=True)
     ap.add_argument("--episode", type=int, required=True)
     ap.add_argument("--out", required=True)
-    ap.add_argument("--K-from", required=True, help="a saved RGB-D view (.npz) of the same camera: its K and size")
-    ap.add_argument("--calib-key", required=True, help="hand-eye entry in calibration.json, e.g. 15750990_left")
+    ap.add_argument("--K-from", default=None, help="a saved RGB-D view (.npz) of the same camera: its K and size (default: the calibration entry's intrinsics)")
+    ap.add_argument("--calib-key", required=True, help="hand-eye entry in calibration.json, e.g. 15750990_left (ZED Mini) or 412622272773_left (D405)")
+    ap.add_argument("--shoulder-key", default=None, help="cam->base entry for the shoulder camera (adds its first-frame view), e.g. 38898172_left")
     ap.add_argument("--camera-key", default="observation.images.wrist_image_left")
     ap.add_argument("--max-views", type=int, default=24)
     ap.add_argument("--gripper-open-below", type=float, default=0.2)
@@ -155,7 +190,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--min-turn-deg", type=float, default=5.0)
     a = ap.parse_args(argv)
     extract(a.dataset, a.episode, a.out, a.K_from, a.calib_key, a.camera_key, a.max_views, a.gripper_open_below, a.max_joint_vel,
-            a.min_travel, a.min_turn_deg)
+            a.min_travel, a.min_turn_deg, shoulder_key=a.shoulder_key)
     return 0
 
 
