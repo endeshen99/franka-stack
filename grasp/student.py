@@ -337,7 +337,7 @@ def evaluate(ckpt: str, trials: int = 20, seed0: int = 1000, tracker_kind: str =
         t0 = sim.sim_time
         decisions, stall, last_n, takeovers = 0, 0, 0, 0
         force = sim.force_cmd
-        while sim.sim_time - t0 < max_time:
+        while sim.sim_time - t0 < max_time and not sim.blew_up:
             mon.update()
             if "released" in mon.stages:
                 break
@@ -363,6 +363,8 @@ def evaluate(ckpt: str, trials: int = 20, seed0: int = 1000, tracker_kind: str =
                     force = tg["force"]
                     sim.grip(tg["width"], force=force, timeout=0.0)
                 mon.update()
+                if sim.blew_up:                                   # the episode is void; stop stepping it
+                    break
             decisions += 1
         sim.step(0.3)
         mon.update()

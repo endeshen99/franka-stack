@@ -39,6 +39,8 @@ MAX_WIDTH = 0.080                   # Franka Hand opening
 MAX_FORCE = 70.0                    # N per pad, the hand's limit
 CRUSH_FORCE = 40.0                  # N: above this the episode is scored as a crush
 TRAVEL_Z = 0.12                     # tool height for carrying
+TOOL_MIN = np.array([-0.4, -0.4, -0.02])   # slide joint ranges of the floating tool (gx, gy, gz)
+TOOL_MAX = np.array([0.4, 0.4, 0.5])
 GOAL_DEFAULT = (0.0, 0.12, 0.0)
 START_DEFAULT = (0.0, -0.12, 0.0)
 START_RANGE = 0.06
@@ -244,10 +246,14 @@ class GraspSim:
         start = self.cmd.copy()
         target = start.copy()
         target[:3] = np.asarray(pos, dtype=float).reshape(3)
-        target[2] = max(target[2], PAD[2] / 2 + 0.001)         # pads stay above the table whatever the policy asks
         if ypr is not None:
             target[3:] = np.asarray(ypr, dtype=float).reshape(3)
             target[3] = start[3] + G.wrap(target[3] - start[3])
+        bad = ~np.isfinite(target)
+        target[bad] = start[bad]                                 # a NaN target (policy fed a blown-up state) holds the command
+        target[:3] = np.clip(target[:3], TOOL_MIN, TOOL_MAX)     # inside the joint ranges: a wild target is a bounded move,
+        target[2] = max(target[2], PAD[2] / 2 + 0.001)         # not hours of physics; pads stay above the table
+        target[4:] = np.clip(target[4:], -1.5, 1.5)
         dist = float(np.linalg.norm(target[:3] - start[:3]))
         ang = float(np.abs(target[3:] - start[3:]).max())
         speed = max(0.01, float(dyn) * 1.0)
