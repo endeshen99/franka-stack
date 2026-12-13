@@ -42,6 +42,8 @@ a 12 N squeeze on a heavy cube pressed to the table blows the solver up, relax f
 | G1 40k | teacher_gt, measured width as action | 8 | grasp stage is the gate | measured width taught zero squeeze |
 | G2 160k | teacher_gt (2000 eps), width command | 18 | reached 100, touched 98, grasped 30, lifted 26, placed 25 | cube_tipped 21, pose_error 0.24 m 18, not_on_table 4, blowup 2 |
 | G2 shadow | seeds 5000, teacher takeover | 70/90, 64 takeovers | grasped 89, released 89 | sim_blowup 12, pose 11-17 deg 5, crush 1 |
+| G3 160k | teacher_gt + DAgger set 1 (2009 eps) | 26 | reached 100, touched 100, grasped 40, lifted 38, placed 35, released 33 | not_on_table 23, cube_tipped 21, pose_error 0.24 m 5, blowup 4 |
+| G3 shadow | seeds 6000, teacher takeover | 64/100, 78 takeovers | grasped 76, released 75 | cube_tipped 18, blowup 3 |
 
 Shadow worker 7 hung 3.5 h in one trial: after a MuJoCo blow-up the policy saw a reset state, predicted a
 far-away target and `move_tool` ramped there with no distance bound (sim time 386 s in a 25 s episode).  Fixed in
@@ -50,10 +52,16 @@ The 90 finished shadow episodes (93 files, `data/grasp/dagger_r1_w`) are DAgger 
 takeover (12/90) is far above the teacher's own (1/2000): the hand-off happens mid-squeeze or mid-carry, which
 the teacher never sees from its own runs.
 
+Round 3 (2026-12-13): G3 18 -> 26, grasped 30 -> 40.  Set 1 helped but the gate is unchanged; the new top failure
+is the cube knocked off the table (23), i.e. the student now commits to the grasp and misses sideways.  The shadow
+run completed with no hang after bb2e540; DAgger set 2 (100 episodes, `data/grasp/dagger_r2_w`) has 78 takeovers,
+and the teacher itself failed 18 of them with the cube tipped, so a takeover from a bad state is not always
+recoverable.
+
 ## Running
 
-Round 3 (`logs/grasp/round3.sh`): G3 160k on teacher_gt + DAgger set 1, 100-trial eval seeds 2000, shadow seeds
-6000 -> `data/grasp/dagger_r2_w`.  Training takes ~26 min on the 5060; eval + shadow ~1 h.
+Round 4 (`logs/grasp/round4.sh`): G4 160k on teacher_gt + set 1 + set 2, eval seeds 2000, shadow seeds 7000 ->
+`data/grasp/dagger_r3_w`.
 
 ## Next
 
