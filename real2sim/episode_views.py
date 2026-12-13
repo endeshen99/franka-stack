@@ -1,7 +1,7 @@
 """Recorded teleop episodes (LeRobot v2.1 layout) -> scan views: wrist frames with the camera pose from the arm.
 
 The recordings hold RGB only.  What makes them usable for reconstruction is the pose per frame: the recorded
-end-effector pose (``observation.eef_9d``: position + the first two rows of the rotation matrix) composed with the
+TCP pose (``observation.cartesian_position`` + ``observation.ee_quat``, the robot state's ``ee_pose``) composed with the
 hand-eye transform ``T_ee_cam`` (camera -> gripper, ``real2sim/calibration.json``) gives ``T_cam_base``.  Frames are
 kept only while the scene is static (gripper still open, i.e. before the first grasp), while the arm moves slowly
 (timing between image and joint reading matters while it moves), and spaced by travel so views differ.
@@ -37,6 +37,28 @@ def eef9d_to_T(v: np.ndarray) -> np.ndarray:
     T[:3, :3] = np.stack([r0, r1, np.cross(r0, r1)], axis=0)
     T[:3, 3] = v[:3]
     return T
+
+
+def quat_xyzw_to_R(q) -> np.ndarray:
+    x, y, z, w = np.asarray(q, float) / np.linalg.norm(q)
+    return np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+                     [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+                     [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]])
+
+
+def ee_poses(rows: Dict[str, Any]) -> List[np.ndarray]:
+    """T_base_ee per frame from the recorder's TCP pose (``observation.cartesian_position`` xyz + ``observation.ee_quat``
+    xyzw, both written from the robot state's ``ee_pose``, the frame the hand-eye calibration is expressed in).
+    ``observation.eef_9d`` is the DROID-style flange pose, about 10 cm up the hand: NOT the calibration frame."""
+    if "observation.ee_quat" in rows and "observation.cartesian_position" in rows:
+        out = []
+        for p, q in zip(rows["observation.cartesian_position"], rows["observation.ee_quat"]):
+            T = np.eye(4)
+            T[:3, :3] = quat_xyzw_to_R(q)
+            T[:3, 3] = np.asarray(p, float)[:3]
+            out.append(T)
+        return out
+    return [eef9d_to_T(np.asarray(v, float)) for v in rows["observation.eef_9d"]]
 
 
 def load_calib(key: str, calib_path: str = CALIB) -> Dict[str, Any]:
@@ -130,7 +152,7 @@ def extract(dataset: str, episode: int, out: str, K_from: Optional[str], calib_k
     rows, info, n = ep["rows"], ep["info"], ep["n"]
     cal = load_calib(calib_key)
     T_ee_cam = cal["T"]
-    T_base_ee = [eef9d_to_T(np.asarray(v, float)) for v in rows["observation.eef_9d"]]
+    T_base_ee = ee_poses(rows)
     T_cam = [T @ T_ee_cam for T in T_base_ee]
     keep = select_frames(rows, T_cam, gripper_open_below, max_joint_vel, min_travel_m, min_turn_deg, max_views)
     if K_from:
