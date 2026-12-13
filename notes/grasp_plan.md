@@ -60,7 +60,7 @@ recoverable.
 
 ## Running
 
-Round 4 (`logs/grasp/round4.sh`): G4 160k on teacher_gt + set 1 + set 2, eval seeds 2000, shadow seeds 7000 ->
+Round 4 (`logs/grasp/round4b.sh`): G4 170k on teacher_gt + set 1 + set 2 (2109 eps), eval seeds 2000, shadow seeds 7000 ->
 `data/grasp/dagger_r3_w`.
 
 ## Next
