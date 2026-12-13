@@ -7,8 +7,9 @@ convention with the robot base as the world.  Output: the same views with ``dept
 statistics, so ``scan_object.py fit`` and the rest of ``real2sim/scan_pipeline.py`` run unchanged.
 
 The model takes the poses as soft input: its output world is its first view and its camera baselines come out off by
-tens of percent, with the depth scaled the same way.  Since the robot's poses are trusted, the depth is rescaled by
-the median ratio of given to predicted baselines (``--no-rescale`` keeps the model's own metric scale).
+tens of percent, with the depth scaled the same way.  ``--rescale`` multiplies the depth by the median ratio of
+given to predicted baselines; on the sim sweep that made things worse (baselines too short, depth too long), so the
+default keeps the model's scale.
 
 Runs where ``mapanything`` is installed (nt-box: ``~/.venv_scan``, a Python 3.12 environment; see
 notes/mono_scan_plan.md).  Model: ``facebook/map-anything-apache`` by default (Apache 2.0 weights).
@@ -71,7 +72,7 @@ def remap_depth(depth_proc: np.ndarray, K_proc: np.ndarray, K_orig: np.ndarray, 
 # --------------------------------------------------------------------------------------------- prediction
 def predict(views: List[Dict[str, Any]], model_id: str = DEFAULT_MODEL, use_poses: bool = True, use_intrinsics: bool = True,
             memory_efficient: bool = True, minibatch: Optional[int] = 1, device: Optional[str] = None,
-            rescale_to_poses: bool = True, log=print) -> List[Dict[str, Any]]:
+            rescale_to_poses: bool = False, log=print) -> List[Dict[str, Any]]:
     """-> per view: depth (original resolution, NaN masked), conf_mean, mask_fraction, predicted pose and intrinsics."""
     os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     import torch
@@ -141,7 +142,7 @@ def cmd_predict(a) -> int:
         views = [v for v in views if str(v.get("camera", "")) == a.camera]
     print(f"{len(views)} views from {a.views}")
     res = predict(views, a.model, use_poses=not a.no_poses, use_intrinsics=not a.no_intrinsics,
-                  memory_efficient=not a.no_memory_efficient, minibatch=a.minibatch, rescale_to_poses=not a.no_rescale)
+                  memory_efficient=not a.no_memory_efficient, minibatch=a.minibatch, rescale_to_poses=a.rescale)
     out_views = os.path.join(a.out, "views")
     os.makedirs(out_views, exist_ok=True)
     report = {"model": a.model, "use_poses": not a.no_poses, "use_intrinsics": not a.no_intrinsics, "views": []}
@@ -181,6 +182,30 @@ def depth_stats(pred: np.ndarray, ref: np.ndarray, near: float = 0.05, far: floa
             "coverage_of_ref": round(float((np.isfinite(pred) & np.isfinite(ref)).sum() / max(1, np.isfinite(ref).sum())), 3)}
 
 
+def plane_check(views_dir: str, plane_z: float = 0.0, far: float = 2.0) -> List[Dict[str, Any]]:
+    """Per view: the predicted points in the base frame vs the table plane z = plane_z (a scale/orientation check when
+    no reference depth exists): median height, spread, and fraction within 2 cm of the plane."""
+    rows = []
+    for v in load_views(views_dir):
+        d, K, T = v["depth"], np.asarray(v["K"], float), np.asarray(v["T_cam_base"], float)
+        H, W = d.shape
+        u, vv = np.meshgrid(np.arange(W), np.arange(H))
+        ok = np.isfinite(d) & (d < far)
+        z = d[ok]
+        pc = np.stack([(u[ok] - K[0, 2]) / K[0, 0] * z, (vv[ok] - K[1, 2]) / K[1, 1] * z, z])
+        h = (T[:3, :3] @ pc).T[:, 2] + T[2, 3] - plane_z
+        rows.append({"name": str(v.get("name", "")), "cam_height_m": round(float(T[2, 3] - plane_z), 3), "n": int(ok.sum()),
+                     "height_median_mm": round(1000 * float(np.median(h)), 1), "height_p10_mm": round(1000 * float(np.percentile(h, 10)), 1),
+                     "height_p90_mm": round(1000 * float(np.percentile(h, 90)), 1), "within_2cm": round(float((np.abs(h) < 0.02).mean()), 3)})
+    return rows
+
+
+def cmd_plane(a) -> int:
+    for r in plane_check(a.views, a.plane_z):
+        print("  " + " ".join(f"{k}={val}" for k, val in r.items()))
+    return 0
+
+
 def cmd_compare(a) -> int:
     views = load_views(a.views)
     rows = []
@@ -206,10 +231,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     p.add_argument("--no-intrinsics", action="store_true")
     p.add_argument("--no-memory-efficient", action="store_true")
     p.add_argument("--minibatch", type=int, default=1)
-    p.add_argument("--no-rescale", action="store_true", help="keep the model's scale (default: rescale depth so the predicted camera baselines match the given poses)")
+    p.add_argument("--rescale", action="store_true", help="rescale depth so the predicted camera baselines match the given poses (sim test: made it worse, the model's baselines and depth disagree in opposite directions; off by default)")
     p.add_argument("--max-views", type=int, default=0)
     p.add_argument("--camera", default=None, help="keep only views of this camera (e.g. wrist)")
     p.set_defaults(fn=cmd_predict)
+    t = sub.add_parser("plane", help="no reference depth: predicted points vs the table plane")
+    t.add_argument("--views", required=True)
+    t.add_argument("--plane-z", type=float, default=0.012, help="table height in the base frame [m]")
+    t.set_defaults(fn=cmd_plane)
     c = sub.add_parser("compare")
     c.add_argument("--views", required=True)
     c.set_defaults(fn=cmd_compare)
