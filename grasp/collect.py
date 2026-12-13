@@ -1,8 +1,8 @@
 """Teacher episodes for the gripper twin, in the Push-T collector's format plus the wider tool state.
 
 Per episode (.npz): goal (x, y, yaw), success, seed, stages, points_T (256 surface points of the cube, cube frame),
-and per 10 Hz tick: t, cube_pose (x y z qw qx qy qz, tracked), cube_pose_true, tool (x y z yaw pitch roll), width,
-force_cmd (the grasp force setting in effect), pads (two pad normal forces, sim-only), expert.
+and per 10 Hz tick: t, cube_pose (x y z qw qx qy qz, tracked), cube_pose_true, tool (x y z yaw pitch roll), width (measured),
+width_cmd and force_cmd (the gripper command in effect), pads (two pad normal forces, sim-only), expert.
 
     .venv/bin/python -m grasp.collect --episodes 1000 --out data/grasp/teacher_gt
 """
@@ -114,7 +114,7 @@ class Recorder:
             return
         self.rows.append({"t": sim.sim_time - self.t0, "cube_pose": self.tracker.pose().copy(),
                           "cube_pose_true": np.concatenate([sim.cube_pos(), sim.cube_quat_wxyz()]),
-                          "tool": sim.tool_pose(), "width": sim.width(), "force_cmd": sim.force_cmd,
+                          "tool": sim.tool_pose(), "width": sim.width(), "width_cmd": sim.width_cmd, "force_cmd": sim.force_cmd,
                           "pads": np.array(sim.pad_forces()), "expert": self.expert})
 
     def arrays(self) -> Dict[str, np.ndarray]:
@@ -122,7 +122,7 @@ class Recorder:
             return {}
         f32 = lambda k: np.array([r[k] for r in self.rows], dtype=np.float32)  # noqa: E731
         return {"t": f32("t"), "cube_pose": f32("cube_pose"), "cube_pose_true": f32("cube_pose_true"), "tool": f32("tool"),
-                "width": f32("width"), "force_cmd": f32("force_cmd"), "pads": f32("pads"),
+                "width": f32("width"), "width_cmd": f32("width_cmd"), "force_cmd": f32("force_cmd"), "pads": f32("pads"),
                 "expert": np.array([r["expert"] for r in self.rows], dtype=bool)}
 
 

@@ -2,8 +2,8 @@
 
 Observation (goal frame = target pose on the table, yaw removed): the cube's 256-point cloud placed at the tracked
 pose, and the tool state [position / 0.3, 6D rotation, width / 0.08, force setting / 35].
-Action chunk (horizon H, 10 Hz): per step [position delta / 0.05, absolute 6D tool rotation, width target in [-1, 1],
-force setting in [-1, 1]].  Executes the first H/2 steps, then re-plans.  Network, diffusion and training loop are
+Action chunk (horizon H, 10 Hz): per step [position delta / 0.10, absolute 6D tool rotation, width COMMAND in [-1, 1]
+(the teacher commands 0 = closed and lets the force limit set the squeeze), force setting in [-1, 1]].  Executes the first H/2 steps, then re-plans.  Network, diffusion and training loop are
 the Push-T ones (``pusht.student``): 1D U-Net, x0 prediction, EMA, DAgger-ready expert flags.
 
     .venv/bin/python -m grasp.student train --data data/grasp/teacher_gt --out data/grasp/student --steps 40000
@@ -92,7 +92,8 @@ def make_samples(ep: Dict[str, np.ndarray], horizon: int = H):
     Rg = goal_R(goal)
     cube = ep["cube_pose"].astype(np.float64)                 # tracked (x y z qw qx qy qz)
     tool = ep["tool"].astype(np.float64)                     # (x y z yaw pitch roll)
-    width = ep["width"].astype(np.float64)
+    width = ep["width"].astype(np.float64)                   # measured (what the hand reports)
+    width_cmd = ep["width_cmd"].astype(np.float64) if "width_cmd" in ep else width
     force = ep["force_cmd"].astype(np.float64) if "force_cmd" in ep else np.full(len(width), 12.0)
     T = len(tool)
     cube_g = cube.copy()
@@ -112,7 +113,7 @@ def make_samples(ep: Dict[str, np.ndarray], horizon: int = H):
             j = min(T - 1, t + h + 1)
             acts[t, h, 0:3] = (pos_g[j] - pos_g[t]) / POS_SCALE
             acts[t, h, 3:9] = R6[j]
-            acts[t, h, 9] = width[j] / MAX_WIDTH * 2 - 1
+            acts[t, h, 9] = width_cmd[j] / MAX_WIDTH * 2 - 1       # the command: 0 = close until the force limit
             acts[t, h, 10] = force[j] / 35.0 * 2 - 1
     expert = ep["expert"].astype(bool) if "expert" in ep else np.ones(T, bool)
     keep = np.array([expert[t: min(T, t + horizon + 1)].all() for t in range(T)])

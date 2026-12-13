@@ -171,6 +171,7 @@ class GraspSim:
         self.width_cmd = MAX_WIDTH
         self.force_cmd = 20.0
         self.max_pad_force = 0.0          # peak pad normal force in the episode (crush scoring)
+        self.blew_up = False
         self.reset()
 
     # ----- state ---------------------------------------------------------------------
@@ -243,6 +244,7 @@ class GraspSim:
         start = self.cmd.copy()
         target = start.copy()
         target[:3] = np.asarray(pos, dtype=float).reshape(3)
+        target[2] = max(target[2], PAD[2] / 2 + 0.001)         # pads stay above the table whatever the policy asks
         if ypr is not None:
             target[3:] = np.asarray(ypr, dtype=float).reshape(3)
             target[3] = start[3] + G.wrap(target[3] - start[3])
@@ -313,6 +315,8 @@ class GraspSim:
             if width_to is not None:
                 self._set_width(w0 + (float(width_to) - w0) * (k / n))
             mujoco.mj_step(self.model, self.data)
+        if int(self.data.warning[mujoco.mjtWarning.mjWARN_BADQACC].number) > 0 and not self.blew_up:
+            self.blew_up = True                                  # MuJoCo auto-reset the state; the episode is void
         f = self.pad_forces()
         self.max_pad_force = max(self.max_pad_force, f[0], f[1])
         if self.step_callback is not None:
@@ -345,6 +349,7 @@ class GraspSim:
         self._set_width(MAX_WIDTH)
         self.grip(MAX_WIDTH, force=20.0, timeout=0.0)
         self.max_pad_force = 0.0
+        self.blew_up = False
         mujoco.mj_forward(self.model, self.data)
         self.step(0.1)
 
@@ -361,6 +366,8 @@ class GraspSim:
         return abs(d)
 
     def success(self, pos_tol: float = 0.02, yaw_tol_deg: float = 10.0) -> Tuple[bool, str]:
+        if self.blew_up:
+            return False, "sim_blowup"
         if self.max_pad_force > CRUSH_FORCE:
             return False, f"crush_{self.max_pad_force:.0f}N"
         if self.cube_tilt_deg() > 10.0:
