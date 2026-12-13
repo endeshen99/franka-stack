@@ -46,6 +46,8 @@ a 12 N squeeze on a heavy cube pressed to the table blows the solver up, relax f
 | G3 shadow | seeds 6000, teacher takeover | 64/100, 78 takeovers | grasped 76, released 75 | cube_tipped 18, blowup 3 |
 | G4 170k | teacher_gt + sets 1+2 (but see below: 2019 eps loaded) | 29 | grasped 42, lifted 41, placed 40, released 40 | cube_tipped 26, not_on_table 12, pose_error 0.24 m 7, blowup 5 |
 | G4 shadow | seeds 7000, teacher takeover | 53/100, 72 takeovers | grasped 66, released 62 | cube_tipped 20, blowup 8 |
+| G5 160k | teacher_gt + sets 1-3 (2267 eps, 204k samples) | **42** | reached 100, touched 99, grasped 61, lifted 59, carried 53, placed 51, released 50 | cube_tipped 29, not_on_table 5, blowup 3 |
+| G5 shadow | seeds 8000, teacher takeover | 64/100, 54 takeovers | grasped 77, released 72 | cube_tipped 19 |
 
 Shadow worker 7 hung 3.5 h in one trial: after a MuJoCo blow-up the policy saw a reset state, predicted a
 far-away target and `move_tool` ramped there with no distance bound (sim time 386 s in a 25 s episode).  Fixed in
@@ -66,10 +68,18 @@ G3 trained on 2000 + 9, G4 on 2000 + 19 episodes, not + 93 / + 193.  Fixed in th
 worker writes `index_<seed0>.json`, the loader merges `index*.json`, and `grasp.student reindex --dir` rebuilds an
 index from the episode files (run on sets 1-3: 93 + 100 + 100 episodes).
 
+Set 1 also held 24 pre-fix runaway episodes (3k-530k ticks each, the blow-up hang above); dropped from its index
+(68 kept).  The sample counts show what G3/G4 really trained on: 864k samples = 180k teacher + 683k ticks of
+runaway garbage from the 10 indexed set-1 episodes, which is why their shadow runs got worse.
+
+Round 5 (2026-12-13): G5, the first clean DAgger model, 29 -> **42**, grasped 42 -> 61.  Cube tipped is now the
+one failure mode (29): the fingers close on an edge or the cube rotates in the approach.  Shadow takeovers
+fell 72 -> 54.
+
 ## Running
 
-Round 5 (`logs/grasp/round5.sh`): G5 160k on teacher_gt + sets 1-3 (~2290 eps, the first round that actually sees
-the DAgger data), eval seeds 2000, shadow seeds 8000 -> `data/grasp/dagger_r4_w`.
+Round 6 (`logs/grasp/round6.sh`): G6 160k on teacher_gt + sets 1-4 (~2370 eps), eval seeds 2000, shadow seeds 9000
+-> `data/grasp/dagger_r5_w`.
 
 ## Next
 
