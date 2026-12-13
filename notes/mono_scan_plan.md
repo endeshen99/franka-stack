@@ -42,3 +42,21 @@ model first, Lambda only if a splat route becomes necessary.  This does not bloc
 
 Save depth (and both eyes) at capture time in `recorder.py`; the server's `rgbd` op already serves it.  Every
 future teleop episode is then also a scan, with no reconstruction step.
+
+## First results (2026-12-12, MapAnything apache, nt-box RTX 5060 8 GB, `~/.venv_scan`)
+
+Mechanics work: 25 views at 640x360 in 7 s, 1280x720 in 2.5 s for 6 views, well inside 8 GB.  Code:
+`real2sim/episode_views.py` (LeRobot episode -> views; the camera pose is the recorded TCP pose x the hand-eye
+transform; `observation.eef_9d` is the flange, 10 cm off, a first-run bug) and `real2sim/mono_depth.py` (predict,
+compare against reference depth, plane check against the table).
+
+Accuracy is not there yet.  The model uses the given poses (without them the scale is 27x off) but only as soft input:
+its output world frame is its first view, its camera baselines come out 20-70 % short while its depth comes out
+25-50 % long (sim sweep with true depth), so no single rescale fixes both.  On three recorded cube episodes (wrist
+camera pointing down, 75 cm of travel but only 3-7 deg of rotation, plain table) the predicted table lies 8-22 cm below
+the real one, worse the lower the camera; under 15 % of points fall within 2 cm of the plane.  The sim sweep also had
+no object in view (the bench scene attaches the cube under another name; `place --object cube` failed).
+
+Next options, in the order to try: (1) Depth Anything 3 with poses (second choice in the table above), to see whether
+it holds given poses fixed; (2) classical plane-sweep / patch-match stereo with the poses fixed (COLMAP with known
+poses), which cannot drift in scale; (3) fresh slow recordings with rotation (orbit the object, not only translate).
