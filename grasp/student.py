@@ -397,8 +397,8 @@ def evaluate(ckpt: str, trials: int = 20, seed0: int = 1000, tracker_kind: str =
         meta = {"episodes": len(dagger_index), "seed0": seed0, "hz": hz, "n_points": int(points_C.shape[0]), "tracker": tracker_kind,
                 "dagger": True, "ckpt": ckpt, "successes": sum(e["success"] for e in dagger_index),
                 "expert_ticks": sum(e["expert_ticks"] for e in dagger_index), "index": dagger_index}
-        with open(os.path.join(dagger_out, "index.json"), "w") as f:
-            json.dump(meta, f, indent=1)
+        with open(os.path.join(dagger_out, f"index_{seed0:05d}.json"), "w") as f:     # per worker: parallel workers
+            json.dump(meta, f, indent=1)                                              # share the directory
         out["dagger"] = {k: meta[k] for k in ("episodes", "expert_ticks")}
     if json_out:
         os.makedirs(os.path.dirname(os.path.abspath(json_out)) or ".", exist_ok=True)
@@ -432,6 +432,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     tr.add_argument("--ema", type=float, default=0.9995)
     tr.add_argument("--horizon", type=int, default=H)
     tr.add_argument("--cpu", action="store_true")
+    ri = sub.add_parser("reindex", help="rebuild index.json of a dataset directory from its episode files")
+    ri.add_argument("--dir", required=True)
     ev = sub.add_parser("eval")
     ev.add_argument("--ckpt", default=os.path.join(REPO_ROOT, "data", "grasp", "student", "student.pt"))
     ev.add_argument("--trials", type=int, default=20)
@@ -451,7 +453,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     ev.add_argument("--ddim", type=int, default=10)
     ev.add_argument("--takeover-stall", type=int, default=8, help="shadow mode: decisions without a new stage before the teacher takes over")
     a = ap.parse_args(argv)
-    if a.cmd == "train":
+    if a.cmd == "reindex":
+        from grasp.collect import reindex
+        m = reindex(a.dir)
+        print(f"{a.dir}: {m['episodes']} episodes, {m['successes']} successes, {m['expert_ticks']} expert ticks")
+    elif a.cmd == "train":
         import torch
         train(a.data, a.out, a.steps, a.batch, a.lr, device=torch.device("cpu") if a.cpu else None, arch=a.arch, ema=a.ema,
               horizon=a.horizon)

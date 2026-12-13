@@ -9,6 +9,7 @@ width_cmd and force_cmd (the gripper command in effect), pads (two pad normal fo
 from __future__ import annotations
 
 import argparse
+import glob
 import json
 import os
 import sys
@@ -170,8 +171,40 @@ def _xyyaw(pose7: np.ndarray):
     return float(pose7[0]), float(pose7[1]), float(math.atan2(R[1, 0], R[0, 0]))
 
 
+def load_index(root: str) -> List[Dict]:
+    """All index entries of a dataset directory: ``index.json`` plus any per-worker ``index_*.json`` (parallel
+    shadow workers each write their own; a shared file was overwritten and kept only the last worker's episodes)."""
+    idx: List[Dict] = []
+    seen = set()
+    for f in sorted(glob.glob(os.path.join(root, "index*.json"))):
+        for e in json.load(open(f))["index"]:
+            if e["file"] not in seen:
+                seen.add(e["file"])
+                idx.append(e)
+    return idx
+
+
+def reindex(root: str) -> Dict:
+    """Rebuild ``index.json`` from the episode files (recovers sets whose index was overwritten)."""
+    idx = []
+    for f in sorted(glob.glob(os.path.join(root, "ep_*.npz"))):
+        with np.load(f) as z:
+            expert = int(z["expert"].sum()) if "expert" in z.files else 0
+            idx.append({"file": os.path.basename(f), "seed": int(z["seed"]), "success": bool(z["success"]),
+                        "reason": "", "dagger": "expert" in z.files, "stages": str(z["stages"]).split(","),
+                        "attempts": int(z["attempts"]) if "attempts" in z.files else 0,
+                        "ticks": int(len(z["t"])) if "t" in z.files else 0, "expert_ticks": expert})
+    meta = {"episodes": len(idx), "dagger": any(e["dagger"] for e in idx), "successes": sum(e["success"] for e in idx),
+            "expert_ticks": sum(e["expert_ticks"] for e in idx), "rebuilt": True, "index": idx}
+    for f in glob.glob(os.path.join(root, "index_*.json")):
+        os.remove(f)
+    with open(os.path.join(root, "index.json"), "w") as f:
+        json.dump(meta, f, indent=1)
+    return meta
+
+
 def load_episodes(root: str, successes_only: bool = True) -> List[Dict[str, np.ndarray]]:
-    idx = json.load(open(os.path.join(root, "index.json")))["index"]
+    idx = load_index(root)
     eps = []
     for e in idx:
         if successes_only and not e["success"] and not e.get("dagger"):

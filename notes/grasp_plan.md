@@ -44,6 +44,8 @@ a 12 N squeeze on a heavy cube pressed to the table blows the solver up, relax f
 | G2 shadow | seeds 5000, teacher takeover | 70/90, 64 takeovers | grasped 89, released 89 | sim_blowup 12, pose 11-17 deg 5, crush 1 |
 | G3 160k | teacher_gt + DAgger set 1 (2009 eps) | 26 | reached 100, touched 100, grasped 40, lifted 38, placed 35, released 33 | not_on_table 23, cube_tipped 21, pose_error 0.24 m 5, blowup 4 |
 | G3 shadow | seeds 6000, teacher takeover | 64/100, 78 takeovers | grasped 76, released 75 | cube_tipped 18, blowup 3 |
+| G4 170k | teacher_gt + sets 1+2 (but see below: 2019 eps loaded) | 29 | grasped 42, lifted 41, placed 40, released 40 | cube_tipped 26, not_on_table 12, pose_error 0.24 m 7, blowup 5 |
+| G4 shadow | seeds 7000, teacher takeover | 53/100, 72 takeovers | grasped 66, released 62 | cube_tipped 20, blowup 8 |
 
 Shadow worker 7 hung 3.5 h in one trial: after a MuJoCo blow-up the policy saw a reset state, predicted a
 far-away target and `move_tool` ramped there with no distance bound (sim time 386 s in a 25 s episode).  Fixed in
@@ -58,10 +60,16 @@ run completed with no hang after bb2e540; DAgger set 2 (100 episodes, `data/gras
 and the teacher itself failed 18 of them with the cube tipped, so a takeover from a bad state is not always
 recoverable.
 
+Round 4 (2026-12-13): G4 26 -> 29, grasped 40 -> 42: diminishing.  Cause found: the ten shadow workers share one
+output directory and each wrote `index.json`, so every DAgger set's index held only the last worker's 10 episodes.
+G3 trained on 2000 + 9, G4 on 2000 + 19 episodes, not + 93 / + 193.  Fixed in the commit after 38f9f6f: each
+worker writes `index_<seed0>.json`, the loader merges `index*.json`, and `grasp.student reindex --dir` rebuilds an
+index from the episode files (run on sets 1-3: 93 + 100 + 100 episodes).
+
 ## Running
 
-Round 4 (`logs/grasp/round4b.sh`): G4 170k on teacher_gt + set 1 + set 2 (2109 eps), eval seeds 2000, shadow seeds 7000 ->
-`data/grasp/dagger_r3_w`.
+Round 5 (`logs/grasp/round5.sh`): G5 160k on teacher_gt + sets 1-3 (~2290 eps, the first round that actually sees
+the DAgger data), eval seeds 2000, shadow seeds 8000 -> `data/grasp/dagger_r4_w`.
 
 ## Next
 
