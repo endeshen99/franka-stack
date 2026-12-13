@@ -105,7 +105,7 @@ def predict(views: List[Dict[str, Any]], model_id: str = DEFAULT_MODEL, use_pose
         pose = _np(p["camera_poses"])[0]
         out.append({"depth": depth, "conf_mean": float(np.nanmean(conf)) if conf is not None else None,
                     "mask_fraction": float(np.isfinite(depth).mean()), "pose_pred": pose, "K_pred": K_proc,
-                    "scale": float(_np(p["metric_scaling_factor"])[0]) if "metric_scaling_factor" in p else None})
+                    "scale": float(np.ravel(_np(p["metric_scaling_factor"]))[0]) if "metric_scaling_factor" in p else None})
     return out
 
 

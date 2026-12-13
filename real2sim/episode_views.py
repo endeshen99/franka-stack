@@ -166,7 +166,12 @@ def extract(dataset: str, episode: int, out: str, K_from: Optional[str], calib_k
                                 q=np.asarray(rows["observation.joint_position"][f0], float),
                                 ts=float(np.asarray(rows["timestamp"][f0]).reshape(-1)[0]), camera="shoulder", name=f"ep{episode:03d}_shoulder")
             saved.append({"frame": f0, "file": os.path.basename(path), "pos": np.round(sc["T"][:3, 3], 4).tolist(), "camera": "shoulder"})
+    grip = np.asarray(rows["observation.gripper_position"], float).reshape(n, -1)[:, 0]
+    closed = np.where(grip > gripper_open_below)[0]
+    grasp_frame = int(closed[0]) if len(closed) else None          # where the hand closed: the object was under the TCP
+    grasp_xy = np.round(T_base_ee[grasp_frame][:3, 3][:2], 4).tolist() if grasp_frame is not None else None
     meta = {"dataset": dataset, "episode": episode, "frames_total": n, "kept": len(saved), "camera_key": camera_key,
+            "grasp_frame": grasp_frame, "grasp_xy": grasp_xy,
             "calib_key": calib_key, "shoulder_key": shoulder_key, "K_from": K_from, "video": vp, "views": saved}
     with open(os.path.join(out, "extract.json"), "w") as f:
         json.dump(meta, f, indent=1)
