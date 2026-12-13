@@ -6,6 +6,10 @@ convention with the robot base as the world.  Output: the same views with ``dept
 (NaN where the model masks), the original depth kept as ``depth_ref`` when it existed, and ``mono.json`` with per-view
 statistics, so ``scan_object.py fit`` and the rest of ``real2sim/scan_pipeline.py`` run unchanged.
 
+The model takes the poses as soft input: its output world is its first view and its camera baselines come out off by
+tens of percent, with the depth scaled the same way.  Since the robot's poses are trusted, the depth is rescaled by
+the median ratio of given to predicted baselines (``--no-rescale`` keeps the model's own metric scale).
+
 Runs where ``mapanything`` is installed (nt-box: ``~/.venv_scan``, a Python 3.12 environment; see
 notes/mono_scan_plan.md).  Model: ``facebook/map-anything-apache`` by default (Apache 2.0 weights).
 
@@ -67,7 +71,7 @@ def remap_depth(depth_proc: np.ndarray, K_proc: np.ndarray, K_orig: np.ndarray, 
 # --------------------------------------------------------------------------------------------- prediction
 def predict(views: List[Dict[str, Any]], model_id: str = DEFAULT_MODEL, use_poses: bool = True, use_intrinsics: bool = True,
             memory_efficient: bool = True, minibatch: Optional[int] = 1, device: Optional[str] = None,
-            log=print) -> List[Dict[str, Any]]:
+            rescale_to_poses: bool = True, log=print) -> List[Dict[str, Any]]:
     """-> per view: depth (original resolution, NaN masked), conf_mean, mask_fraction, predicted pose and intrinsics."""
     os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     import torch
@@ -95,17 +99,31 @@ def predict(views: List[Dict[str, Any]], model_id: str = DEFAULT_MODEL, use_pose
                             amp_dtype="bf16", apply_mask=True, mask_edges=True, apply_confidence_mask=False,
                             ignore_pose_inputs=not use_poses, ignore_calibration_inputs=not use_intrinsics)
     log(f"inference on {len(views)} views: {time.time() - t0:.1f} s")
+    scale_fix = 1.0
+    if rescale_to_poses and len(views) > 1:
+        T0, P0 = np.asarray(views[0]["T_cam_base"], float), _np(preds[0]["camera_poses"])[0]
+        ratios = []
+        for v, p in zip(views[1:], preds[1:]):
+            b_in = np.linalg.norm((np.linalg.inv(T0) @ np.asarray(v["T_cam_base"], float))[:3, 3])
+            b_pred = np.linalg.norm((np.linalg.inv(P0) @ _np(p["camera_poses"])[0])[:3, 3])
+            if b_in > 0.02 and b_pred > 1e-6:
+                ratios.append(b_in / b_pred)
+        if ratios:
+            scale_fix = float(np.median(ratios))
+            log(f"rescale to the given baselines: x{scale_fix:.3f} (per-view ratios {np.round(ratios, 3).tolist()})")
     out = []
     for v, p in zip(views, preds):
-        depth_proc = _np(p["depth_z"])[0, ..., 0]
+        depth_proc = _np(p["depth_z"])[0, ..., 0] * scale_fix
         mask = _np(p["mask"])[0, ..., 0] if "mask" in p else np.ones_like(depth_proc, bool)
         K_proc = _np(p["intrinsics"])[0]
         depth = remap_depth(depth_proc, K_proc, np.asarray(v["K"], float), v["rgb"].shape[:2], mask)
         conf = _np(p["conf"])[0] if "conf" in p else None
-        pose = _np(p["camera_poses"])[0]
+        pose = _np(p["camera_poses"])[0].copy()
+        pose[:3, 3] *= scale_fix
         out.append({"depth": depth, "conf_mean": float(np.nanmean(conf)) if conf is not None else None,
                     "mask_fraction": float(np.isfinite(depth).mean()), "pose_pred": pose, "K_pred": K_proc,
-                    "scale": float(np.ravel(_np(p["metric_scaling_factor"]))[0]) if "metric_scaling_factor" in p else None})
+                    "scale": float(np.ravel(_np(p["metric_scaling_factor"]))[0]) if "metric_scaling_factor" in p else None,
+                    "scale_fix": scale_fix})
     return out
 
 
@@ -123,7 +141,7 @@ def cmd_predict(a) -> int:
         views = [v for v in views if str(v.get("camera", "")) == a.camera]
     print(f"{len(views)} views from {a.views}")
     res = predict(views, a.model, use_poses=not a.no_poses, use_intrinsics=not a.no_intrinsics,
-                  memory_efficient=not a.no_memory_efficient, minibatch=a.minibatch)
+                  memory_efficient=not a.no_memory_efficient, minibatch=a.minibatch, rescale_to_poses=not a.no_rescale)
     out_views = os.path.join(a.out, "views")
     os.makedirs(out_views, exist_ok=True)
     report = {"model": a.model, "use_poses": not a.no_poses, "use_intrinsics": not a.no_intrinsics, "views": []}
@@ -188,6 +206,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p.add_argument("--no-intrinsics", action="store_true")
     p.add_argument("--no-memory-efficient", action="store_true")
     p.add_argument("--minibatch", type=int, default=1)
+    p.add_argument("--no-rescale", action="store_true", help="keep the model's scale (default: rescale depth so the predicted camera baselines match the given poses)")
     p.add_argument("--max-views", type=int, default=0)
     p.add_argument("--camera", default=None, help="keep only views of this camera (e.g. wrist)")
     p.set_defaults(fn=cmd_predict)
