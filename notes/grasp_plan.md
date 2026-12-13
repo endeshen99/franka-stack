@@ -29,7 +29,33 @@ per 60 Hz control step makes a held object creep out of the pads under rotation;
 solref 0.002; condim 6 with torsional friction 0.1 so a heavy cube does not roll about the grasp axis; releasing
 a 12 N squeeze on a heavy cube pressed to the table blows the solver up, relax first; carry at <= 15 cm/s.
 
+## Stage 2: tracker, collector, student, DAgger (nt-box, 2026-12-12)
+
+- `grasp/collect.py`: teacher episodes in the Push-T format; action = tool xyz, 6D rotation, width **command**
+  (index 9) and force.  `data/grasp/teacher_gt`: 2000 episodes, 1999 successes, 180057 ticks.
+- `grasp/student.py`: Push-T U-Net recipe (PointNet 256 pts + state MLP, h16 / exec 8, EMA, 160k steps);
+  `eval --shadow teacher --dagger-out DIR` = shadow mode: when the stage ladder stalls for 8 decisions the teacher
+  takes over and finishes the episode; the whole episode is stored with the takeover rows flagged expert.
+
+| model | data | 100 trials (seeds 2000) | stage ladder | failures |
+|---|---|---|---|---|
+| G1 40k | teacher_gt, measured width as action | 8 | grasp stage is the gate | measured width taught zero squeeze |
+| G2 160k | teacher_gt (2000 eps), width command | 18 | reached 100, touched 98, grasped 30, lifted 26, placed 25 | cube_tipped 21, pose_error 0.24 m 18, not_on_table 4, blowup 2 |
+| G2 shadow | seeds 5000, teacher takeover | 70/90, 64 takeovers | grasped 89, released 89 | sim_blowup 12, pose 11-17 deg 5, crush 1 |
+
+Shadow worker 7 hung 3.5 h in one trial: after a MuJoCo blow-up the policy saw a reset state, predicted a
+far-away target and `move_tool` ramped there with no distance bound (sim time 386 s in a 25 s episode).  Fixed in
+bb2e540: targets clipped to the tool joint ranges, NaN targets hold the command, the eval loop ends on `blew_up`.
+The 90 finished shadow episodes (93 files, `data/grasp/dagger_r1_w`) are DAgger set 1.  Note the blow-up rate under
+takeover (12/90) is far above the teacher's own (1/2000): the hand-off happens mid-squeeze or mid-carry, which
+the teacher never sees from its own runs.
+
+## Running
+
+Round 3 (`logs/grasp/round3.sh`): G3 160k on teacher_gt + DAgger set 1, 100-trial eval seeds 2000, shadow seeds
+6000 -> `data/grasp/dagger_r2_w`.  Training takes ~26 min on the 5060; eval + shadow ~1 h.
+
 ## Next
 
-Tracker with the held mode; collector in the Push-T format with the wider action; student with the Push-T U-Net
-recipe (action: xyz, 6D rotation, width); 100-trial evaluation with the stage ladder; DAgger rounds on nt-box.
+Continue DAgger rounds until the grasp stage stops gating (G2: grasped 30/100); then the noisy-tracker
+envelope (5 mm / 2 deg / 100 ms, as for Push-T model F) and the two-hand twin test.
