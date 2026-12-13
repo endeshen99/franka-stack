@@ -291,8 +291,9 @@ def cmd_score(a) -> int:
     json.dump(s, open(os.path.join(d, "score.json"), "w"), indent=1)
     print(f"points: mean {1000 * s['mean_dist_m']:.2f} mm, p95 {1000 * s['p95_dist_m']:.2f} mm, within 5 mm {100 * s['frac_within_5mm']:.0f}%")
     for v in s["views"]:
+        derr = "-" if v["depth_err_m"] is None else f"{1000 * v['depth_err_m']:.1f} mm"
         print(f"  view {v['view']} {v['camera']}: IoU {v['iou'] if v['iou'] is None else round(v['iou'], 3)}, "
-              f"depth err {'-' if v['depth_err_m'] is None else f'{1000 * v['depth_err_m']:.1f} mm'} (real {v['real_px']} px, sim {v['sim_px']} px)")
+              f"depth err {derr} (real {v['real_px']} px, sim {v['sim_px']} px)")
     if s.get("iou_mean") is not None:
         print(f"IoU mean {s['iou_mean']:.3f}, depth error mean {1000 * (s['depth_err_mean_m'] or 0):.1f} mm")
     return 0

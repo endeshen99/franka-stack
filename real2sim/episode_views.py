@@ -1,0 +1,163 @@
+"""Recorded teleop episodes (LeRobot v2.1 layout) -> scan views: wrist frames with the camera pose from the arm.
+
+The recordings hold RGB only.  What makes them usable for reconstruction is the pose per frame: the recorded
+end-effector pose (``observation.eef_9d``: position + the first two rows of the rotation matrix) composed with the
+hand-eye transform ``T_ee_cam`` (camera -> gripper, ``real2sim/calibration.json``) gives ``T_cam_base``.  Frames are
+kept only while the scene is static (gripper still open, i.e. before the first grasp), while the arm moves slowly
+(timing between image and joint reading matters while it moves), and spaced by travel so views differ.
+
+Intrinsics: the recorder down-scales the camera; give the intrinsics of a saved RGB-D view of the same camera
+(``--K-from``) and they are rescaled to the video size.
+
+    .venv/bin/python real2sim/episode_views.py --dataset data/lerobot/cube_corr_r1 --episode 11 \\
+        --K-from data/scans/<name>/views/ring0.npz --calib-key 15750990_left --out data/scans/ep11_mono
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import sys
+from typing import Any, Dict, List, Optional
+
+import numpy as np
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+CALIB = os.path.join(REPO, "real2sim", "calibration.json")
+
+
+def eef9d_to_T(v: np.ndarray) -> np.ndarray:
+    """x y z r00 r01 r02 r10 r11 r12 -> 4x4 (third row = cross product of the first two)."""
+    T = np.eye(4)
+    r0, r1 = np.asarray(v[3:6], float), np.asarray(v[6:9], float)
+    r0 = r0 / np.linalg.norm(r0)
+    r1 = r1 - r0 * (r0 @ r1)
+    r1 = r1 / np.linalg.norm(r1)
+    T[:3, :3] = np.stack([r0, r1, np.cross(r0, r1)], axis=0)
+    T[:3, 3] = v[:3]
+    return T
+
+
+def load_T_ee_cam(key: str, calib_path: str = CALIB) -> np.ndarray:
+    d = json.load(open(calib_path))
+    m = d.get("matrices", {})
+    if key not in m:
+        raise SystemExit(f"{key} not in {calib_path} (keys: {sorted(m)})")
+    return np.asarray(m[key]["T"], float)
+
+
+def read_episode(dataset: str, episode: int) -> Dict[str, Any]:
+    import pyarrow.parquet as pq
+    info = json.load(open(os.path.join(dataset, "meta", "info.json")))
+    chunk = episode // int(info.get("chunks_size", 1000))
+    table = pq.read_table(os.path.join(dataset, info["data_path"].format(episode_chunk=chunk, episode_index=episode)))
+    rows = table.to_pydict()
+    return {"info": info, "chunk": chunk, "rows": rows, "n": table.num_rows}
+
+
+def video_path(dataset: str, info: Dict[str, Any], chunk: int, episode: int, key: str) -> str:
+    return os.path.join(dataset, info["video_path"].format(episode_chunk=chunk, video_key=key, episode_index=episode))
+
+
+def select_frames(rows: Dict[str, Any], T_cam: List[np.ndarray], gripper_open_below: float = 0.2, max_joint_vel: float = 0.25,
+                  min_travel_m: float = 0.02, min_turn_deg: float = 5.0, max_views: int = 24) -> List[int]:
+    n = len(T_cam)
+    grip = np.asarray(rows["observation.gripper_position"], float).reshape(n, -1)[:, 0]
+    qd = np.abs(np.asarray(rows["observation.joint_velocity"], float).reshape(n, -1)).max(axis=1)
+    static_until = n
+    closed = np.where(grip > gripper_open_below)[0]
+    if len(closed):
+        static_until = int(closed[0])
+    keep: List[int] = []
+    last: Optional[np.ndarray] = None
+    for i in range(static_until):
+        if qd[i] > max_joint_vel:
+            continue
+        T = T_cam[i]
+        if last is not None:
+            dp = float(np.linalg.norm(T[:3, 3] - last[:3, 3]))
+            dr = math.degrees(math.acos(max(-1.0, min(1.0, (np.trace(T[:3, :3] @ last[:3, :3].T) - 1) / 2))))
+            if dp < min_travel_m and dr < min_turn_deg:
+                continue
+        keep.append(i)
+        last = T
+    if len(keep) > max_views:
+        idx = np.linspace(0, len(keep) - 1, max_views).round().astype(int)
+        keep = [keep[i] for i in idx]
+    return keep
+
+
+def extract(dataset: str, episode: int, out: str, K_from: str, calib_key: str, camera_key: str = "observation.images.wrist_image_left",
+            max_views: int = 24, gripper_open_below: float = 0.2, max_joint_vel: float = 0.25, min_travel_m: float = 0.02,
+            min_turn_deg: float = 5.0, log=print) -> Dict[str, Any]:
+    import cv2
+    ep = read_episode(dataset, episode)
+    rows, info, n = ep["rows"], ep["info"], ep["n"]
+    T_ee_cam = load_T_ee_cam(calib_key)
+    T_base_ee = [eef9d_to_T(np.asarray(v, float)) for v in rows["observation.eef_9d"]]
+    T_cam = [T @ T_ee_cam for T in T_base_ee]
+    keep = select_frames(rows, T_cam, gripper_open_below, max_joint_vel, min_travel_m, min_turn_deg, max_views)
+    ref = np.load(K_from, allow_pickle=False)
+    K0, (h0, w0) = np.asarray(ref["K"], float), ref["rgb"].shape[:2]
+    vp = video_path(dataset, info, ep["chunk"], episode, camera_key)
+    cap = cv2.VideoCapture(vp)
+    if not cap.isOpened():
+        raise SystemExit(f"cannot open {vp}")
+    os.makedirs(os.path.join(out, "views"), exist_ok=True)
+    saved = []
+    frames = {}
+    want = set(keep)
+    i = 0
+    while True:
+        ok, fr = cap.read()
+        if not ok:
+            break
+        if i in want:
+            frames[i] = cv2.cvtColor(fr, cv2.COLOR_BGR2RGB)
+        i += 1
+        if i > max(keep, default=-1):
+            break
+    cap.release()
+    for i in keep:
+        if i not in frames:
+            continue
+        rgb = frames[i]
+        h, w = rgb.shape[:2]
+        K = K0.copy()
+        K[0] *= w / w0
+        K[1] *= h / h0
+        name = f"ep{episode:03d}_f{i:04d}"
+        path = os.path.join(out, "views", name + ".npz")
+        np.savez_compressed(path, rgb=rgb, K=K, T_cam_base=T_cam[i], ee_pose=T_base_ee[i], q=np.asarray(rows["observation.joint_position"][i], float),
+                            ts=float(np.asarray(rows["timestamp"][i]).reshape(-1)[0]), camera="wrist", name=name)
+        saved.append({"frame": i, "file": os.path.basename(path), "pos": np.round(T_cam[i][:3, 3], 4).tolist()})
+    meta = {"dataset": dataset, "episode": episode, "frames_total": n, "kept": len(saved), "camera_key": camera_key,
+            "calib_key": calib_key, "K_from": K_from, "video": vp, "views": saved}
+    with open(os.path.join(out, "extract.json"), "w") as f:
+        json.dump(meta, f, indent=1)
+    log(f"episode {episode}: {n} frames, {len(saved)} views kept -> {out}")
+    return meta
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--dataset", required=True)
+    ap.add_argument("--episode", type=int, required=True)
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--K-from", required=True, help="a saved RGB-D view (.npz) of the same camera: its K and size")
+    ap.add_argument("--calib-key", required=True, help="hand-eye entry in calibration.json, e.g. 15750990_left")
+    ap.add_argument("--camera-key", default="observation.images.wrist_image_left")
+    ap.add_argument("--max-views", type=int, default=24)
+    ap.add_argument("--gripper-open-below", type=float, default=0.2)
+    ap.add_argument("--max-joint-vel", type=float, default=0.25)
+    ap.add_argument("--min-travel", type=float, default=0.02)
+    ap.add_argument("--min-turn-deg", type=float, default=5.0)
+    a = ap.parse_args(argv)
+    extract(a.dataset, a.episode, a.out, a.K_from, a.calib_key, a.camera_key, a.max_views, a.gripper_open_below, a.max_joint_vel,
+            a.min_travel, a.min_turn_deg)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
