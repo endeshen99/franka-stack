@@ -50,6 +50,8 @@ a 12 N squeeze on a heavy cube pressed to the table blows the solver up, relax f
 | G5 shadow | seeds 8000, teacher takeover | 64/100, 54 takeovers | grasped 77, released 72 | cube_tipped 19 |
 | G6 160k | teacher_gt + sets 1-4 (2367 eps, 213k samples) | **50** | touched 100, grasped 68, lifted 67, carried 58, placed 57, released 56 | cube_tipped 26, not_on_table 6 |
 | G6 shadow | seeds 9000, teacher takeover | 63/100, 54 takeovers | grasped 78, released 67 | cube_tipped 21, crush 3 |
+| G7 160k | teacher_gt + sets 1-5 (2467 eps, 222k samples) | 47 | grasped 65, lifted 65, carried 56, released 54 | cube_tipped 23, blowup 4, not_on_table 4 |
+| G7 shadow | seeds 10000, teacher takeover | 64/100, 59 takeovers | grasped 82, released 70 | cube_tipped 11, blowup 6 |
 
 Shadow worker 7 hung 3.5 h in one trial: after a MuJoCo blow-up the policy saw a reset state, predicted a
 far-away target and `move_tool` ramped there with no distance bound (sim time 386 s in a 25 s episode).  Fixed in
@@ -81,10 +83,19 @@ fell 72 -> 54.
 Round 6: 42 -> 50, grasped 61 -> 68; a 9-point drop between lifted and carried (the cube slips or tips during
 the carry) is new.  Still improving per round, so rounds continue; cube_tipped (26) stays the gate.
 
+Round 7: 50 -> 47 (within the +-5 noise of a 100-trial eval), grasped 68 -> 65.  First flat round: the same
+recipe with 100 more shadow episodes per round is levelling off near 50, with cube_tipped ~25 and the lifted ->
+carried loss ~9 as the two residual modes.  Round 8 runs unchanged as the plateau check.
+
+Options after round 8 (not started; a design choice): (a) teacher-side fix for tipping (align yaw before the
+descent, slower final approach, close only when both pads see contact) and recollect; (b) carry slower or
+raise the squeeze after the lift test to stop the carry loss; (c) longer training / larger U-Net now that the
+dataset is 2500 episodes; (d) 300-trial evals so a 3-point change is readable.
+
 ## Running
 
-Round 7 (`logs/grasp/round7.sh`): G7 160k on teacher_gt + sets 1-5, eval seeds 2000, shadow seeds 10000
--> `data/grasp/dagger_r6_w`.
+Round 8 (`logs/grasp/round8.sh`): G8 160k on teacher_gt + sets 1-6, eval seeds 2000, shadow seeds 11000
+-> `data/grasp/dagger_r7_w`.
 
 ## Next
 
