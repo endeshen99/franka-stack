@@ -52,6 +52,8 @@ a 12 N squeeze on a heavy cube pressed to the table blows the solver up, relax f
 | G6 shadow | seeds 9000, teacher takeover | 63/100, 54 takeovers | grasped 78, released 67 | cube_tipped 21, crush 3 |
 | G7 160k | teacher_gt + sets 1-5 (2467 eps, 222k samples) | 47 | grasped 65, lifted 65, carried 56, released 54 | cube_tipped 23, blowup 4, not_on_table 4 |
 | G7 shadow | seeds 10000, teacher takeover | 64/100, 59 takeovers | grasped 82, released 70 | cube_tipped 11, blowup 6 |
+| G8 160k | teacher_gt + sets 1-6 (2567 eps, 231k samples) | 49 | grasped 74, lifted 70, carried 55, placed 52, released 51 | cube_tipped 22, not_on_table 6, blowup 4, crush 3 |
+| G8 shadow | seeds 11000, teacher takeover | 70/100, 52 takeovers | grasped 86, released 74 | cube_tipped 18 |
 
 Shadow worker 7 hung 3.5 h in one trial: after a MuJoCo blow-up the policy saw a reset state, predicted a
 far-away target and `move_tool` ramped there with no distance bound (sim time 386 s in a 25 s episode).  Fixed in
@@ -92,10 +94,15 @@ descent, slower final approach, close only when both pads see contact) and recol
 raise the squeeze after the lift test to stop the carry loss; (c) longer training / larger U-Net now that the
 dataset is 2500 episodes; (d) 300-trial evals so a 3-point change is readable.
 
+Round 8 (plateau check): 49.  G6-G8 = 50 / 47 / 49: flat.  The grasp stage itself keeps improving (61 -> 74) but
+the gain is lost in the carry (lifted 70 -> carried 55, a 15-point drop, up from 9): the student grasps more
+often but with a worse hold, and the DAgger data cannot teach a better hold because the teacher's takeover only
+starts after a stall.  Rounds stopped here; DAgger set 7 (`dagger_r7_w`, 100 eps) is collected and unused.
+Next step is one of the options above; recommendation: (b) + (a) on the teacher, then recollect.
+
 ## Running
 
-Round 8 (`logs/grasp/round8.sh`): G8 160k on teacher_gt + sets 1-6, eval seeds 2000, shadow seeds 11000
--> `data/grasp/dagger_r7_w`.
+Nothing.  Checkpoints G2-G8 in `data/grasp/student_g*/student.pt` on nt-box; best plain eval G6 50/100.
 
 ## Next
 
