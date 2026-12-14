@@ -48,6 +48,8 @@ a 12 N squeeze on a heavy cube pressed to the table blows the solver up, relax f
 | G4 shadow | seeds 7000, teacher takeover | 53/100, 72 takeovers | grasped 66, released 62 | cube_tipped 20, blowup 8 |
 | G5 160k | teacher_gt + sets 1-3 (2267 eps, 204k samples) | **42** | reached 100, touched 99, grasped 61, lifted 59, carried 53, placed 51, released 50 | cube_tipped 29, not_on_table 5, blowup 3 |
 | G5 shadow | seeds 8000, teacher takeover | 64/100, 54 takeovers | grasped 77, released 72 | cube_tipped 19 |
+| G6 160k | teacher_gt + sets 1-4 (2367 eps, 213k samples) | **50** | touched 100, grasped 68, lifted 67, carried 58, placed 57, released 56 | cube_tipped 26, not_on_table 6 |
+| G6 shadow | seeds 9000, teacher takeover | 63/100, 54 takeovers | grasped 78, released 67 | cube_tipped 21, crush 3 |
 
 Shadow worker 7 hung 3.5 h in one trial: after a MuJoCo blow-up the policy saw a reset state, predicted a
 far-away target and `move_tool` ramped there with no distance bound (sim time 386 s in a 25 s episode).  Fixed in
@@ -76,10 +78,13 @@ Round 5 (2026-12-13): G5, the first clean DAgger model, 29 -> **42**, grasped 42
 one failure mode (29): the fingers close on an edge or the cube rotates in the approach.  Shadow takeovers
 fell 72 -> 54.
 
+Round 6: 42 -> 50, grasped 61 -> 68; a 9-point drop between lifted and carried (the cube slips or tips during
+the carry) is new.  Still improving per round, so rounds continue; cube_tipped (26) stays the gate.
+
 ## Running
 
-Round 6 (`logs/grasp/round6.sh`): G6 160k on teacher_gt + sets 1-4 (~2370 eps), eval seeds 2000, shadow seeds 9000
--> `data/grasp/dagger_r5_w`.
+Round 7 (`logs/grasp/round7.sh`): G7 160k on teacher_gt + sets 1-5, eval seeds 2000, shadow seeds 10000
+-> `data/grasp/dagger_r6_w`.
 
 ## Next
 
